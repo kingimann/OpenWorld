@@ -11,7 +11,10 @@
 // Checks:
 //   movement   speed, teleports and flying (staying high in the air)
 //   reach      grabbing items, using chests and hitting from too far away
-//   rate       hitting faster than the swing allows, message floods, bad messages
+//   rate       hitting faster than the swing allows, firing faster than the
+//              weapon allows (weapons.js), message floods, bad messages
+//   weapon     hits with a weapon that isn't drawn, with no shot before them
+//              or with more pellets than the shot had (weapons.js)
 //   items      a ledger per player: items dropped or stored must have been picked
 //              up, taken from a chest or part of the starting kit or saved pack
 //   integrity  light reports from the game itself (time scale, debugger)
@@ -23,6 +26,7 @@ const env = (name, fallback) => (process.env[name] === undefined || process.env[
 const ENABLED = process.env.AC_ENABLED !== "0";
 const SPEED = env("AC_SPEED", 9);                  // m/s across the ground (running is about 3.8)
 const CLIMB = env("AC_CLIMB", 7);                  // m/s upwards
+const VEHICLE_SPEED = env("AC_VEHICLE_SPEED", 48); // m/s while seated in a vehicle (vehicles.js) and 4 s after
 const FLY_HEIGHT = env("AC_FLY_HEIGHT", 6);        // metres above the lowest point of the last ten seconds
 const FLY_SECONDS = env("AC_FLY_SECONDS", 2.5);
 const WARN = env("AC_WARN", 10);
@@ -36,7 +40,7 @@ const LOG_KEEP = 500;
 const STARTER = env("AC_STARTER_ALLOWANCE", 12);   // of each item, covers the starting pack
 
 // Points per kind of violation.
-const WEIGHT = { speed: 1, teleport: 4, fly: 2, reach: 2, rate: 1, flood: 1, malformed: 1, items: 5, integrity: 2 };
+const WEIGHT = { speed: 1, teleport: 4, fly: 2, reach: 2, rate: 1, flood: 1, malformed: 1, items: 5, integrity: 2, weapon: 3 };
 
 export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickOut, secretRpc }) {
   const log = [];
@@ -108,10 +112,12 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     const dt = Math.min(1, Math.max(0.05, (now - (c.stateAt || now)) / 1000));   // waiting earns no extra distance
     const flat = Math.hypot(next.x - prev.x, next.z - prev.z);
     const up = next.y - prev.y;
-    if (flat <= SPEED * dt + 1.5 && up <= CLIMB * dt + 1.5) {
+    const car = !!c.vehicle || now < (c.vehicleUntil || 0);   // seated, or just got out (vehicles.js)
+    if (flat <= (car ? VEHICLE_SPEED : SPEED) * dt + 1.5 && up <= (car ? Math.max(CLIMB, 12) : CLIMB) * dt + 1.5) {
       c.stateAt = now;
       c.suspect = null;
-      checkFly(c, s, next, now);
+      if (c.vehicle) s.lowY = [{ y: next.y, at: now }];   // no fly check in a vehicle
+      else checkFly(c, s, next, now);
       return true;
     }
     if (exempt(c)) { c.stateAt = now; return true; }
@@ -133,9 +139,17 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     s.lowY.push({ y: next.y, at: now });
     while (s.lowY.length && now - s.lowY[0].at > 10_000) s.lowY.shift();
     if (now - s.lowY[0].at < FLY_SECONDS * 1000) return;
-    const low = Math.min(...s.lowY.map((p) => p.y));
-    const recent = s.lowY.filter((p) => now - p.at <= FLY_SECONDS * 1000);
-    if (recent.length >= 3 && recent.every((p) => p.y - low > FLY_HEIGHT))
+    // Plain loops (this runs on every accepted move): no spread, map or filter arrays.
+    let low = Infinity;
+    for (const p of s.lowY) if (p.y < low) low = p.y;
+    if (next.y - low <= FLY_HEIGHT) return;   // the newest sample is in the window, so it can't fire
+    let recent = 0;
+    for (const p of s.lowY) {
+      if (now - p.at > FLY_SECONDS * 1000) continue;
+      if (p.y - low <= FLY_HEIGHT) return;
+      recent++;
+    }
+    if (recent >= 3)
       flag(c, "fly", `${(next.y - low).toFixed(1)} m up for ${FLY_SECONDS} s`, { once: 5000 });
   }
 
@@ -220,5 +234,6 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     return false;
   }
 
-  return { moved, teleported, reach, rate, flood, malformed, gained, spend, loadedPack, allowsPack, flag, banned: bannedNow, handle, enabled: ENABLED };
+  return { moved, teleported, reach, rate, flood, malformed, gained, spend, loadedPack, allowsPack, flag, banned: bannedNow, handle, enabled: ENABLED,
+           exempt, vehicleSpeed: VEHICLE_SPEED };
 }

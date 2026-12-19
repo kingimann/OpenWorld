@@ -15,3 +15,5 @@ services:
         sync: false
       - key: SUPABASE_SECRET
         sync: false
+      - key: UPDATE_MANIFEST
+        value: https://github.com/kingimann/openworld/releases/latest/download/manifest.json
