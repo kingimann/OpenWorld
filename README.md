@@ -52,7 +52,7 @@ The server runs the server list and every server (world) in memory: players sign
 - **Claims.** A claim post makes a 25 m area where only its authorized list may build, open doors and open boxes. The placer is on the list. Anyone standing at the post can add themselves (up to 16), and anyone on the list can clear it, so a base whose post is reached can be taken over. Claims must be at least 1.26 radii apart.
 - **Costs.** Each piece costs firewood, river stone or twine from the pack, checked against the anti-cheat item ledger; removing a piece refunds half. The server owner (or staff) can switch a server to free building (`build_free`), kept with the server's placed data. `BUILD_FREE=1` makes free the default.
 - **Damage.** Pieces have health. Owners and their claim can always hit their own pieces; others only on PvP servers. A destroyed doorway takes its door with it; a destroyed box drops its contents in a bag. Repair costs firewood and waits 30 s after the last hit.
-- **Checks.** Reach (9 m to place, 4.5 m to use, 5 m to hit), at most 4 placements a second, one piece per spot, doors only in doorways, box contents checked against the ledger with a revision number.
+- **Checks.** Reach (32 m to place, since Create mode builds from a free camera up to 30 m from the character; 5.5 m to use; 5 m to hit), at most 4 placements a second, one piece per spot, doors only in doorways, box contents checked against the ledger with a revision number.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

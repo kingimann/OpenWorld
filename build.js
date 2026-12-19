@@ -48,7 +48,7 @@ export const CLAIM_RADIUS = 25;
 const LIMITS = {
   perPlayer: Number(process.env.BUILD_PIECES_PER_PLAYER) || 400,
   perServer: Number(process.env.BUILD_PIECES_PER_SERVER) || 4000,
-  reach: 9, useReach: 4.5, hitReach: 5, auth: 16, stateMax: 4000, repairWaitMs: 30_000,
+  reach: 32, useReach: 5.5, hitReach: 5, auth: 16, stateMax: 4000, repairWaitMs: 30_000,
 };
 const OFFICIAL_BUILD = (process.env.BUILD_OFFICIAL || "all").toLowerCase();   // "all" or "staff"
 const FREE_DEFAULT = process.env.BUILD_FREE === "1";
