@@ -185,6 +185,14 @@ const refused = await sam.next((m) => m.t === "build_state" && m.id === box.id);
 assert(refused.refused === true && !(JSON.parse(refused.state).items || []).length, "a box can't take items the player never had");
 sam.say({ t: "build_box", id: box.id, rev: 7, items: [] });
 assert((await sam.next((m) => m.t === "build_state" && m.id === box.id)).refused === true, "a change from an old revision gets the box's contents back");
+// Food, ammo and weapons fit in boxes too (ids past 15 used to be dropped).
+{
+  sam.drain();
+  sam.say({ t: "build_box", id: box.id, rev: 0, items: [{ id: 28, a: 2, x: 0, y: 0 }, { id: 18, a: 3, x: 1, y: 0 }] });
+  const kept = await sam.next((m) => m.t === "build_state" && m.id === box.id);
+  const ids = (JSON.parse(kept.state).items || []).map((i) => i.id).sort((a, b) => a - b);
+  assert(!kept.refused && ids.join() === "18,28", "a box keeps food and ammo");
+}
 
 // Breaking the door: ten hatchet blows, at most one per swing.
 sam.drain();

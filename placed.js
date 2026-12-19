@@ -149,7 +149,10 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
       const l = lockOf(world, id);
       if (l) locks.push({ id, user: l.user, name: l.name });
     }
-    send(c.ws, { t: "placed_world", items: list(world), keeper: k ? String(k.id) : "", locks });
+    // Content the game downloaded before joining (content.js) goes without its bytes; the game fills them from its cache.
+    const have = c.contentHave;
+    const items = have && have.size ? list(world).map((r) => (have.has(r.id) ? { ...r, data: "" } : r)) : list(world);
+    send(c.ws, { t: "placed_world", items, keeper: k ? String(k.id) : "", locks });
   }
 
   // ---- Edit locks ----

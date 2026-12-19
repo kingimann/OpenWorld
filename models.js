@@ -110,7 +110,7 @@ export function checkModel(text, opts = {}) {
 }
 
 // checkMaterial(buf) and hasImage(world, id) come from materials.js once that's on this server.
-export function createModels({ servers, send, broadcast, rank, placed, checkMaterial = null, hasImage = null }) {
+export function createModels({ servers, send, broadcast, rank, placed, checkMaterial = null, hasImage = null, mayImport = null, importRefusal = null }) {
   const L = MODEL_LIMITS;
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "model_error", msg });
@@ -189,6 +189,8 @@ export function createModels({ servers, send, broadcast, rank, placed, checkMate
       const id = defIdOf(text);
       const have = placed.get(world, id);
       if (have && have.cat === DEF) return { def: have };
+      // A new model is new server content: the admin decides who may add it (content.js).
+      if (mayImport && !mayImport(c, world, "model")) return { error: importRefusal ? importRefusal(world, "model") : "You may not add new models here." };
       const all = shapes(world);
       if (all.length >= L.shapesPerServer) return { error: `This server has the most different models allowed (${L.shapesPerServer}).` };
       if (all.reduce((sum, r) => sum + r.data.length, 0) + text.length > L.shapeBytesPerServer) return { error: "This server has no room left for new models." };

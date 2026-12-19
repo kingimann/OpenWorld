@@ -221,7 +221,7 @@ export function checkImage(buf) {
   return { w, h, type };
 }
 
-export function createMaterials({ servers, send, broadcast, rank, placed }) {
+export function createMaterials({ servers, send, broadcast, rank, placed, mayImport = null, importRefusal = null }) {
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "look_error", msg });
   const lookId = (target) => "k" + target;
@@ -329,6 +329,8 @@ export function createMaterials({ servers, send, broadcast, rank, placed }) {
     if (m.id && m.id !== id) return error(c, "That image upload is broken.");
     const have = placed.get(world, id);
     if (have && have.cat === IMG) return send(c.ws, { t: "img_def", id, data: have.data, name: have.label, owner: have.owner || "" });
+    // A new picture is new server content: the admin decides who may add it (content.js).
+    if (mayImport && !mayImport(c, world, "texture")) return error(c, importRefusal ? importRefusal(world, "texture") : "You may not add pictures here.");
     const all = images(world);
     if (all.length >= L.imagesPerServer) return error(c, `This server has the most images allowed (${L.imagesPerServer}).`);
     if (rank(c) < 1 && all.filter((r) => r.owner === c.user).length >= L.imagesPerPlayer) return error(c, `You have added the most images allowed (${L.imagesPerPlayer}).`);
