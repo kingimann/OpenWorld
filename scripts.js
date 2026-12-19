@@ -41,10 +41,11 @@ export const NODE_TYPES = {
   MoveTo: [4, 1], MoveBy: [4, 1], RotateBy: [4, 1], SetVisible: [3, 1], SetColor: [3, 1], Door: [3, 1], Light: [3, 1],
   SignText: [3, 1], Spawn: [3, 2], Destroy: [2, 1], Sound: [3, 1], Notify: [5, 1], Give: [4, 1], Send: [2, 1], Log: [2, 1],
   QuestProgress: [4, 1], StartQuest: [3, 1], QuestActive: [1, 1], QuestDone: [1, 1],
+  OnUIButton: [2, 2], ShowUI: [4, 1], HideUI: [4, 1], SetUIText: [4, 1], SetUIValue: [4, 1], SetUIVisible: [4, 1], GetUIValue: [2, 1], GetUIText: [2, 1],
 };
 export const PROP_KINDS = ["Block", "Door", "Plate", "Lamp", "Crate", "Sign", "Pillar", "Ball"];
 export const GIVE_ITEMS = ["Water flask", "Apple", "Herb sprig", "Firewood", "Stone", "Bandage roll", "Lantern", "Compass", "Twine", "Wooden torch"];
-const EVENTS = { interact: "OnInteract", enter: "OnEnter", exit: "OnExit", hit: "OnHit" };
+const EVENTS = { interact: "OnInteract", enter: "OnEnter", exit: "OnExit", hit: "OnHit", ui: "OnUIButton" };
 
 const LIMITS = {
   json: 48 * 1024, nodes: 200, links: 400, notes: 40, vars: 32, values: 8, text: 200, name: 32,
@@ -257,7 +258,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     const t = s && s.things.get(m.id);
     if (!t || !Object.hasOwn(EVENTS, m.ev)) return;
     if (!allowed(c, "event", 10, 20)) return;
-    if (c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > 80) return;   // far away: ignore
+    if (m.ev !== "ui" && c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > 80) return;   // far away: ignore (UI buttons work from anywhere)
     const listens = t.graph && t.graph.includes(`"${EVENTS[m.ev]}"`);
     if (!listens) return;
     const amount = m.ev === "hit" ? Math.max(0, Math.min(50, Number(m.amount) || 0)) : 0;
