@@ -65,14 +65,16 @@ const parse = (s, fallback) => { try { const v = JSON.parse(s || ""); return v &
 // Same shape as play.js cleanItem: what a box may hold.
 function cleanItem(raw, depth = 0) {
   if (!raw || typeof raw !== "object") return null;
-  const id = int(raw.id, 1, 15, 0);
+  const id = odhash.itemId(raw);   // same rule as play.js: every item the game knows (food, ammo, weapons), not just 1-15
   if (!id) return null;
-  const item = { id, a: int(raw.a, 1, 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  const h = odhash.wireOf(id);
+  const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
   if (depth === 0 && Array.isArray(raw.inner) && raw.inner.length) item.inner = raw.inner.slice(0, 40).map((i) => cleanItem(i, 1)).filter(Boolean);
   return item;
 }
 
 import { K_MELEE, K_SHOT, weaponById, plainMelee } from "./weapon-table.js";
+import * as odhash from "./odhash.js";
 
 export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag, weaponHit }) {
   let seq = 0;

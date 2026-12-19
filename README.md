@@ -206,7 +206,18 @@ Each source has an hourly budget (quests 4000, combat 1500, looting 600, driving
 
 ## Imported sounds
 
-`imports.js` keeps sounds players import into Create mode's Project window (models and pictures go through `models.js` and `materials.js`). A sound is mono IMA ADPCM, at most 6 seconds (`[1 version][u16 rate][u32 samples][s16 first sample][byte step index][nibbles]`), stored once per server as placed cat `sdef`, id `s` + 16 hex of its SHA-256, data base64. Emitters and script nodes name it `snd:<id>` (`media.js` checks it exists). It goes up as `snd_upload {up, i, n, part}` pieces and `snd_done {up, id, name}`; the server answers `snd_def {id, name, data}` (to everyone, or only the sender when it already had it) or `snd_error {msg, id}`. Same build rules as scripted objects. Limits: `SOUNDS_PER_PLAYER` (20), `SOUNDS_PER_SERVER` (60), `SOUND_BYTES_PER_SERVER` (2.5 MB). `test-imports.js` checks them.
+`imports.js` keeps sounds players import into Create mode's Project window (models and pictures go through `models.js` and `materials.js`). A sound is mono IMA ADPCM, at most 6 seconds (`[1 version][u16 rate][u32 samples][s16 first sample][byte step index][nibbles]`), stored once per server as placed cat `sdef`, id `s` + 16 hex of its SHA-256, data base64. Emitters and script nodes name it `snd:<id>` (`media.js` checks it exists). It goes up as `snd_upload {up, i, n, part}` pieces and `snd_done {up, id, name}`; the server answers `snd_def {id, name, data}` (to everyone, or only the sender when it already had it) or `snd_error {msg, id}`. Same build rules as scripted objects. A sound nothing in the world names any more (`snd:<id>` in any record) is dropped after `SOUND_UNUSED_MS` (10 minutes) with `snd_gone {id}`, so the caps never fill up for good. Limits: `SOUNDS_PER_PLAYER` (20), `SOUNDS_PER_SERVER` (60), `SOUND_BYTES_PER_SERVER` (2.5 MB). `test-imports.js` checks them.
+
+## Server content: download before joining, import rights
+
+Like Garry's Mod: a game that joins a server first downloads the custom content that server holds (imported 3D models `mdef`, pictures/textures `tdef`, sounds `sdef`), then enters the world (content.js).
+
+- The game sends `cv: 1` in its hello. When it joins (join, create, match, party follow, or a player-hosted server's hello) and passes every check, the server answers `content_manifest {server, name, items, bytes, path, token}` instead of `welcome`.
+- The game downloads what it doesn't have over HTTP: `GET /content/<server>/<id>?t=<token>` (raw bytes, Range supported, token valid 30 minutes for that player and server). Ids are the SHA-256 of the bytes, so the game checks every file and caches it on disk across sessions and servers. Then it sends `content_ready {server}` and enters (`welcome`). `content_cancel` gives up.
+- `placed_world` leaves out the bytes of everything in that manifest; the game fills them from its cache. Content added while playing still arrives live. Games without `cv` join as before.
+- Import rights: the server's admin (owner, the player who made it, a player-hosted server's host, or staff) decides who may add new models, textures and sounds, per player (`content_perm {user, kind, on}`) or for everyone (`content_everyone {kind, on}`). Nobody else can by default; guests never. Kinds: `model`, `texture`, `sound`. The server sends `content_perms {admin, mine, everyone, users}` on entering and on every change. Kept in the placed store (meta `content.perms`).
+- Only those three data formats exist, each checked byte by byte by models.js, materials.js and imports.js. There is no way to upload code, DLLs or script files; player scripts are node graphs from the whitelisted node list (scripts.js).
+- Env: `CONTENT_PENDING_MS` (how long a join waits for the download, default 15 minutes).
 
 ## Game content ids (ODHash)
 
