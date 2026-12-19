@@ -50,3 +50,13 @@ Messages:
 - `{t:"sky_flash", seed, dist}`: a lightning strike everyone in the server sees; `dist` 0.2 (close) to 1 (far).
 - `{t:"sky_get"}` asks for the current `sky`.
 - `{t:"sky_set", time?, speed?, dayMinutes?, weather?, lock?, server?}`: `time` in hours 0–24, `speed` 0–720, `dayMinutes` 1–1440 (`speed` wins), `lock: true` stops automatic weather changes. Staff (moderator and up) can set any server, by `server` id or the one they are in; a server's owner can set their own. Invalid fields are ignored; one change a second.
+
+## Quests
+
+`quests.js` checks quest rewards and relays party quest progress. It reads `quests.json`, which must stay in step with the game's `Assets/Studio/Resources/StudioQuests.json`.
+
+- `quest_claim {q}`: the game asks for a finished quest's reward. The server pays each quest once per account (repeatable quests after their cooldown), at most 6 claims a minute, adds the reward to the anti-cheat item ledger so the items can be dropped and saved, and replies `quest_reward {q, ok, why}`.
+- Paid quests are stamped into every saved player state (`data.quests`), so a reward can't be claimed again in a later session.
+- `quest_progress {q, o, n}` (party quests only) and `quest_share {q}` are relayed to party members in the same server, skipping blocked players.
+
+`npm test` runs `test-quests.js` too.

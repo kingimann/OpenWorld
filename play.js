@@ -486,7 +486,7 @@ export function createPlay(ctx) {
     const data = await rest(client.token, "rpc/load_player_state", {});
     if (client.ws.readyState !== client.ws.OPEN) return;
     const saved = data && typeof data === "object" ? data : null;
-    if (saved) ac.loadedPack(client, packCounts(saved));
+    if (saved) { ac.loadedPack(client, packCounts(saved)); ctx.loaded?.(client, saved); }   // quests.js: rewards already paid
     send(client.ws, { t: "saved", data: saved });
   }
 

@@ -1,0 +1,130 @@
+{
+  "quests": [
+    {
+      "id": "settling_in",
+      "title": "Settling in",
+      "summary": "Get your bearings in the Courtyard.",
+      "description": "You wake up in the Courtyard with a pack and not much else. Take a look around before heading out: check what you carry, rest a moment on a cedar bench, see what the old chests hold, and read the notice board where people post work.",
+      "category": "main",
+      "giver": "auto",
+      "order": 0,
+      "objectives": [
+        { "type": "interact", "target": "pack" },
+        { "type": "interact", "target": "bench" },
+        { "type": "loot", "target": "chest", "text": "Open a wooden chest" },
+        { "type": "interact", "target": "board" }
+      ],
+      "rewards": [ { "item": 6, "amount": 2 }, { "item": 2, "amount": 2 } ]
+    },
+    {
+      "id": "fists_and_steel",
+      "title": "Fists and steel",
+      "summary": "Practise on the training dummy.",
+      "description": "The straw dummy near the start has seen better days. Land a few blows with your fists or feet, then put real weight behind it. The field hatchet (J) hits hardest.",
+      "category": "main",
+      "giver": "board",
+      "order": 10,
+      "requires": [ "settling_in" ],
+      "sequential": true,
+      "objectives": [
+        { "type": "hit", "target": "dummy", "count": 5 },
+        { "type": "damage", "target": "dummy", "count": 150 }
+      ],
+      "rewards": [ { "item": 6, "amount": 3 }, { "item": 1, "amount": 1 } ]
+    },
+    {
+      "id": "beyond_the_walls",
+      "title": "Beyond the walls",
+      "summary": "Climb out of the Courtyard and find the city's open spaces.",
+      "description": "Wooden steps lead over the low east and west walls into the city. Find the nearest park, then the nearest square. Their markers are on your map (M).",
+      "category": "main",
+      "giver": "board",
+      "order": 20,
+      "requires": [ "settling_in" ],
+      "sequential": true,
+      "objectives": [
+        { "type": "goto", "place": "park", "radius": 18 },
+        { "type": "goto", "place": "square", "radius": 18 }
+      ],
+      "rewards": [ { "item": 8, "amount": 1 }, { "item": 1, "amount": 1 } ]
+    },
+    {
+      "id": "scavenger",
+      "title": "Scavenger",
+      "summary": "Search containers and bring firewood back to the board.",
+      "description": "Nights get cold. Search the chests, crates and lockers you come across and bring three bundles of firewood back to the notice board.",
+      "category": "side",
+      "giver": "board",
+      "order": 30,
+      "requires": [ "settling_in" ],
+      "turnIn": "board",
+      "objectives": [
+        { "type": "loot", "target": "any", "count": 3 },
+        { "type": "collect", "target": "firewood", "count": 3, "consume": true, "text": "Bring 3 firewood" }
+      ],
+      "rewards": [ { "item": 9, "amount": 4 }, { "item": 10, "amount": 1 } ]
+    },
+    {
+      "id": "city_explorer",
+      "title": "City explorer",
+      "summary": "Discover named places around the city.",
+      "description": "Every park, square and landmark has a name. Walk close enough to learn four of them; they stay on your map afterwards.",
+      "category": "side",
+      "giver": "board",
+      "order": 40,
+      "requires": [ "beyond_the_walls" ],
+      "objectives": [
+        { "type": "discover", "target": "any", "count": 4 }
+      ],
+      "rewards": [ { "item": 7, "amount": 1 } ]
+    },
+    {
+      "id": "sightseer",
+      "title": "Sightseer",
+      "summary": "Travel to the nearest city landmark.",
+      "description": "Further out the city has landmarks: a grand square, gardens, a depot, a market. It is a long walk, so pack water and a bandage.",
+      "category": "side",
+      "giver": "board",
+      "order": 50,
+      "requires": [ "city_explorer" ],
+      "objectives": [
+        { "type": "goto", "place": "landmark", "radius": 30 }
+      ],
+      "rewards": [ { "item": 15, "amount": 1 } ]
+    },
+    {
+      "id": "patrol_together",
+      "title": "Patrol together",
+      "summary": "A party job: sweep the nearest square and its containers.",
+      "description": "Better with friends. Progress is shared with party members on the same quest: when one of you reaches the square or opens a container, it counts for everyone. Share it from the log so your party can join in.",
+      "category": "party",
+      "giver": "board",
+      "order": 60,
+      "requires": [ "settling_in" ],
+      "party": true,
+      "objectives": [
+        { "type": "goto", "place": "square", "radius": 18, "text": "Reach the nearest square" },
+        { "type": "loot", "target": "any", "count": 4 },
+        { "type": "hit", "target": "any", "count": 10, "optional": true, "text": "Stay sharp: land 10 blows" }
+      ],
+      "rewards": [ { "item": 6, "amount": 2 }, { "item": 1, "amount": 1 } ]
+    },
+    {
+      "id": "herbalist",
+      "title": "Herbalist",
+      "summary": "Bring wild herbs to the notice board. Repeatable.",
+      "description": "Healers always need wild herbs. Bring six to the notice board and you'll get bandages in return. You can take this job again after a short break.",
+      "category": "daily",
+      "giver": "board",
+      "order": 70,
+      "requires": [ "settling_in" ],
+      "repeatable": true,
+      "cooldownMinutes": 10,
+      "turnIn": "board",
+      "objectives": [
+        { "type": "collect", "target": "herbs", "count": 6, "consume": true, "text": "Bring 6 wild herbs" }
+      ],
+      "rewards": [ { "item": 6, "amount": 2 } ]
+    }
+  ]
+}
