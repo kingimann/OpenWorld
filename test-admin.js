@@ -119,7 +119,7 @@ assert(set.ok && st.settings.name === "Kim's Fort" && st.settings.max === 10 && 
        "settings change the running world");
 assert(st.restart.includes("SCRIPTS_OFFICIAL"), "settings that need a restart say so");
 const saved = JSON.parse(fs.readFileSync(path.join(DATA, "server.json"), "utf8"));
-assert(saved.HOST_NAME === "Kim's Fort" && saved.HOST_PVP === "1" && saved.SCRIPTS_OFFICIAL === "all" && (fs.statSync(path.join(DATA, "server.json")).mode & 0o077) === 0,
+assert(saved.HOST_NAME === "Kim's Fort" && saved.HOST_PVP === "1" && saved.SCRIPTS_OFFICIAL === "all" && (process.platform === "win32" || (fs.statSync(path.join(DATA, "server.json")).mode & 0o077) === 0),   // Windows has no POSIX file modes
        "settings are saved to server.json, readable only by its owner");
 let hidden = false;
 for (let i = 0; i < 60 && !hidden; i++) {
