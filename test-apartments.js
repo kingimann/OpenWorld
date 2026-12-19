@@ -359,6 +359,6 @@ assert(!left, "expired records are cleaned after the keep period");
 
 console.log("all apartment checks passed");
 // Let the servers shut down (they log while saving) before this process goes.
-await Promise.all(procs.map((p) => (p.exitCode !== null ? null : new Promise((ok) => { p.once("exit", ok); p.kill(); }))));
+await Promise.all(procs.map((p) => (p.exitCode !== null || p.signalCode !== null ? null : new Promise((ok) => { p.once("exit", ok); p.kill(); }))));
 mock.close();
 process.exit(0);
