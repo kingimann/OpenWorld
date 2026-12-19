@@ -758,6 +758,40 @@ function staffKick(client, to, reason) {
   notice(client.user, `Removed ${target.name}.`);
 }
 
+// Moves a player in the staff member's server: themselves, or someone they
+// outrank, to another player there (m.to) or to a point (m.x, m.y, m.z).
+// Everyone, the moved player included, gets the new place in a "spawn".
+function staffTp(client, m) {
+  if (rank(client) < 1) return notice(client.user, "Only staff can teleport.");
+  const world = servers.get(client.room);
+  if (!world) return notice(client.user, "Join a server first.");
+  const now = Date.now();
+  if (now - (client.tpAt || 0) < 500) return;
+  client.tpAt = now;
+  const target = typeof m.who === "string" && m.who ? byUser.get(m.who) : client;
+  if (!target?.authed || target.room !== world.id) return notice(client.user, "That player is not in this server.");
+  if (target !== client && !outranks(client, target)) return notice(client.user, `${target.name} has the same or a higher role than you.`);
+  let spot, where;
+  if (typeof m.to === "string" && m.to) {
+    const dest = byUser.get(m.to);
+    if (!dest?.authed || dest.room !== world.id || !dest.state) return notice(client.user, "That player is not in this server.");
+    if (dest === target) return;
+    const h = Number.isFinite(dest.state.h) ? dest.state.h : 0;
+    const a = (h * Math.PI) / 180;   // headings are in degrees
+    spot = { x: round(dest.state.x - Math.sin(a) * 1.2), y: dest.state.y, z: round(dest.state.z - Math.cos(a) * 1.2), h };   // just behind them
+    where = dest.name;
+  } else if ([m.x, m.y, m.z].every(Number.isFinite)) {
+    spot = { x: round(num(m.x, 100000)), y: round(num(m.y, 5000)), z: round(num(m.z, 100000)), h: target.state?.h ?? 0 };
+    where = `${Math.round(spot.x)} ${Math.round(spot.y)} ${Math.round(spot.z)}`;
+  } else return notice(client.user, "Say who or where to teleport to.");
+  ac.teleported(target);
+  placeAt(target, spot, { o: target.state?.o });
+  broadcast(world, { t: "spawn", reason: "teleport", entity: entity(target) });
+  if (target !== client) notice(target.user, `${ROLE_NAME[client.role]} ${client.name} moved you to ${where}.`);
+  notice(client.user, target === client ? `Teleported to ${where}.` : `Moved ${target.name} to ${where}.`);
+  console.log(`${client.name} moved ${target.name} to ${where} in ${world.name}`);
+}
+
 // Bans by username (or by the online player's id). Supabase checks the rank
 // rules; an online player is disconnected straight away.
 async function staffBan(client, m) {
@@ -934,6 +968,7 @@ wss.on("connection", (ws) => {
       case "kick": return kickPlayer(client, m.id);
       case "close_server": return shutServer(client, m.server);
       case "staff_kick": return staffKick(client, m.to, m.reason);
+      case "staff_tp": return staffTp(client, m);
       case "ban": return staffBan(client, m);
       case "unban": return staffUnban(client, m);
       case "set_role": return staffRole(client, m);
