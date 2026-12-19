@@ -33,3 +33,13 @@ The server runs the server list and every server (world) in memory: players sign
   - `npc_strike {id, target, k, name}` from the owner says its NPC hit a player: within `HIT_RANGE` + 1.5 m of the NPC's last position, 600 ms apart, it deals 6, 9 or 18 (whether or not PvP is on). The player gets `npc_hurt {id, name, dmg, k, hp}`, the others `hp`, and at zero everyone `downed` with `byName` set to the NPC's name.
 - **Player-hosted servers (`community.js`).** Anyone can run this server on their own machine with `host-server.bat` (or `MASTER_URL=https://<main server> PUBLIC_URL=wss://<their address>/ws HOST_NAME=... npm start`). It announces itself to the main server every 30 seconds and shows in the list as "Player-hosted"; the game connects to it directly. `HOST_OWNER` (username) owns it, `HOST_PASSWORD`, `HOST_PVP=1` and `HOST_REGION` are optional. The main server only lists hosts whose address answers `/health` with the matching key, refuses private addresses (unless `COMMUNITY_ALLOW_LOCAL=1`), caps them at `COMMUNITY_LIMIT` (200) and 3 per address, and drops them 90 seconds after the last announce.
 - Saved progress and anti-cheat records need `Supabase/gameplay.sql` (run after `friends.sql`).
+
+## Quests
+
+`quests.js` checks quest rewards and relays party quest progress. It reads `quests.json`, which must stay in step with the game's `Assets/Studio/Resources/StudioQuests.json`.
+
+- `quest_claim {q}`: the game asks for a finished quest's reward. The server pays each quest once per account (repeatable quests after their cooldown), at most 6 claims a minute, adds the reward to the anti-cheat item ledger so the items can be dropped and saved, and replies `quest_reward {q, ok, why}`.
+- Paid quests are stamped into every saved player state (`data.quests`), so a reward can't be claimed again in a later session.
+- `quest_progress {q, o, n}` (party quests only) and `quest_share {q}` are relayed to party members in the same server, skipping blocked players.
+
+`npm test` runs `test-quests.js` too.
