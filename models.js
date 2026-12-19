@@ -16,6 +16,7 @@
 // Messages (game -> server): model_upload, model_place, model_update, model_remove.
 // (server -> game): model_def {id, data}, model_thing {thing}, model_gone {id},
 // model_error {msg}. Shapes and copies also come in placed_world (placed.js).
+// While another player holds a copy's edit lock (placed.js), changes are refused.
 
 import { createHash } from "node:crypto";
 
@@ -116,6 +117,15 @@ export function createModels({ servers, send, broadcast, rank, placed }) {
     return world.owner === c.user || placed.meta(world, "scripts.everyone") !== false;
   }
   const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || world.owner === c.user || rank(c) >= 1);
+  placed.editable?.(CAT, canEdit);   // who may hold the edit lock (placed.js)
+  // Another player has it selected or open in the modeler: refuse, and put this player's copy back.
+  function busy(c, world, r) {
+    const l = placed.lockedFor?.(world, r.id, c);
+    if (!l) return false;
+    send(c.ws, { t: "model_thing", thing: wire(r) });
+    error(c, `${l.name || "Someone"} is editing this right now.`);
+    return true;
+  }
 
   function near(c, x, y, z) {
     const s = c.state;
@@ -201,6 +211,7 @@ export function createModels({ servers, send, broadcast, rank, placed }) {
     const r = world && placed.get(world, m.id);
     if (!r || r.cat !== CAT) return error(c, "That model is gone.");
     if (!canEdit(c, world, r)) return error(c, "Only the owner, the server owner or staff can change this.");
+    if (busy(c, world, r)) return;
     if (!allowed(c, "update", 4, 10)) return error(c, "Slow down a little.");
     const old = r.kind;
     if ((typeof m.up === "string" && m.up) || (typeof m.def === "string" && m.def !== r.kind)) {
@@ -225,6 +236,7 @@ export function createModels({ servers, send, broadcast, rank, placed }) {
     const r = world && placed.get(world, m.id);
     if (!r || r.cat !== CAT) return;
     if (!canEdit(c, world, r)) return error(c, "Only the owner, the server owner or staff can remove this.");
+    if (busy(c, world, r)) return;
     placed.drop(world, r.id);
     broadcast(world, { t: "model_gone", id: r.id });
     tidy(world, r.kind);
