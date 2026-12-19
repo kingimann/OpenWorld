@@ -85,6 +85,10 @@ Each source has an hourly budget (quests 4000, combat 1500, looting 600, driving
 - Placing follows the same rules as scripted objects (the "Everyone can build" switch, staff only on official servers, never guests) and must be near the player; changing or removing needs the instance's owner, the server owner or staff.
 - Limits: 40 objects per instance, each within 200 m of the pivot, 7000 characters of data, `PREFABS_PER_PLAYER` (60) and `PREFABS_PER_SERVER` (250), `PREFAB_REACH` (30 m), 4 changes a second. `test-prefabs.js` checks them.
 
+## Imported sounds
+
+`imports.js` keeps sounds players import into Create mode's Project window (models and pictures go through `models.js` and `materials.js`). A sound is mono IMA ADPCM, at most 6 seconds (`[1 version][u16 rate][u32 samples][s16 first sample][byte step index][nibbles]`), stored once per server as placed cat `sdef`, id `s` + 16 hex of its SHA-256, data base64. Emitters and script nodes name it `snd:<id>` (`media.js` checks it exists). It goes up as `snd_upload {up, i, n, part}` pieces and `snd_done {up, id, name}`; the server answers `snd_def {id, name, data}` (to everyone, or only the sender when it already had it) or `snd_error {msg, id}`. Same build rules as scripted objects. Limits: `SOUNDS_PER_PLAYER` (20), `SOUNDS_PER_SERVER` (60), `SOUND_BYTES_PER_SERVER` (2.5 MB). `test-imports.js` checks them.
+
 ## Game content ids (ODHash)
 
 The game names its content (items, clothing, scenes, world cells and more) with ODHash ids: 64-bit xxHash64 values of a normalized name, sent as 16 lowercase hex characters in `h` fields. `odhash.js` computes the same hashes as the game and reads `odregistry.json`, which the Unity editor writes (Studio > ODHash > Rebuild Registry, or `ODHashBatch.Rebuild` in batch mode) with every networked entry, its aliases and its old integer id.

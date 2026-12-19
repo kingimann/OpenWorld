@@ -1,5 +1,5 @@
 -- OpenWorld player assets: the Project window of Create mode (folders, 3D
--- models, UI designs, scripts and prefabs), kept with the player's account so
+-- models, UI designs, scripts, prefabs and imported sounds), kept with the player's account so
 -- they follow the player to every server, player-hosted ones included.
 -- Safe to run again: everything is "if not exists" / "create or replace".
 -- Independent of the other scripts (run it in any order).
@@ -17,7 +17,7 @@
 create table if not exists public.player_assets (
   owner uuid not null references auth.users (id) on delete cascade,
   id text not null check (id ~ '^a[0-9a-f]{12}$'),
-  kind text not null check (kind in ('folder', 'model', 'ui', 'script', 'prefab')),
+  kind text not null,
   name text not null default '' check (char_length(name) <= 48),
   folder text not null default '' check (char_length(folder) <= 200),
   data text not null default '' check (octet_length(data) <= 524288),
@@ -26,6 +26,11 @@ create table if not exists public.player_assets (
   saved_at timestamptz not null default now(),
   primary key (owner, id)
 );
+
+-- Kinds (kept as a named constraint so new kinds can be added by running this again).
+alter table public.player_assets drop constraint if exists player_assets_kind_check;
+alter table public.player_assets add constraint player_assets_kind_check
+  check (kind in ('folder', 'model', 'ui', 'script', 'prefab', 'sound'));
 
 alter table public.player_assets enable row level security;
 revoke all on table public.player_assets from anon, authenticated;
