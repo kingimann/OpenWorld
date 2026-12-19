@@ -6,8 +6,8 @@
 //   player's ping every few seconds.
 // - Anti-cheat hooks (anticheat.js): movement, reach, hit timing and the item
 //   ledger. Idle players are moved to the list after AFK_MINUTES.
-// - World: items on the ground, chests, the dropped hatchet and health are
-//   shared by everyone in the same server. Optional PvP (set by the owner).
+// - World: items on the ground, chests, building doors, the dropped hatchet and
+//   health are shared by everyone in the same server. Optional PvP (set by the owner).
 // - Saved progress: the game sends its inventory, vitals and position; the
 //   server keeps the latest and writes it to Supabase (save_player_state) when
 //   the player leaves, every few minutes, and before a restart.
@@ -18,6 +18,8 @@
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
 const MAX_ITEMS = 300;            // items lying around in one server
+const MAX_DOORS = 2000;           // open doors remembered in one server (closed ones are forgotten)
+const DOOR_ID = /^[A-Za-z0-9_\-\/.:]{1,64}$/;   // the game's door ids, e.g. "c3_-2/b1/d0"
 const CHAT_KEEP = 20;             // messages shown to someone who joins
 const FILTER = (process.env.CHAT_FILTER || "").split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
 const HIT_DAMAGE = [8, 12, 25];   // punch, kick, hatchet
@@ -56,7 +58,7 @@ export function createPlay(ctx) {
 
   // Per-world state is kept on the world object itself.
   function stateOf(world) {
-    if (!world.play) world.play = { items: new Map(), chests: new Map(), chat: [], seeded: false, seedBy: null, seedUntil: 0, seedLeft: 0 };
+    if (!world.play) world.play = { items: new Map(), chests: new Map(), doors: new Map(), chat: [], seeded: false, seedBy: null, seedUntil: 0, seedLeft: 0 };
     return world.play;
   }
 
@@ -73,6 +75,7 @@ export function createPlay(ctx) {
       t: "world", pvp: !!world.pvp, seed: !w.seeded,
       items: [...w.items.values()],
       chests: [...w.chests.entries()].map(([c, v]) => ({ c, rev: v.rev, items: v.items })),
+      doors: [...w.doors.keys()], doorStates: [...w.doors.values()].map((d) => d.s),   // parallel arrays (Unity JsonUtility)
       gear: others.filter((c) => c.gear).map((c) => ({ id: c.id, ...c.gear })),
       health: others.map((c) => ({ id: c.id, hp: c.hp ?? 100 })),
       pings: others.map((c) => ({ id: c.id, ms: c.ms || 0 })),
@@ -262,6 +265,28 @@ export function createPlay(ctx) {
     broadcast(world, { t: "chest", c, rev: next.rev, items, by: client.id });
   }
 
+  // A building door (World/StudioDoor.cs in the game): s = 0 shut, 1 or -1 open
+  // to either side. Ids come from the city generator, so every game agrees on
+  // them. Open doors are kept and sent to players who join later.
+  function door(client, m) {
+    const [world, w] = here(client);
+    if (!world || typeof m.id !== "string" || !DOOR_ID.test(m.id)) return;
+    const s = int(m.s, -1, 1, null);
+    if (s === null) return;
+    const now = Date.now();
+    client.doorTimes = (client.doorTimes || []).filter((t) => now - t < 2000);
+    if (client.doorTimes.length >= 8) return;   // no door spam
+    client.doorTimes.push(now);
+    const known = w.doors.get(m.id);
+    const at = known?.at || (Number.isFinite(m.px) ? { x: num(m.px, 1e6), y: num(m.py, 1e6), z: num(m.pz, 1e6) } : null);
+    if (at && client.state && !ac.reach(client, "opening a door", dist(at, client.state), 5)) {
+      return send(client.ws, { t: "door", id: m.id, s: known ? known.s : 0, by: "" });   // put it back for them
+    }
+    if (s === 0) w.doors.delete(m.id);
+    else if (known || w.doors.size < MAX_DOORS) w.doors.set(m.id, { s, at });
+    broadcast(world, { t: "door", id: m.id, s, by: client.id });
+  }
+
   // The hatchet lying on the ground (g: 1) or back with its owner (g: 0).
   function gear(client, m) {
     const [world] = here(client);
@@ -376,6 +401,7 @@ export function createPlay(ctx) {
       case "drop": return drop(client, m);
       case "take": return take(client, m);
       case "chest": return chest(client, m);
+      case "door": return door(client, m);
       case "gear": return gear(client, m);
       case "hp": return health(client, m);
       case "hit": return hit(client, m);

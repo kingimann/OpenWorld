@@ -121,6 +121,23 @@ dee.say({ t: "chest", c: 2, rev: 0, items: [] });
 const stale = await dee.next((m) => m.t === "chest" && m.refused);
 assert(stale.rev === 1 && stale.items.length === 1, "a change made from old contents is refused and the current contents returned");
 
+// ---- Building doors ----
+cal.say({ t: "door", id: "c0_1/b2/d0", s: 1 });
+const d1 = await dee.next((m) => m.t === "door");
+assert(d1.id === "c0_1/b2/d0" && d1.s === 1 && d1.by && typeof d1.by === "string", "an opened door reaches everyone with who opened it");
+cal.say({ t: "door", id: "bad id <x>", s: 1 });
+cal.say({ t: "door", id: "c0_1/b2/d1", s: 5 });
+assert(await dee.none((m) => m.t === "door"), "bad door ids and states are ignored");
+cal.say({ t: "door", id: "c0_1/b2/d1", s: -1 });
+await dee.next((m) => m.t === "door" && m.id === "c0_1/b2/d1");
+cal.say({ t: "door", id: "c0_1/b2/d1", s: 0 });
+await dee.next((m) => m.t === "door" && m.id === "c0_1/b2/d1" && m.s === 0);
+const gil = await guest("Gil");
+gil.say({ t: "join", server: quiet.server.id });
+await gil.next((m) => m.t === "welcome");
+const w4 = await gil.next((m) => m.t === "world");
+assert(w4.doors.length === 1 && w4.doors[0] === "c0_1/b2/d0" && w4.doorStates[0] === 1, "players who join later get the open doors (closed ones are forgotten)");
+
 // ---- Chat ----
 cal.say({ t: "chat", text: "hello <b>all</b>" });
 const heard = await eve.next((m) => m.t === "chat");
