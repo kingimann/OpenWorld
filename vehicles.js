@@ -51,7 +51,11 @@ const REPAIR_RANGE = 5;          // metres from a player on foot to the vehicle 
 const REPAIR_HP = 35;            // health per repair
 const REPAIR_MS = 3000;          // one repair per this long per player
 const PLACE_RANGE = 60;          // metres from the player to a vehicle they place in Create mode
-const PLACE_LIMIT = 5;           // placed vehicles per player kept in a server
+const PLACE_LIMIT = Math.max(1, Number(process.env.VEH_PLACED_PER_PLAYER) || 8);    // placed vehicles per player in a server
+const PLACE_SERVER = Math.max(1, Number(process.env.VEH_PLACED_PER_SERVER) || 60);  // ... and in all
+const KIND_NAMES = ["Car", "Pickup", "Motorbike", "Van", "Police", "Bicycle"];
+const CAT = "vehicle";           // placed-store cat (placed.js) for vehicles placed in Create mode
+const OFFICIAL_BUILD = (process.env.SCRIPTS_OFFICIAL || "staff").toLowerCase();
 const PLACE_ID = /^b[0-9a-f]{8}$/;
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
 
@@ -65,16 +69,47 @@ const idOf = (m) => (typeof m.id === "string" && ID.test(m.id) ? m.id : "");
 const flag = (v, keep) => (Number.isFinite(v) ? (v ? 1 : 0) : keep);
 
 export function createVehicles(ctx) {
-  const { servers, send, broadcast, ac, damage } = ctx;
+  const { servers, send, broadcast, ac, damage, placed, rank = () => 0 } = ctx;
   const SPEED = ac.vehicleSpeed ?? 48;
 
   function stateOf(world) {
     if (!world.vehicles) world.vehicles = new Map();
-    return world.vehicles;
+    const list = world.vehicles;
+    // Placed vehicles kept in the placed store (placed.js) join the list once it has loaded.
+    if (placed) for (const r of placed.list(world, CAT)) if (!list.has(r.id)) { const v = fromRecord(r); if (v) list.set(r.id, v); }
+    return list;
+  }
+
+  function fromRecord(r) {
+    let d = {};
+    try { d = JSON.parse(r.data || "{}"); } catch { /* keep defaults */ }
+    const k = int(d.k, 0, SEATS.length - 1, -1);
+    if (k < 0) return null;
+    const half = ((Number(r.ry) || 0) * Math.PI) / 360;
+    return { id: r.id, k, x: r.x, y: r.y, z: r.z, qx: 0, qy: r4(Math.sin(half)), qz: 0, qw: r4(Math.cos(half)), vx: 0, vy: 0, vz: 0,
+             hp: 100, fu: 100, e: 0, l: 0, sr: 0, seats: Array(SEATS[k]).fill(""), at: Date.now(), movedAt: 0, pusher: null, pushAt: 0,
+             placedBy: r.owner, placedAt: 0, paint: int(d.paint, 0, 99999, 0) };
+  }
+
+  // Create mode rules (as scripts.js and fx.js): who may place, who may change a placed vehicle.
+  const ownerOf = (c) => c.user || c.id;
+  function canBuild(c, world) {
+    if (c.guest) return false;
+    if (rank(c) >= 1) return true;
+    if (world.official) return OFFICIAL_BUILD === "all";
+    if (!placed) return true;
+    return world.owner === c.user || placed.meta(world, "scripts.everyone") !== false;
+  }
+  const canEdit = (c, world, v) => !c.guest && (v.placedBy === ownerOf(c) || (world.owner && world.owner === c.user) || rank(c) >= 1);
+  placed?.editable?.(CAT, (c, world, r) => canEdit(c, world, { placedBy: r.owner }));
+  function busy(c, world, id) {
+    const l = placed?.lockedFor?.(world, id, c);
+    if (l) deny(c, id, `${l.name || "Someone"} is editing that right now.`);
+    return !!l;
   }
 
   const pose = (v) => ({ x: v.x, y: v.y, z: v.z, qx: v.qx, qy: v.qy, qz: v.qz, qw: v.qw });
-  const summary = (v) => ({ id: v.id, k: v.k, ...pose(v), hp: v.hp, fu: v.fu, e: v.e, l: v.l, sr: v.sr, seats: [...v.seats] });
+  const summary = (v) => ({ id: v.id, k: v.k, ...pose(v), hp: v.hp, fu: v.fu, e: v.e, l: v.l, sr: v.sr, seats: [...v.seats], owner: v.placedBy || "", paint: v.paint || 0 });
 
   function seated(client) {
     return client?.vehicle ? { id: client.vehicle, seat: client.seat } : null;
@@ -125,7 +160,7 @@ export function createVehicles(ctx) {
   function makeRoom(list) {
     if (list.size < VEH_LIMIT) return true;
     let oldest = null;
-    for (const v of list.values()) if (v.seats.every((s) => !s) && (!oldest || v.at < oldest.at)) oldest = v;
+    for (const v of list.values()) if (!v.placedBy && v.seats.every((s) => !s) && (!oldest || v.at < oldest.at)) oldest = v;
     if (!oldest) return false;
     list.delete(oldest.id);
     return true;
@@ -330,31 +365,75 @@ export function createVehicles(ctx) {
   }
 
   // Create mode: a player places a new vehicle. The game picks the id ("b" + 8 hex).
-  // Kept like any other vehicle (veh_all, VEH_LIMIT); a player's sixth placed
-  // vehicle replaces their oldest empty one.
+  // With the placed store it is kept across restarts (cat "vehicle", data {k, paint},
+  // back at the placed spot after a restart); either way it is in veh_all.
   function place(client, m) {
     const world = servers.get(client.room);
     const id = typeof m.id === "string" && PLACE_ID.test(m.id) ? m.id : "";
     const k = int(m.k, 0, SEATS.length - 1, -1);
     if (!world || !id || k < 0 || !client.state) return;
     if (![m.x, m.y, m.z].every(Number.isFinite)) return;
+    if (!canBuild(client, world)) return deny(client, id, client.guest ? "Guests can't build. Create an account to build." : "You can't build here.");
     const list = stateOf(world);
-    if (list.has(id)) return;
+    if (list.has(id) || placed?.get(world, id)) return;
     const at = { x: r3(clamp(m.x, -5000, 5000)), y: r3(clamp(m.y, -5000, 5000)), z: r3(clamp(m.z, -5000, 5000)) };
     if (!near(client.state, at, PLACE_RANGE)) return deny(client, id, "Too far away to place that.");
-    const mine = [...list.values()].filter((v) => v.placedBy === client.id);
-    if (mine.length >= PLACE_LIMIT) {
-      const old = mine.filter((v) => v.seats.every((s) => !s)).sort((a, b) => a.placedAt - b.placedAt)[0];
-      if (!old) return deny(client, id, `You can have ${PLACE_LIMIT} placed vehicles.`);
-      list.delete(old.id);
-      broadcast(world, { t: "veh_gone", id: old.id });
-    }
+    const all = [...list.values()].filter((v) => v.placedBy);
+    if (all.filter((v) => v.placedBy === ownerOf(client)).length >= PLACE_LIMIT) return deny(client, id, `You can have ${PLACE_LIMIT} placed vehicles.`);
+    if (all.length >= PLACE_SERVER) return deny(client, id, "This server has too many placed vehicles.");
     if (!makeRoom(list)) return deny(client, id, "This server has too many vehicles.");
     const now = Date.now();
+    const paint = int(m.paint, 0, 99999, 0);
     const v = { id, k, ...at, ...quat(m, { qx: 0, qy: 0, qz: 0, qw: 1 }), vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0,
-                seats: Array(SEATS[k]).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0, placedBy: client.id, placedAt: now };
+                seats: Array(SEATS[k]).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0, placedBy: ownerOf(client), placedAt: now, paint };
     list.set(id, v);
-    broadcast(world, { t: "veh_place", id, k, paint: int(m.paint, 0, 99999, 0), ...pose(v), pid: client.id }, client);
+    keep(client, world, v);
+    broadcast(world, { t: "veh_place", id, k, paint, ...pose(v), owner: v.placedBy, pid: client.id }, client);
+  }
+
+  // Writes a placed vehicle to the placed store (its spot, kind and paint).
+  function keep(client, world, v) {
+    if (!placed) return;
+    const yaw = (Math.atan2(2 * (v.qw * v.qy + v.qx * v.qz), 1 - 2 * (v.qy * v.qy + v.qx * v.qx)) * 180) / Math.PI;
+    const old = placed.get(world, v.id);
+    placed.put(world, { id: v.id, cat: CAT, kind: KIND_NAMES[v.k], owner: old?.owner ?? v.placedBy, ownerName: old?.ownerName ?? (client.name || ""),
+                        label: KIND_NAMES[v.k], x: v.x, y: v.y, z: v.z, rx: 0, ry: r3(((yaw % 360) + 360) % 360), rz: 0, sx: 1, sy: 1, sz: 1,
+                        data: JSON.stringify({ k: v.k, paint: v.paint || 0 }), state: "" });
+  }
+
+  // A placed vehicle that this player may change in Create mode right now (empty, not held by someone else).
+  function editable(client, world, m) {
+    const id = typeof m.id === "string" && PLACE_ID.test(m.id) ? m.id : "";
+    const v = id ? stateOf(world).get(id) : null;
+    if (!v || !v.placedBy) return null;
+    if (!canEdit(client, world, v)) { deny(client, id, "Only the owner, the server owner or staff can change this."); return null; }
+    if (busy(client, world, id)) return null;
+    if (v.seats.some((s) => s)) { deny(client, id, "Someone is in it."); return null; }
+    return v;
+  }
+
+  // Create mode moved a placed vehicle (gizmo or undo).
+  function moveTo(client, m) {
+    const world = servers.get(client.room);
+    if (!world || !client.state || ![m.x, m.y, m.z].every(Number.isFinite)) return;
+    const v = editable(client, world, m);
+    if (!v) return;
+    const at = { x: r3(clamp(m.x, -5000, 5000)), y: r3(clamp(m.y, -5000, 5000)), z: r3(clamp(m.z, -5000, 5000)) };
+    if (!near(client.state, at, PLACE_RANGE)) return deny(client, v.id, "Too far away to move that.");
+    Object.assign(v, at, quat(m, v), { vx: 0, vy: 0, vz: 0, at: Date.now(), movedAt: Date.now(), pusher: null });
+    keep(client, world, v);
+    broadcast(world, { t: "veh_moved", id: v.id, ...pose(v), pid: client.id }, client);
+  }
+
+  // Create mode deleted a placed vehicle.
+  function remove(client, m) {
+    const world = servers.get(client.room);
+    if (!world) return;
+    const v = editable(client, world, m);
+    if (!v) return;
+    stateOf(world).delete(v.id);
+    placed?.drop(world, v.id);
+    broadcast(world, { t: "veh_gone", id: v.id });
   }
 
   // Returns true when the message was a vehicle message. A knock-down (hp 0)
@@ -369,6 +448,8 @@ export function createVehicles(ctx) {
       case "veh_fuel": refuel(client, m); return true;
       case "veh_repair": repair(client, m); return true;
       case "veh_place": place(client, m); return true;
+      case "veh_move": moveTo(client, m); return true;
+      case "veh_remove": remove(client, m); return true;
       case "hp":
         if (client.vehicle && Math.round(Number(m.hp)) === 0) exit(client, servers.get(client.room));
         return false;

@@ -369,7 +369,7 @@ const ui = createUI({ servers, send, broadcast, rank, placed });   // player-mad
 // A destroyed box leaves its contents in a bag (play.js spawnBag, with the death bags of PR 5).
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items),
                             weaponHit: (c, m, metres, what) => play.weaponHit(c, m, metres, what) });   // weapon damage on pieces (weapons.js)
-const vehicles = createVehicles({ servers, send, broadcast, ac, damage: (...a) => play.damage(...a) });   // vehicle seats, driving and run-overs; damage through play.js (vehicles.js)
+const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
 const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
 const models = createModels({ servers, send, broadcast, rank, placed, checkMaterial, hasImage: (world, id) => hasImage(placed, world, id) });   // player-made 3D models (models.js)
 const materials = createMaterials({ servers, send, broadcast, rank, placed });   // player materials, paint and images (materials.js)
