@@ -27,6 +27,7 @@ import { createPlay } from "./play.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
+import { createUpdates, outdatedMessage } from "./updates.js";
 
 const PORT = Number(process.env.PORT) || 10000;
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
@@ -47,6 +48,8 @@ const MATCH_SIZE = Math.max(2, Math.min(ROOM_LIMIT, Number(process.env.MATCH_SIZ
 const SERVER_INVITE_MS = 10 * 60_000;   // a server invite lets you in for ten minutes
 const PROTOCOL = 2;                     // bumped when the game and server must update together
 const MIN_CLIENT = Number(process.env.MIN_CLIENT) || 0;   // games older than this are asked to update
+// UPDATE_MANIFEST: the published update list; its minBuild also counts (updates.js, GET /version).
+const updates = createUpdates({ minClient: MIN_CLIENT, manifestUrl: process.env.UPDATE_MANIFEST || "", protocol: PROTOCOL }).start();
 const ACCESS = ["public", "private", "invite"];
 const REJOIN_GRACE_MS = Number(process.env.REJOIN_GRACE_MS) || PARTY_GRACE_MS;   // a dropped player's body stays this long
 const RESPAWN_MS = 3_000;          // at most one respawn every 3 seconds
@@ -82,11 +85,7 @@ const partyOf = new Map();   // user id -> party id, kept while a dropped member
 const server = http.createServer((req, res) => {
   if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
   if (community.route(req, res)) return;   // /community/announce: player-hosted servers join the list
-  if (req.url === "/version") {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ protocol: PROTOCOL, minClient: MIN_CLIENT }));
-    return;
-  }
+  if (updates.route(req, res)) return;     // /version: oldest build allowed online, latest published
   if (req.url === "/health") {
     let players = 0;
     for (const s of servers.values()) players += s.players.size;
@@ -735,9 +734,9 @@ wss.on("connection", (ws) => {
     if (!client.authed) {
       if (m.t !== "hello" || client.joining) return;
       client.joining = true;
-      if ((Number.isInteger(m.v) ? m.v : 0) < MIN_CLIENT) {
-        // The game can open its updater from this (update: true).
-        send(ws, { t: "error", msg: "This game is out of date. Update it to play online.", update: true, latest: MIN_CLIENT });
+      if (updates.outdated(m.v)) {
+        // The game opens its updater from this (update: true). updates.js
+        send(ws, outdatedMessage(updates));
         return ws.close(4002, "Update required");
       }
       const user = await verify(m.token);
