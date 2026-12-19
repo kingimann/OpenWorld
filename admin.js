@@ -290,10 +290,10 @@ export function createAdmin(ctx) {
         return json(res, 200, b, { "content-disposition": `attachment; filename="${file}"` });
       }
       case "POST save": return json(res, 200, await saveNow());
-      case "POST stop":   // the Windows tray app's Quit: save, then stop for good
+      case "POST stop":   // save, then stop for good (the tray app quits too; systemd leaves it stopped)
         console.log("Dashboard: stopping");
         json(res, 200, { ok: true, msg: "Stopping." });
-        setTimeout(() => shutdown("The server is shutting down."), 200);
+        setTimeout(() => shutdown("The server is shutting down.", 3), 200);   // exit 3: stay stopped
         return;
       case "POST restart":
         console.log("Dashboard: restarting");

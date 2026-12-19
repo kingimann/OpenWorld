@@ -5,7 +5,7 @@
 services:
   openworld:
     build: .
-    restart: unless-stopped
+    restart: unless-stopped   # restarts after the dashboard's Restart; use docker compose stop to stop it
     ports:
       - "10000:10000"
     volumes:

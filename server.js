@@ -476,7 +476,7 @@ const ADMIN_PORT = Number(process.env.ADMIN_PORT) || 0;
 const admin = HOSTING || process.env.ADMIN_TOKEN ? createAdmin({
   servers, byUser, perms, sky, placed, play, progress, community, local: localStore, info: (w) => info(w), broadcast, notice: (u, msg) => notice(u, msg),
   leaveServer: (c, why, reason) => leaveServer(c, why, reason), hash, cleanTitle, roomLimit: ROOM_LIMIT, protocol: PROTOCOL,
-  shutdown: (msg) => shutdown(msg), CONSOLE, token: adminToken(), hosting: HOSTING,
+  shutdown: (msg, code) => shutdown(msg, code), CONSOLE, token: adminToken(), hosting: HOSTING,
 }) : null;
 
 // May this player download a server's content without joining (subscriptions,
@@ -1494,7 +1494,9 @@ setInterval(() => {
 // Render sends SIGTERM before a deploy or restart. Warn everyone, save progress,
 // then close so the game reconnects to the new copy.
 let stopping = false;
-async function shutdown(msg) {
+// exitCode 3 = stopped on purpose from the dashboard: the Windows tray app quits
+// and systemd (RestartPreventExitStatus=3) leaves it stopped. 0 = restart.
+async function shutdown(msg, exitCode = 0) {
   if (stopping) return;
   stopping = true;
   console.log("Shutting down");
@@ -1506,7 +1508,7 @@ async function shutdown(msg) {
   sky.stop();
   setTimeout(() => {
     for (const ws of wss.clients) ws.close(1012, "Server restarting");
-    process.exit(0);
+    process.exit(exitCode);
   }, 3000).unref?.();
 }
 process.on("SIGTERM", () => shutdown());
