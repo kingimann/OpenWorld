@@ -26,6 +26,7 @@ const mock = http.createServer(async (req, res) => {
   const auth = (req.headers.authorization || "").replace("Bearer ", "");
   if (auth === "sk-test") {
     const b = raw ? JSON.parse(raw) : {};
+    if (req.url.startsWith("/rest/v1/rpc/progress_")) return reply(200, null);   // progress.js saves (not placed objects)
     const rows = saved.get(b.p_world) || new Map();
     saved.set(b.p_world, rows);
     if (req.url === "/rest/v1/rpc/load_placed") return reply(200, [...rows.values()]);
@@ -182,6 +183,13 @@ assert((await ann.next((m) => m.t === "build_gone" && m.id === door.id, 4000)).i
 // Removing the doorway, and staff may remove anything.
 sam.say({ t: "build_remove", id: doorway.id });
 assert((await ann.next((m) => m.t === "build_gone" && m.id === doorway.id)).id === doorway.id, "the owner can remove a piece");
+// Create mode edit lock: while Sam has the wall selected, even staff can't remove it.
+sam.say({ t: "placed_lock", id: wall.id, on: true });
+await ann.next((m) => m.t === "placed_locked" && m.id === wall.id);
+mo.say({ t: "build_remove", id: wall.id });
+assert(/editing/.test((await err(mo)).msg), "a piece someone has selected in Create mode can't be removed by others");
+sam.say({ t: "placed_lock", id: wall.id, on: false });
+await ann.next((m) => m.t === "placed_locked" && m.id === wall.id && !m.user);
 mo.say({ t: "build_remove", id: wall.id });
 assert((await ann.next((m) => m.t === "build_gone" && m.id === wall.id)).id === wall.id, "staff can remove any piece");
 
