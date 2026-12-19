@@ -33,6 +33,21 @@ assert(checkTexture(IMAGE_ID).ok && checkTexture(IMAGE_ID).image === IMAGE_ID, "
 assert(checkTexture("T" + "A".repeat(80)).error, "texture text over 64 characters is refused");
 assert(checkTexture("Tnot base64!").error && checkTexture("Xabc").error, "broken texture text is refused");
 
+// ---- newer texture kinds and the exact-colours flag ----
+const texBytes = Buffer.from(TEX.slice(1), "base64");
+for (const k of [9, 10, 11, 12]) {
+  const t = Buffer.from(texBytes); t[1] = k;
+  assert(checkTexture("T" + t.toString("base64")).ok, `texture kind ${k} (hexagons, weave, plates, cobbles) passes`);
+}
+const t13 = Buffer.from(texBytes); t13[1] = 13;
+assert(checkTexture("T" + t13.toString("base64")).error, "an unknown texture kind is refused");
+// Flags byte sits after version, name, 6 colour/surface bytes and 4 emission bytes.
+const flagAt = 1 + 1 + bad[1] + 10;
+const exact = Buffer.from(bad); exact[flagAt] |= 4;
+assert(checkMaterial(exact).ok, "the keep-exact-colours flag passes");
+const badFlag = Buffer.from(bad); badFlag[flagAt] |= 8;
+assert(checkMaterial(badFlag).error, "unknown material flags are refused");
+
 // ---- paint ----
 r = checkPaint(Buffer.from(PAINT.slice(1), "base64"));
 assert(r.ok && r.images.length === 1 && r.images[0] === IMAGE_ID, "game paint with a brush stroke and an image stamp passes");
