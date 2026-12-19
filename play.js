@@ -4,9 +4,8 @@
 //   word filter, staff mutes and player reports.
 // - Ping: the game measures its round trip; everyone in a server sees each
 //   player's ping every few seconds.
-// - Movement checks: moves faster than anyone can run are not relayed, and
-//   repeated teleports send the player back to the list. Idle players are
-//   moved to the list after AFK_MINUTES.
+// - Anti-cheat hooks (anticheat.js): movement, reach, hit timing and the item
+//   ledger. Idle players are moved to the list after AFK_MINUTES.
 // - World: items on the ground, chests, the dropped hatchet and health are
 //   shared by everyone in the same server. Optional PvP (set by the owner).
 // - Saved progress: the game sends its inventory, vitals and position; the
@@ -20,7 +19,6 @@ const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
 const MAX_ITEMS = 300;            // items lying around in one server
 const CHAT_KEEP = 20;             // messages shown to someone who joins
-const RUN_LIMIT = 9;              // m/s, about twice the run speed
 const FILTER = (process.env.CHAT_FILTER || "").split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
 const HIT_DAMAGE = [8, 12, 25];   // punch, kick, hatchet
 const HIT_RANGE = [2.4, 2.6, 3.0];
@@ -51,14 +49,14 @@ function cleanItem(raw, depth = 0) {
 }
 
 export function createPlay(ctx) {
-  const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME } = ctx;
+  const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME, ac } = ctx;
   const mutes = new Map();      // user -> until
   const reports = [];           // the latest reports, newest last (staff see them as they come in)
   let nextItem = 1;
 
   // Per-world state is kept on the world object itself.
   function stateOf(world) {
-    if (!world.play) world.play = { items: new Map(), chests: new Map(), chat: [], seeded: false };
+    if (!world.play) world.play = { items: new Map(), chests: new Map(), chat: [], seeded: false, seedBy: null, seedUntil: 0, seedLeft: 0 };
     return world.play;
   }
 
@@ -66,8 +64,7 @@ export function createPlay(ctx) {
 
   function entered(client, world) {
     const w = stateOf(world);
-    client.freeMoveUntil = Date.now() + 3000;   // arrive anywhere
-    client.stateAt = Date.now();
+    ac.teleported(client);   // arrive anywhere
     client.activeAt = Date.now();
     client.afkWarned = false;
     client.hp = client.hp ?? 100;
@@ -80,7 +77,8 @@ export function createPlay(ctx) {
       health: others.map((c) => ({ id: c.id, hp: c.hp ?? 100 })),
       pings: others.map((c) => ({ id: c.id, ms: c.ms || 0 })),
     });
-    w.seeded = true;   // the first player in uploads their starting items (seed: true)
+    if (!w.seeded) { w.seedBy = client.user; w.seedUntil = Date.now() + 15_000; w.seedLeft = 20; }
+    w.seeded = true;   // the first player in uploads the starting items (seed: true), once
     if (w.chat.length) send(client.ws, { t: "chat_history", messages: w.chat });
     if (client.hp !== 100) broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
   }
@@ -96,39 +94,16 @@ export function createPlay(ctx) {
 
   // ---------------- Movement checks ----------------
 
-  // Returns false when a move is impossible. Three reports in a row from the
-  // new place are taken as a teleport (respawns, fixes) and counted; more than
-  // five in a minute sends the player back to the list.
+  // Returns false when a move is impossible (anticheat.js decides).
   function moved(client, next) {
-    const now = Date.now();
     const prev = client.state;
     if (next.mx || next.my || (prev && next.f !== prev.f)) touch(client);
-    if (!prev || now < (client.freeMoveUntil || 0)) { client.stateAt = now; return true; }
-    const dt = Math.min(1, Math.max(0.05, (now - (client.stateAt || now)) / 1000));   // waiting earns no extra distance
-    const flat = Math.hypot(next.x - prev.x, next.z - prev.z);
-    const up = next.y - prev.y;
-    if (flat <= RUN_LIMIT * dt + 1.5 && up <= 7 * dt + 1.5) { client.stateAt = now; client.suspect = null; return true; }
-    const s = client.suspect;
-    if (s && Math.hypot(next.x - s.x, next.z - s.z) < 3) s.count++;
-    else client.suspect = { x: next.x, z: next.z, count: 1 };
-    if (client.suspect.count < 3) return false;
-    client.suspect = null;
-    client.stateAt = now;
-    client.strikes = (client.strikes || []).filter((t) => now - t < 60_000);
-    client.strikes.push(now);
-    if (client.strikes.length > 5) {
-      console.log(`${client.name} moved too fast and was sent to the list`);
-      leaveServer(client, "You were moved to the server list: your character moved faster than the game allows.");
-      return false;
-    }
-    return true;
+    return ac.moved(client, prev, next);
   }
 
   // The server moved the player (spawn, respawn): the next reports may jump.
   function teleported(client) {
-    client.freeMoveUntil = Date.now() + 3000;
-    client.stateAt = Date.now();
-    client.suspect = null;
+    ac.teleported(client);
   }
 
   function touch(client) {
@@ -219,7 +194,10 @@ export function createPlay(ctx) {
     if (!item) return;
     const pos = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
     // Thrown items can land a little way off; starting items are spread around the arrival point.
-    if (client.state && dist(pos, client.state) > (m.seed ? 14 : 12)) return;
+    const seeding = m.seed === true && w.seedBy === client.user && Date.now() < w.seedUntil && w.seedLeft > 0;
+    if (client.state && !ac.reach(client, "dropping an item", dist(pos, client.state), seeding ? 14 : 12)) return;
+    if (seeding) w.seedLeft--;
+    else if (!ac.spend(client, item.id, item.a, "drop") || !(item.inner || []).every((i) => ac.spend(client, i.id, i.a, "drop in a bag"))) return;
     const n = "i" + (nextItem++).toString(36);
     const placed = { n, id: item.id, a: item.a, ...(item.inner ? { inner: item.inner } : {}), ...pos, ry: round(num(m.ry, 360)) };
     w.items.set(n, placed);
@@ -236,14 +214,17 @@ export function createPlay(ctx) {
     const [world, w] = here(client);
     if (!world) return;
     const item = w.items.get(String(m.n || ""));
-    if (!item || (client.state && dist(item, client.state) > 5)) return send(client.ws, { t: "take_denied", n: String(m.n || "") });
+    if (!item || (client.state && !ac.reach(client, "grabbing an item", dist(item, client.state), 5))) return send(client.ws, { t: "take_denied", n: String(m.n || "") });
     const left = int(m.left, 0, 98, 0);   // part of a stack can stay on the ground
     if (left > 0 && left < item.a) {
+      ac.gained(client, item.id, item.a - left);
       item.a = left;
       broadcast(world, { t: "item", item });
       return;
     }
     w.items.delete(item.n);
+    ac.gained(client, item.id, item.a);
+    for (const i of item.inner || []) ac.gained(client, i.id, i.a);
     send(client.ws, { t: "took", n: item.n });
     broadcast(world, { t: "item_gone", n: item.n, by: client.id }, client);
   }
@@ -256,12 +237,27 @@ export function createPlay(ctx) {
     if (!world) return;
     const c = int(m.c, 0, 31, -1);
     if (c < 0 || !Array.isArray(m.items)) return;
-    const current = w.chests.get(c) || { rev: 0, items: null };
+    const current = w.chests.get(c) || { rev: 0, items: null, at: null };
     if (int(m.rev, 0, 1e9, -1) !== current.rev) {
       return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items, refused: true });
     }
+    // The first change also says where the chest stands and what it held (every
+    // game builds the same chests); after that the server knows both.
+    const at = current.at || (Number.isFinite(m.px) ? { x: num(m.px, 5000), y: num(m.py, 5000), z: num(m.pz, 5000) } : null);
+    if (at && client.state && !ac.reach(client, "using a chest", dist(at, client.state), 4)) {
+      return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items, refused: true });
+    }
+    const before = current.items || (Array.isArray(m.before) ? m.before.slice(0, 40).map((i) => cleanItem(i)).filter(Boolean) : []);
     const items = m.items.slice(0, 40).map((i) => cleanItem(i)).filter(Boolean);
-    const next = { rev: current.rev + 1, items };
+    // Items that left the chest went to this player; items that arrived must be theirs to give.
+    const delta = new Map();
+    const count = (list, sign) => { for (const i of list) { delta.set(i.id, (delta.get(i.id) || 0) + sign * i.a); for (const j of i.inner || []) delta.set(j.id, (delta.get(j.id) || 0) + sign * j.a); } };
+    count(items, 1); count(before, -1);
+    for (const [id, n] of delta) if (n > 0 && !ac.spend(client, id, n, "store in a chest")) {
+      return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items, refused: true });
+    }
+    for (const [id, n] of delta) if (n < 0) ac.gained(client, id, -n);
+    const next = { rev: current.rev + 1, items, at };
     w.chests.set(c, next);
     broadcast(world, { t: "chest", c, rev: next.rev, items, by: client.id });
   }
@@ -292,8 +288,8 @@ export function createPlay(ctx) {
     const k = int(m.k, 0, 2, 0);
     if (!target || target === client || !client.state || !target.state || (target.hp ?? 100) <= 0) return;
     const now = Date.now();
-    if (now - (client.hitAt || 0) < 450) return;
-    if (dist(client.state, target.state) > HIT_RANGE[k] + 1) return;
+    if (now - (client.hitAt || 0) < 450) return ac.rate(client, "hitting faster than a swing");
+    if (!ac.reach(client, "hitting a player", dist(client.state, target.state), HIT_RANGE[k] + 1)) return;
     client.hitAt = now;
     touch(client);
     send(target.ws, { t: "hurt", by: client.id, name: client.name, dmg: HIT_DAMAGE[k], k });
@@ -309,22 +305,36 @@ export function createPlay(ctx) {
   // ---------------- Saved progress ----------------
 
   async function signedIn(client) {
-    if (!client.token || String(client.token).startsWith("guest:")) return send(client.ws, { t: "saved", data: null });
+    if (client.guest || !client.token || String(client.token).startsWith("guest:")) return send(client.ws, { t: "saved", data: null });   // guests start fresh
     const data = await rest(client.token, "rpc/load_player_state", {});
     if (client.ws.readyState !== client.ws.OPEN) return;
-    send(client.ws, { t: "saved", data: data && typeof data === "object" ? data : null });
+    const saved = data && typeof data === "object" ? data : null;
+    if (saved) ac.loadedPack(client, packCounts(saved));
+    send(client.ws, { t: "saved", data: saved });
   }
 
   function keep(client, m) {
     if (!m.data || typeof m.data !== "object") return;
     const raw = JSON.stringify(m.data);
     if (raw.length > 12_000) return;
+    if (!ac.allowsPack(client, packCounts(m.data))) return;
     client.save = m.data;
     client.saveDirty = true;
   }
 
+  // Item totals in a saved pack: { id: count }. Worn clothes count once each.
+  function packCounts(data) {
+    const counts = {};
+    const add = (id, n) => { if (Number.isInteger(id) && id > 0 && id < 64 && Number.isInteger(n) && n > 0) counts[id] = (counts[id] || 0) + Math.min(n, 999); };
+    const ids = Array.isArray(data?.ids) ? data.ids.slice(0, 200) : [];
+    const amounts = Array.isArray(data?.amounts) ? data.amounts : [];
+    ids.forEach((id, i) => add(id, amounts[i]));
+    for (const id of Array.isArray(data?.worn) ? data.worn.slice(0, 8) : []) add(id, 1);
+    return counts;
+  }
+
   async function save(client) {
-    if (!client.saveDirty || !client.save || !client.token || String(client.token).startsWith("guest:")) return;
+    if (client.guest || !client.saveDirty || !client.save || !client.token || String(client.token).startsWith("guest:")) return;
     client.saveDirty = false;
     const ok = await rest(client.token, "rpc/save_player_state", { state: client.save });
     if (ok === null) client.saveDirty = true;   // try again later (for example before the SQL ran)

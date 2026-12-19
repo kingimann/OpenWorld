@@ -12,13 +12,14 @@ const mock = http.createServer(async (req, res) => {
   const reply = (code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
   let raw = ""; for await (const chunk of req) raw += chunk;
   const auth = (req.headers.authorization || "").replace("Bearer ", "");
-  const who = auth === "tok-sam" ? "user-sam" : null;
+  const who = auth === "tok-sam" ? "user-sam" : auth === "tok-mo" ? "user-mo" : null;
   if (!who) return reply(401, { msg: "bad token" });
-  if (req.url === "/auth/v1/user") return reply(200, { id: "00000000-0000-0000-0000-0000000000a1", email: "sam@x.com", user_metadata: { username: "sam" } });
-  if (req.url.startsWith("/rest/v1/profiles")) return reply(200, [{ username: "sam", display_name: "Sam", role: "player" }]);
+  const mo = who === "user-mo";
+  if (req.url === "/auth/v1/user") return reply(200, { id: mo ? "00000000-0000-0000-0000-0000000000b2" : "00000000-0000-0000-0000-0000000000a1", email: "x@x.com", user_metadata: { username: mo ? "mo" : "sam" } });
+  if (req.url.startsWith("/rest/v1/profiles")) return reply(200, [{ username: mo ? "mo" : "sam", display_name: mo ? "Mo" : "Sam", role: mo ? "moderator" : "player" }]);
   if (req.url === "/rest/v1/rpc/my_ban") return reply(200, []);
   if (req.url === "/rest/v1/rpc/friend_ids") return reply(200, []);
-  if (req.url === "/rest/v1/rpc/load_player_state") return reply(200, saved[who]);
+  if (req.url === "/rest/v1/rpc/load_player_state") return reply(200, saved[who] ?? null);
   if (req.url === "/rest/v1/rpc/save_player_state") { lastSave = JSON.parse(raw).state; return reply(200, null); }
   reply(404, {});
 });
@@ -198,11 +199,14 @@ assert(pm.server === found.server || follow?.server === pm.server, "the party is
 const sam = client({ t: "hello", token: "tok-sam", v: 2 });
 const loaded = await sam.next((m) => m.t === "saved");
 assert(loaded.data?.pos?.Courtyard?.[3] === 90, "saved progress is loaded at sign-in");
-sam.say({ t: "save", data: { inv: [5], hp: 70 } });
+sam.say({ t: "save", data: { ids: [5, 2], amounts: [3, 1], worn: [11], hp: 70 } });
+await pause(100);
+sam.say({ t: "save", data: { ids: [3], amounts: [500], hp: 100 } });   // more than the server ever saw: refused
 await pause(150);
 sam.ws.close();
 await pause(400);
-assert(lastSave?.hp === 70 && lastSave.inv[0] === 5, "progress is written to Supabase when the player leaves");
+assert(lastSave?.hp === 70 && lastSave.ids[0] === 5, "progress is written to Supabase when the player leaves");
+assert(lastSave?.amounts?.[0] === 3, "a save holding items the player never had is not kept");
 
 // ---- Player-hosted servers ----
 const HOST = PORT + 1000;
@@ -222,14 +226,54 @@ assert(fake.status === 400, "nobody else can list that address");
 ann.say({ t: "join", server: listed.id });
 assert(/Update/.test((await ann.next((m) => m.t === "join_failed")).msg), "the main server explains that its id is joined directly");
 const old = client({ t: "hello", token: "guest:Olaf" }, HOST);
-assert(/out of date/.test((await old.next((m) => m.t === "error")).msg), "games older than MIN_CLIENT are asked to update");
+const outdated = await old.next((m) => m.t === "error");
+assert(/out of date/.test(outdated.msg) && outdated.update === true && outdated.latest === 2, "games older than MIN_CLIENT are asked to update");
+assert((await (await fetch(`http://127.0.0.1:${HOST}/version`)).json()).minClient === 2, "GET /version tells the updater the minimum build");
 const kim = client({ t: "hello", token: "guest:Kim", v: 2 }, HOST);
 const kw = await kim.next((m) => m.t === "welcome");
 assert(kw.server.name === "Kim's Keep" && kw.server.owner === kw.user, "joining a hosted server goes straight in, and the host owns it");
 const idle = await kim.next((m) => m.t === "notice" && /away/.test(m.msg), 9000);
 assert(!!idle, "idle players are warned");
 
-for (const c of [ann, ben, cal, dee, eve, fay, gus, ivy, kim]) c.ws.close();
+// ---- Anti-cheat (a server with low thresholds) ----
+const ACP = PORT + 2000;
+await start(ACP, { AC_WARN: "5", AC_KICK: "12", AC_BAN: "22", AC_BAN_MINUTES: "5", AC_STARTER_ALLOWANCE: "3" });
+const mo = client({ t: "hello", token: "tok-mo", v: 2 }, ACP);
+await mo.next((m) => m.t === "lobby");
+const zed = await guest("Zed", ACP);
+zed.say({ t: "create", name: "Zed zone", access: "public" });
+const zw = await zed.next((m) => m.t === "welcome");
+const zs = zw.spawn;
+zed.say({ t: "drop", id: 4, a: 3, x: zs.x, y: zs.y, z: zs.z });
+assert(!!(await zed.next((m) => m.t === "item")), "items from the starting pack can be dropped");
+zed.say({ t: "drop", id: 4, a: 1, x: zs.x, y: zs.y, z: zs.z });
+assert(await zed.none((m) => m.t === "item"), "dropping more than the server saw the player get is refused");
+const alert1 = await mo.next((m) => m.t === "ac_alert" && m.kind === "items" && m.action === "warn");
+assert(alert1.name === "Zed", "staff are alerted when a player reaches the warning line");
+assert(!!(await zed.next((m) => m.t === "notice" && /unusual/.test(m.msg))), "the player is warned");
+zed.say({ t: "integrity", flags: ["timescale", "debugger"] });
+await pause(3100);
+for (let i = 0; i < 3; i++) zed.say({ t: "s", x: zs.x + 300, y: 0, z: zs.z });
+const kicked = await zed.next((m) => m.t === "left");
+assert(/anti-cheat/.test(kicked.msg), "a higher score sends the player back to the list");
+mo.say({ t: "ac_log" });
+const logRows = await mo.next((m) => m.t === "ac_log");
+assert(logRows.entries.some((e) => e.kind === "teleport") && logRows.entries.some((e) => e.kind === "integrity"), "staff can read the anti-cheat log");
+for (let round = 1; round <= 2; round++) {
+  zed.say({ t: "join", server: zw.server.id });
+  const again = await zed.next((m) => m.t === "welcome");
+  await pause(3100);
+  for (let i = 0; i < 3; i++) zed.say({ t: "s", x: again.spawn.x + 300, y: 0, z: again.spawn.z });
+  if (round === 1) assert(/anti-cheat/.test((await zed.next((m) => m.t === "left")).msg), "a second offence kicks again");
+}
+const gone = await zed.closed;
+assert(gone.code === 4001 && /banned/.test(gone.reason), "the third anti-cheat kick in ten minutes becomes a ban");
+const back = client({ t: "hello", token: "guest:Zed", v: 2 }, ACP);
+const again = await Promise.race([back.next((m) => m.t === "error"), back.next((m) => m.t === "lobby")]);
+assert(again.t === "lobby", "guests get a new id each time, so the in-memory ban only holds accounts");
+back.ws.close();
+
+for (const c of [ann, ben, cal, dee, eve, fay, gus, ivy, kim, mo]) c.ws.close();
 for (const p of procs) p.kill("SIGKILL");
 mock.close();
 console.log("All play checks passed");
