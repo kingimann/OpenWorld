@@ -363,7 +363,7 @@ const ui = createUI({ servers, send, broadcast, rank, placed });   // player-mad
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
 // spawnBag comes with death bags (play.js, PR 5); without it a destroyed box's contents are lost.
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag?.(w, at, name, items) });
-const vehicles = createVehicles({ servers, send, broadcast, ac });   // vehicle seats and driving (vehicles.js)
+const vehicles = createVehicles({ servers, send, broadcast, ac, damage: (...a) => play.damage(...a) });   // vehicle seats, driving and run-overs; damage through play.js (vehicles.js)
 const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
 const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
