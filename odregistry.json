@@ -1,8 +1,8 @@
 {
   "format": 1,
-  "contentVersion": 583,
+  "contentVersion": 584,
   "minCompatible": 0,
-  "hash": "c4051676614becd5",
+  "hash": "f434c27b958eb828",
   "entries": [
     { "id": "03449220b2140f48", "name": "world/cell/cell_-2_1", "category": "WorldCell", "flags": 26, "legacy": 0 },
     { "id": "058883d5224e4baa", "name": "world/cell/cell_-1_0_far", "category": "WorldCell", "flags": 26, "legacy": 0 },
@@ -190,6 +190,7 @@
     { "id": "958c5a3ee94acb11", "name": "legacy:item:34", "target": "8629900f97b78d84" },
     { "id": "99f99e58486dfbf9", "name": "legacy:item:21", "target": "18d6904e45d13b94" },
     { "id": "9cd60e3224843781", "name": "legacy:item:20", "target": "0bf54003cc19e690" },
+    { "id": "9e265c55da6c9ff2", "name": "legacy:item:45", "target": "ef34c39dca5336c2" },
     { "id": "a484a9ddb84951d6", "name": "legacy:item:12", "target": "917103ef05f560d3" },
     { "id": "a61a998bd7326d59", "name": "npc.worker", "target": "77e449a4f02baaee" },
     { "id": "aa287cf909635084", "name": "legacy:item:36", "target": "0d11b05fc67ed40d" },
