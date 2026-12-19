@@ -15,8 +15,8 @@ export const FOOD = {
   31: { name: "drink/soda_can",        hu: 5,  th: 25 },
   32: { name: "drink/water_bottle",    hu: 0,  th: 45 },
   33: { name: "drink/coffee_thermos",  hu: 0,  th: 15 },
-  34: { name: "food/raw_meat",         hu: 15, th: 0 },    // from animals (wildlife.js loot)
-  35: { name: "food/cooked_meat",      hu: 45, th: -5 },   // raw meat cooked on a campfire (camp.js)
+  42: { name: "food/raw_meat",         hu: 15, th: 0 },    // from animals (wildlife.js loot)
+  43: { name: "food/cooked_meat",      hu: 45, th: -5 },   // raw meat cooked on a campfire (camp.js)
 };
 
 /** The food entry for an InventoryModel id, or null. */

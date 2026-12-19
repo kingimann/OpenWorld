@@ -72,7 +72,7 @@ function filtered(msg) {
   return msg.replace(/[A-Za-z']+/g, (word) => (FILTER.includes(word.toLowerCase()) ? "*".repeat(word.length) : word));
 }
 
-// Item shapes the game understands: ids 1-36 except 16 (the hatchet is per player),
+// Item shapes the game understands: ids 1-44 except 16 (the hatchet is per player),
 // amounts 1-99, bags may carry one level of contents. Games with ODHash name
 // items by hash ("h"); odhash.js refuses unknown or client-forbidden ids, and
 // every item sent back out carries both the hash and the old id.

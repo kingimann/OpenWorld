@@ -9,10 +9,10 @@
 //                                    fires per world and 3 per player: past
 //                                    either, the oldest (of the world / of the
 //                                    player's) goes out. Refused: {t:"fire_denied", ref, why}.
-//   {t:"cook", fire}                 one raw meat (34) onto a server fire (within
+//   {t:"cook", fire}                 one raw meat (42) onto a server fire (within
 //                                    5 m) or a camp site ("c<x>_<z>"); at most 4
 //                                    cooking per player. Refused: {t:"cook_denied", fire, why}.
-//   {t:"cooked", fire}               one cooked meat (35) off: needs a start at
+//   {t:"cooked", fire}               one cooked meat (43) off: needs a start at
 //                                    least 0.8 x CAMP_COOK_SECONDS old, which goes
 //                                    into the item ledger. Too early: rate flag, ignored.
 //   {t:"fire_out", id}               the builder (or staff) puts a fire out.
@@ -23,8 +23,8 @@
 // left: seconds the fire still burns.
 
 export const FIREWOOD = 4;
-export const RAW_MEAT = 34;
-export const COOKED_MEAT = 35;
+export const RAW_MEAT = 42;
+export const COOKED_MEAT = 43;
 export const FIRE_COST = 3;
 export const PER_PLAYER = 3;
 export const COOKING_MAX = 4;

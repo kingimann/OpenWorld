@@ -120,14 +120,14 @@ await pause(1100);
 for (let i = 0; i < 5; i++) ann.say({ t: "cooked", fire: f4.fire.id });   // 3 more ready; the 5th has nothing
 await pause(300);
 // The ledger: 12 raw meat - 4 cooked = 8 left to drop; cooked meat 12 + 4 taken off the fire.
-ann.say({ t: "drop", id: 34, a: 8, x: A.x, y: A.y, z: A.z, ref: 41 });
+ann.say({ t: "drop", id: 42, a: 8, x: A.x, y: A.y, z: A.z, ref: 41 });
 assert((await ben.next((m) => m.t === "item" && m.ref === 41)).item.a === 8, "cooking used 4 raw meat from the ledger (8 left)");
 await pause(1100);
 ann.say({ t: "cook", fire: f4.fire.id });
 assert(/raw meat/.test((await ann.next((m) => m.t === "cook_denied")).why), "with no raw meat left, cooking is refused");
-ann.say({ t: "drop", id: 35, a: 16, x: A.x, y: A.y, z: A.z, ref: 42 });
+ann.say({ t: "drop", id: 43, a: 16, x: A.x, y: A.y, z: A.z, ref: 42 });
 assert((await ben.next((m) => m.t === "item" && m.ref === 42)).item.a === 16, "4 cooked meat went into the ledger");
-ann.say({ t: "drop", id: 35, a: 1, x: A.x, y: A.y, z: A.z, ref: 43 });
+ann.say({ t: "drop", id: 43, a: 1, x: A.x, y: A.y, z: A.z, ref: 43 });
 assert(await ben.none((m) => m.t === "item" && m.ref === 43), "and no more than 4 (the early and the empty takes gave nothing)");
 
 // ---- Too early ----
@@ -139,7 +139,7 @@ dee.say({ t: "cook", fire: "c1_1" });
 await pause(300);
 dee.say({ t: "cooked", fire: "c1_1" });
 await pause(300);
-dee.say({ t: "drop", id: 35, a: 13, x: D.x, y: D.y, z: D.z, ref: 44 });
+dee.say({ t: "drop", id: 43, a: 13, x: D.x, y: D.y, z: D.z, ref: 44 });
 assert(await ben.none((m) => m.t === "item" && m.ref === 44), "meat taken off before it cooked gives nothing");
 
 // ---- Putting out and burning down ----

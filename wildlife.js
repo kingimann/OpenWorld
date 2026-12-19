@@ -33,11 +33,11 @@ const SPECIES = [
 // What each species leaves when it goes down: [InventoryModel id, amount] stacks.
 // 34 raw meat, 36 animal hide (odregistry.json: food/raw_meat, item/animal_hide).
 export const LOOT = Object.freeze({
-  pigeons: [[34, 1]],
+  pigeons: [[42, 1]],
   sparrows: [],
   dog: [],
   cat: [],
-  deer: [[34, 3], [36, 1]],
+  deer: [[42, 3], [44, 1]],
 });
 const BLOW_DAMAGE = [8, 12, 25, 25, 15];      // punch, kick, hatchet, melee weapon, shot (game: StudioCombat.Damage)
 const BLOW_RANGE = [2.4, 2.6, 3.0, 3.5, 150];

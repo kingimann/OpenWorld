@@ -64,8 +64,8 @@ async function enter(name, port, server) {
 const base = 26000 + Math.floor(Math.random() * 900);
 
 // ---- Tables ----
-assert(Object.keys(FOOD).map(Number).sort((a, b) => a - b).join() === "1,2,28,29,30,31,32,33,34,35", "the food table lists water, apples, items 28-33 and raw and cooked meat 34-35");
-assert(isItem(28) && isItem(33) && isItem(36) && !isItem(37) && !isItem(16), "items 28-36 are ordinary items (the hatchet still isn't)");
+assert(Object.keys(FOOD).map(Number).sort((a, b) => a - b).join() === "1,2,28,29,30,31,32,33,42,43", "the food table lists water, apples, items 28-33 and raw and cooked meat 42-43");
+assert(isItem(28) && isItem(33) && isItem(44) && !isItem(45) && !isItem(16), "items 28-44 are ordinary items (the hatchet still isn't)");
 for (const [id, f] of Object.entries(FOOD)) assert(odhash.itemId({ h: odhash.generate(f.name) }) === Number(id), `${f.name} resolves by hash to item ${id}`);
 
 // ---- Drain, reports and eating (1 hunger and 2 thirst a second, no spare ledger) ----
