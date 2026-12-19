@@ -8,6 +8,7 @@ const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); process.exit(
 assert(checkSound("amb_bird") === "amb_bird" && checkSound("Coin") === "Coin", "game sounds and presets are known");
 assert(checkSound("../../secret.wav") === "" && checkSound("http://x/y.mp3") === "" && checkSound(5) === "", "files and links are refused");
 assert(checkSound("s1:0,99999,0,0,0.1,0.2,0,0,0,1,0,0.5,1,0.5,0") === "s1:0,4000,0,0,0.1,0.2,0,0,0,1,0,0.5,1,0.5,0", "synth codes are clamped");
+assert(checkSound("snd:s0123456789abcdef") === "snd:s0123456789abcdef" && checkSound("snd:../x") === "" && checkSound("snd:s0123") === "", "imported sound ids are shape-checked");
 assert(checkSound("s1:0,440") === "" && checkSound("s1:a,b,c,d,e,f,g,h,i,j,k,l,m,n,o") === "" && checkSound("s1:1e9,0,0,0,0,0,0,0,0,1,0,0.5,1,0.5,0") === "", "broken synth codes are refused");
 
 // ---- emitters ----
@@ -66,6 +67,14 @@ media.handle(sam, { t: "media_place", cat: "anim", id: "n00000001", data: clip()
 assert(store.get("n00000001")?.cat === "anim" && store.get("n00000001").label === "Bob", "a player makes an animation");
 media.handle(sam, { t: "media_place", cat: "audio", id: "a00000001", data: emitter(), x: 1, y: 1, z: 1 });
 assert(store.size === 3 && [...store.keys()].some((k) => k !== "a00000001" && k.startsWith("a")), "a taken id gets a fresh one");
+reset();
+media.handle(sam, { t: "media_place", cat: "audio", data: emitter({ sound: "snd:s0123456789abcdef" }), x: 1, y: 1, z: 1 });
+assert(lastError()?.includes("imported"), "an imported sound must be on the server");
+store.set("s0123456789abcdef", { id: "s0123456789abcdef", cat: "sdef" });
+reset();
+media.handle(sam, { t: "media_place", cat: "audio", data: emitter({ sound: "snd:s0123456789abcdef" }), x: 1, y: 1, z: 1 });
+assert(!lastError() && [...store.values()].some((r) => r.cat === "audio" && r.data.includes("snd:s0123456789abcdef")), "a sound imported here can be placed");
+store.delete("s0123456789abcdef");
 reset();
 media.handle(guest, { t: "media_place", cat: "audio", data: emitter() });
 assert(lastError()?.includes("Guests"), "guests can't build");

@@ -68,10 +68,12 @@ const parse = (raw, max) => {
   try { const d = JSON.parse(raw); return d && typeof d === "object" && !Array.isArray(d) ? d : null; } catch { return null; }
 };
 
-// A sound reference: a game sound, a preset or a synth code. Returns the cleaned reference or "".
+// A sound reference: a game sound, a preset, a synth code, or a sound imported
+// into the Project ("snd:" + its "sdef" record id). Returns the cleaned reference or "".
+export const IMPORTED = /^snd:s[0-9a-f]{16}$/;
 export function checkSound(s) {
   if (typeof s !== "string") return "";
-  if (GAME_SOUNDS.includes(s) || PRESETS.includes(s)) return s;
+  if (GAME_SOUNDS.includes(s) || PRESETS.includes(s) || IMPORTED.test(s)) return s;
   if (!s.startsWith("s1:") || s.length > 160) return "";
   const parts = s.slice(3).split(",");
   if (parts.length !== SYNTH.length) return "";
@@ -156,7 +158,12 @@ export function createMedia({ servers, send, broadcast, rank, placed, now = () =
   const idFor = (world, cat, id) => (typeof id === "string" && new RegExp(`^${prefix(cat)}[0-9a-f]{8}$`).test(id) && !placed.get(world, id) ? id : newId(cat));
   const wire = (r) => ({ id: r.id, cat: r.cat, kind: r.kind, label: r.label, owner: r.owner, ownerName: r.ownerName, data: r.data, state: r.state || "",
                          x: r.x, y: r.y, z: r.z, rx: r.rx, ry: r.ry, rz: r.rz, sx: r.sx, sy: r.sy, sz: r.sz });
-  const check = (cat, raw) => (cat === "audio" ? checkEmitter(raw) : checkClip(raw));
+  // Imported sounds must exist in this world (the Project's "sdef" records).
+  const check = (cat, raw, world) => {
+    const r = cat === "audio" ? checkEmitter(raw) : checkClip(raw);
+    if (!r.error && cat === "audio" && IMPORTED.test(r.parsed.sound) && placed.get(world, r.parsed.sound.slice(4))?.cat !== "sdef") return { error: "That imported sound isn't on this server." };
+    return r;
+  };
 
   function allowed(c, kind, perSecond, burst) {
     const t = now();
@@ -201,7 +208,7 @@ export function createMedia({ servers, send, broadcast, rank, placed, now = () =
     const perPlayer = audio ? MEDIA_LIMITS.emittersPerPlayer : MEDIA_LIMITS.clipsPerPlayer;
     if (all.length >= perServer) return error(c, `This server has the most ${audio ? "sounds" : "animations"} allowed (${perServer}).`);
     if (rank(c) < 1 && all.filter((r) => r.owner === c.user).length >= perPlayer) return error(c, `You have made the most ${audio ? "sounds" : "animations"} allowed (${perPlayer}).`);
-    const checked = check(cat, m.data);
+    const checked = check(cat, m.data, world);
     if (checked.error) return error(c, checked.error);
     const x = num(m.x, -5000, 5000, 0), y = num(m.y, -5000, 5000, 0), z = num(m.z, -5000, 5000, 0);
     if (!near(c, x, y, z)) return error(c, "Place it close to you.");
@@ -220,7 +227,7 @@ export function createMedia({ servers, send, broadcast, rank, placed, now = () =
     if (!allowed(c, "update", 5, 12)) return error(c, "Slow down a little.");
     const next = { ...r };
     if (typeof m.data === "string" && m.data !== r.data) {
-      const checked = check(r.cat, m.data);
+      const checked = check(r.cat, m.data, world);
       if (checked.error) return error(c, checked.error);
       next.data = checked.data;
       next.label = checked.parsed.name;
