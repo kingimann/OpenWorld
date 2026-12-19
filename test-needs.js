@@ -135,7 +135,8 @@ assert(await bo.none((m) => m.t === "needs" && m.hp !== undefined, 1500), "no mo
 bo.flush();
 await pause(4200);
 bo.say({ t: "respawn" });
-const fresh = await bo.next((m) => m.t === "needs" && m.hp === undefined, 3000);
+// Wait for the refill itself: a needs message without hp can also arrive just before it.
+const fresh = await bo.next((m) => m.t === "needs" && m.hp === undefined && m.hu === 100, 3000).catch(() => ({ hu: -1, th: -1 }));
 assert(fresh.hu === 100 && fresh.th === 100, "a respawn after a knockout refills hunger and thirst");
 
 // ---- Saves (Sam's save has hunger 40, thirst 70) ----
