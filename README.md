@@ -87,3 +87,20 @@ Messages:
 | `SCRIPT_OBJECTS_PER_SERVER` | 200 | Objects in one server |
 | `SCRIPTS_OFFICIAL` | `staff` | `all` lets every account build on official servers |
 | `PLACED_FLUSH_MS` | 5000 | How often changed placed objects are written to Supabase |
+
+## Base building
+
+`build.js` keeps the bases players build (foundations, walls, doorways, doors, windows, floors, stairs, roofs, storage boxes, claim posts) in the same placed-object store as scripts (`cat: "build"`), so they persist the same way (`Supabase/placed.sql`, nothing new to run). The game side is `Assets/Studio/Base`.
+
+- **Who builds.** Same rule as scripts (never guests; the server owner can limit player servers), but official servers allow everyone unless `BUILD_OFFICIAL=staff`.
+- **Claims.** A claim post makes a 25 m area where only its authorized list may build, open doors and open boxes. The placer is on the list. Anyone standing at the post can add themselves (up to 16), and anyone on the list can clear it, so a base whose post is reached can be taken over. Claims must be at least 1.26 radii apart.
+- **Costs.** Each piece costs firewood, river stone or twine from the pack, checked against the anti-cheat item ledger; removing a piece refunds half. The server owner (or staff) can switch a server to free building (`build_free`), kept with the server's placed data. `BUILD_FREE=1` makes free the default.
+- **Damage.** Pieces have health. Owners and their claim can always hit their own pieces; others only on PvP servers. A destroyed doorway takes its door with it; a destroyed box drops its contents in a bag. Repair costs firewood and waits 30 s after the last hit.
+- **Checks.** Reach (32 m to place, since Create mode builds from a free camera up to 30 m from the character; 5.5 m to use; 5 m to hit), at most 4 placements a second, one piece per spot, doors only in doorways, box contents checked against the ledger with a revision number.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BUILD_PIECES_PER_PLAYER` | 400 | Pieces one player may have in a server (staff are exempt) |
+| `BUILD_PIECES_PER_SERVER` | 4000 | Pieces in one server |
+| `BUILD_OFFICIAL` | `all` | `staff` limits building on official servers to staff |
+| `BUILD_FREE` | off | `1` makes building free by default |
