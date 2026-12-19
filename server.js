@@ -19,6 +19,9 @@
 // Staff can kick, ban and close servers; admins can also send announcements
 // and hand out roles. Supabase's functions decide who may ban or set roles;
 // this server checks rank for kicks, closes and announcements.
+// First: a dedicated server's saved settings go into process.env before the
+// other modules read it (dedicated.js, changed from the dashboard in admin.js).
+import { HOSTING, createLocalStore, adminToken, saveSettings } from "./dedicated.js";
 import http from "node:http";
 import crypto from "node:crypto";
 import { WebSocketServer } from "ws";
@@ -52,6 +55,7 @@ import { createVoice } from "./voice.js";
 import { createProgress, TAPPED } from "./progress.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
 import { createUpdates, outdatedMessage } from "./updates.js";
+import { createAdmin } from "./admin.js";
 import * as odhash from "./odhash.js";
 
 const PORT = Number(process.env.PORT) || 10000;
@@ -76,6 +80,11 @@ const MIN_CLIENT = Number(process.env.MIN_CLIENT) || 0;   // games older than th
 // UPDATE_MANIFEST: the published update list; its minBuild also counts (updates.js, GET /version).
 const updates = createUpdates({ minClient: MIN_CLIENT, manifestUrl: process.env.UPDATE_MANIFEST || "", protocol: PROTOCOL }).start();
 const ACCESS = ["public", "private", "invite"];
+// Map types (the game's StudioMapType.cs): the Courtyard city, endless flat green ground, diggable voxel land.
+const MAPS = ["city", "flat", "voxel"];
+const cleanMap = (v) => (MAPS.includes(v) ? v : "city");
+// OFFICIAL_MAPS "Name=flat,Other=voxel" picks an official server's map; HOST_MAP a player-hosted one's. Default city.
+const OFFICIAL_MAPS = new Map((process.env.OFFICIAL_MAPS || "").split(",").map((x) => x.split("=").map((y) => y.trim())).filter((p) => p.length === 2 && p[0]));
 const REJOIN_GRACE_MS = Number(process.env.REJOIN_GRACE_MS) || PARTY_GRACE_MS;   // a dropped player's body stays this long
 const RESPAWN_MS = 3_000;          // at most one respawn every 3 seconds
 // Spawn points "x,y,z,h;x,y,z,h". Default: around the game's start position (0, 0, 0).
@@ -108,6 +117,7 @@ const parties = new Map();   // party id -> { id, leader, members: Map(user -> {
 const partyOf = new Map();   // user id -> party id, kept while a dropped member is in their grace minute
 
 const server = http.createServer((req, res) => {
+  if (!ADMIN_PORT && admin?.route(req, res)) return;   // /admin: the server dashboard (admin.js)
   if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
   if (community.route(req, res)) return;   // /community/announce: player-hosted servers join the list
   if (content.route(req, res)) return;     // /content/<server>/<id>: server content downloaded before joining (content.js)
@@ -354,11 +364,11 @@ function fail(ws, msg) {
 
 const cleanAccess = (m) => (ACCESS.includes(m?.access) ? m.access : m?.listed === false ? "private" : "public");
 
-function newServer({ name, max, official = false, owner = null, ownerName = "", password = "", access = "public", pvp = false, id = null }) {
+function newServer({ name, max, official = false, owner = null, ownerName = "", password = "", access = "public", pvp = false, map = "city", id = null }) {
   let key = id || (official ? slug(name) : crypto.randomBytes(3).toString("hex"));
   while (servers.has(key)) key = (official ? slug(name) + "-" : "") + crypto.randomBytes(3).toString("hex");
   const world = { id: key, name, max: Math.max(2, Math.min(ROOM_LIMIT, max || ROOM_LIMIT)), official, owner, ownerName, creator: owner,
-                  secret: password ? hash(password) : null, listed: access === "public", access, pvp: !!pvp, invited: new Map(), created: Date.now(), emptySince: Date.now(),
+                  secret: password ? hash(password) : null, listed: access === "public", access, pvp: !!pvp, map: cleanMap(map), invited: new Map(), created: Date.now(), emptySince: Date.now(),
                   players: new Map(), banned: new Set(),
                   nextNet: 1,             // network ids, never reused while the server runs
                   ghosts: new Map(),      // user -> entity kept after a drop, for REJOIN_GRACE_MS
@@ -396,7 +406,9 @@ async function secretCall(fn, body) {
   return res.status === 204 ? null : res.json();
 }
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
-const placed = createPlaced({ secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt", "voxel"] });   // rented flats stay private; voxel digging goes out as vox_world
+// A player-hosted server without the secret key saves to files in DATA_DIR instead (dedicated.js).
+const localStore = HOSTING && !(SUPABASE_URL && SUPABASE_SECRET) ? createLocalStore() : null;
+const placed = createPlaced({ secretCall: localStore ? localStore.call : secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt", "voxel"] });   // rented flats stay private; voxel digging goes out as vox_world
 // Private editing in Create mode (drafts.js): a player's own copy of the placed
 // objects until they publish. The Create mode modules below get editServers and
 // editBroadcast so their messages land in the draft and live edits stay out of it.
@@ -442,9 +454,32 @@ const hub = createHub({ rpc: process.env.MASTER_URL ? null : supabaseRpc(SUPABAS
 
 for (const name of OFFICIAL) {
   const title = cleanTitle(name);
-  if (title) newServer({ name: title, max: ROOM_LIMIT, official: true, password: process.env.MASTER_URL ? process.env.HOST_PASSWORD || "" : "",
-                         pvp: process.env.HOST_PVP === "1" });
+  if (!title) continue;
+  if (!HOSTING) { newServer({ name: title, max: ROOM_LIMIT, official: true, map: cleanMap(OFFICIAL_MAPS.get(title) ?? OFFICIAL_MAPS.get(name)) }); continue; }
+  // A player-hosted server's one world keeps the id it got on its first start
+  // (HOST_WORLD_ID), so renaming it in the dashboard keeps its saves.
+  const savedId = /^[a-z0-9_-]{1,40}$/.test(process.env.HOST_WORLD_ID || "") ? process.env.HOST_WORLD_ID : null;
+  const world = newServer({ name: title, max: Number(process.env.HOST_MAX) || ROOM_LIMIT, official: true, password: process.env.HOST_PASSWORD || "",
+                            pvp: process.env.HOST_PVP === "1", id: savedId, map: cleanMap(process.env.HOST_MAP) });
+  if (!savedId) { try { saveSettings({ HOST_WORLD_ID: world.id }); } catch (e) { console.warn(`Could not save settings: ${e.message}`); } }
+  placed.ready(world);
 }
+
+// The dashboard acts as this built-in account (owner rank) when it kicks, bans
+// or changes the sky, through the same modules as staff in game. What those
+// modules send it lands in outbox (admin.js reads it).
+const CONSOLE = { id: "console", user: "server-console", name: "Server", username: "server", role: "owner", authed: false, room: null,
+                  friends: new Set(), blocked: new Set(), outbox: [] };
+CONSOLE.ws = { OPEN: 1, readyState: 1, bufferedAmount: 0, client: CONSOLE,
+               send: (text) => { try { CONSOLE.outbox.push(JSON.parse(text)); } catch {} if (CONSOLE.outbox.length > 50) CONSOLE.outbox.shift(); } };
+
+// The dashboard (admin.js): on for player-hosted servers, and on the main server only with ADMIN_TOKEN.
+const ADMIN_PORT = Number(process.env.ADMIN_PORT) || 0;
+const admin = HOSTING || process.env.ADMIN_TOKEN ? createAdmin({
+  servers, byUser, perms, sky, placed, play, progress, community, local: localStore, info: (w) => info(w), broadcast, notice: (u, msg) => notice(u, msg),
+  leaveServer: (c, why, reason) => leaveServer(c, why, reason), hash, cleanTitle, roomLimit: ROOM_LIMIT, protocol: PROTOCOL,
+  shutdown: (msg) => shutdown(msg), CONSOLE, token: adminToken(), hosting: HOSTING,
+}) : null;
 
 // May this player download a server's content without joining (subscriptions,
 // content.js)? The same people who could walk in: not banned, and the server is
@@ -462,7 +497,7 @@ function info(world, viewer) {
   const friendNames = [];
   if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
   return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
-           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames,
+           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, map: world.map || "city", friends, friendNames,
            template: world.template || "", templateName: world.templateName || "",
            key: placed.keyOf(world) };   // what subscriptions remember (content.js)
 }
@@ -607,12 +642,13 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
     placeAt(client, pickSpawn(world, client), m || {});
   }
   world.players.set(client.id, client);
+  client.enteredAt = Date.now();
   world.emptySince = 0;
   const snapshot = [...world.players.values()].filter((c) => c !== client).map((c) => entity(c))
     .concat([...world.ghosts.values()].map(ghostEntity));
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
   send(client.ws, { t: "welcome", id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
-                    guest: !!client.guest, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
+                    guest: !!client.guest, map: world.map || "city", spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
   sky.entered(client, world);    // time of day and weather (sky.js)
@@ -624,6 +660,8 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
   broadcast(world, { t: "spawn", reason, entity: entity(client) }, client);
   if (reason === "join") broadcast(world, { t: "join", id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, ...client.state }, client);   // older games
   console.log(`${client.name} joined ${world.name} (${world.players.size})`);
+  // A player-hosted server's message of the day (dashboard, HOST_MOTD).
+  if (HOSTING && world.official && reason === "join" && process.env.HOST_MOTD) notice(client.user, process.env.HOST_MOTD);
   bringParty(client, world);
   listChanged();
   tellFriendsOf(client);
@@ -713,7 +751,7 @@ function createServer(client, m) {
   for (const w of servers.values()) if (!w.official && w.owner === client.user && w.players.size === 0) closeServer(w, "");
   client.createdAt = now;
   const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
-                            password, access: cleanAccess(m), pvp: m.pvp === true });
+                            password, access: cleanAccess(m), pvp: m.pvp === true, map: cleanMap(m.map) });
   // Made from a published server template (hub.js): the list shows which one. The owner's game builds it.
   if (typeof m.template === "string" && /^c[0-9a-f]{12}$/.test(m.template)) {
     world.template = m.template;
@@ -1290,6 +1328,7 @@ function sendParty(party) {
 }
 
 function notice(user, msg) {
+  if (user === CONSOLE.user) return CONSOLE.ws.send(JSON.stringify({ t: "notice", msg }));
   const c = byUser.get(user);
   if (c) send(c.ws, { t: "notice", msg });
 }
@@ -1458,11 +1497,11 @@ setInterval(() => {
 // Render sends SIGTERM before a deploy or restart. Warn everyone, save progress,
 // then close so the game reconnects to the new copy.
 let stopping = false;
-async function shutdown() {
+async function shutdown(msg) {
   if (stopping) return;
   stopping = true;
   console.log("Shutting down");
-  sendAll(byUser.values(), { t: "restart", seconds: 5, msg: "The server is restarting. You will be reconnected in a moment." }, (c) => c.authed);
+  sendAll(byUser.values(), { t: "restart", seconds: 5, msg: typeof msg === "string" && msg ? msg : "The server is restarting. You will be reconnected in a moment." }, (c) => c.authed);
   await play.saveAll().catch(() => {});
   await progress.saveAll().catch(() => {});
   await placed.flushAll().catch(() => {});
@@ -1473,7 +1512,24 @@ async function shutdown() {
     process.exit(0);
   }, 3000).unref?.();
 }
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+process.on("SIGTERM", () => shutdown());
+process.on("SIGINT", () => shutdown());
 
-server.listen(PORT, () => { console.log(`Listening on ${PORT}${ALLOW_GUESTS ? " (guests allowed)" : ""}${community.hosting ? " (player-hosted)" : ""}`); community.start(); });
+server.listen(PORT, () => {
+  console.log(`Listening on ${PORT}${ALLOW_GUESTS ? " (guests allowed)" : ""}${community.hosting ? " (player-hosted)" : ""}`);
+  community.start();
+  if (admin && !ADMIN_PORT) dashboardHello(PORT);
+});
+// ADMIN_PORT: the dashboard on its own port, by default only on this machine (open it through an SSH tunnel).
+if (admin && ADMIN_PORT) {
+  const host = process.env.ADMIN_HOST || "127.0.0.1";
+  http.createServer((req, res) => { if (!admin.route(req, res)) { res.writeHead(302, { location: "/admin" }); res.end(); } })
+    .listen(ADMIN_PORT, host, () => dashboardHello(ADMIN_PORT, host));
+}
+function dashboardHello(port, host = "") {
+  let machine = "<this machine's address>";
+  try { if (process.env.PUBLIC_URL) machine = new URL(process.env.PUBLIC_URL).hostname; } catch { /* keep the placeholder */ }
+  const where = `http://${host && host !== "0.0.0.0" ? host : machine}:${port}/admin`;
+  console.log(`Dashboard: ${where}`);
+  if (!process.env.ADMIN_TOKEN) console.log(`Dashboard key: ${adminToken()}  (kept in ${process.env.DATA_DIR || "data"}/admin-token; set ADMIN_TOKEN to choose your own)`);
+}

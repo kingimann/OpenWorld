@@ -4,6 +4,9 @@
 import { spawn } from "node:child_process";
 import http from "node:http";
 import WebSocket from "ws";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 // ---- Stand-in Supabase for saved progress: one account ----
 const saved = { "user-sam": { inv: [1, 2], pos: { Courtyard: [1, 0, 2, 90] } } };
@@ -292,6 +295,7 @@ assert(lastSave?.amounts?.[0] === 3, "a save holding items the player never had 
 // ---- Player-hosted servers ----
 const HOST = PORT + 1000;
 await start(HOST, { MASTER_URL: `http://127.0.0.1:${PORT}`, PUBLIC_URL: `ws://127.0.0.1:${HOST}/ws`, HOST_NAME: "Kim's Keep", HOST_OWNER: "Kim",
+                    DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), "ow-play-")),   // dedicated.js keeps settings and saves here
                     MIN_CLIENT: "2", AFK_MINUTES: "1.05" });
 let listed = null;
 for (let i = 0; i < 20 && !listed; i++) {
