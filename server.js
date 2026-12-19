@@ -26,14 +26,15 @@ import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
 import { createVehicles } from "./vehicles.js";
 import { createCommunity } from "./community.js";
-import { createHub, supabaseRpc } from "./hub.js";
 import { createSky } from "./sky.js";
 import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
 import { createUI } from "./ui.js";
+import { createFX } from "./fx.js";
 import { createPrefabs } from "./prefabs.js";
 import { createBuild } from "./build.js";
 import { createModels } from "./models.js";
+import { createTerrain } from "./terrain.js";
 import { createAntiCheat } from "./anticheat.js";
 import { createVoice } from "./voice.js";
 import { createProgress, TAPPED } from "./progress.js";
@@ -97,7 +98,6 @@ const partyOf = new Map();   // user id -> party id, kept while a dropped member
 const server = http.createServer((req, res) => {
   if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
   if (community.route(req, res)) return;   // /community/announce: player-hosted servers join the list
-  if (hub.route(req, res)) return;         // /hub/...: published creations (hub.js, Supabase/community.sql)
   if (updates.route(req, res)) return;     // /version: oldest build allowed online, latest published
   if (req.url === "/health") {
     let players = 0;
@@ -312,22 +312,21 @@ async function secretCall(fn, body) {
   return res.status === 204 ? null : res.json();
 }
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
-const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui"] });
+const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui", "fx"] });
 const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items) });
 const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
+const fx = createFX({ servers, send, broadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
 const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
 const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
+const terrain = createTerrain({ servers, send, broadcast, rank, placed });   // player-shaped ground (terrain.js)
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
 const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
-// Community creations: publish, browse, like, report, moderate (hub.js). A
-// player-hosted server has no list of its own, so it doesn't serve one either.
-const hub = createHub({ rpc: process.env.MASTER_URL ? null : supabaseRpc(SUPABASE_URL, SUPABASE_SECRET), verify: (t) => verify(t) });
 
 for (const name of OFFICIAL) {
   const title = cleanTitle(name);
@@ -341,8 +340,7 @@ function info(world, viewer) {
   const friendNames = [];
   if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
   return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
-           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames,
-           template: world.template || "", templateName: world.templateName || "" };
+           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames };
 }
 
 function hasFriendIn(world, client) {
@@ -569,11 +567,6 @@ function createServer(client, m) {
   client.createdAt = now;
   const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
                             password, access: cleanAccess(m), pvp: m.pvp === true });
-  // Made from a published server template (hub.js): the list shows which one. The owner's game builds it.
-  if (typeof m.template === "string" && /^c[0-9a-f]{12}$/.test(m.template)) {
-    world.template = m.template;
-    world.templateName = cleanTitle(m.templateName) || "";
-  }
   const problem = enter(client, world, m, { skipChecks: true });
   if (problem) notice(client.user, problem);
 }
@@ -960,8 +953,10 @@ wss.on("connection", (ws) => {
         if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
         if (client.room && build.handle(client, m)) return;   // base building (build.js)
         if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
+        if (client.room && fx.handle(client, m)) return;   // lights, emitters and empties (fx.js)
         if (client.room && prefabs.handle(client, m)) return;   // prefab instances (prefabs.js)
         if (client.room && models.handle(client, m)) return;   // player-made 3D models (models.js)
+        if (client.room && terrain.handle(client, m)) return;   // player-shaped ground (terrain.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         if (vehicles.handle(client, m)) return;   // veh_enter, veh_exit, veh (vehicles.js)
         if (sky.handle(client, m)) return;   // sky_set, sky_get (sky.js)

@@ -16,10 +16,6 @@ const MASTER_URL = (process.env.MASTER_URL || "").replace(/\/+$/, "");
 const PUBLIC_URL = process.env.PUBLIC_URL || "";
 const HOST_OWNER = (process.env.HOST_OWNER || "").toLowerCase();
 const HOST_REGION = String(process.env.HOST_REGION || "").replace(/[^A-Za-z0-9 -]/g, "").slice(0, 16);
-// A published server template (hub.js) this host runs. The list shows it, and
-// the host owner's game offers to build it in the empty world.
-const HOST_TEMPLATE = /^c[0-9a-f]{12}$/.test(process.env.HOST_TEMPLATE || "") ? process.env.HOST_TEMPLATE : "";
-const cleanTemplateName = (v) => String(v || "").replace(/[^A-Za-z0-9 _'!?.,&()#-]/g, "").replace(/\s+/g, " ").trim().slice(0, 48);
 const ALLOW_LOCAL = process.env.COMMUNITY_ALLOW_LOCAL === "1";   // tests only
 const LIST_MS = 90_000;        // a listing disappears 90 s after its last announce
 const PER_ADDRESS = 3;         // listings one internet address may have
@@ -62,8 +58,7 @@ export function createCommunity({ servers, byUser, rank, notice, cleanTitle, inf
       if (now - l.seen > LIST_MS) { listings.delete(l.id); continue; }
       if (hidden.has(l.id)) continue;
       out.push({ id: "c-" + l.id, name: l.name, players: l.players, max: l.max, official: false, owner: "", ownerName: "Player-hosted",
-                 locked: l.locked, listed: true, access: "public", pvp: l.pvp, friends: 0, community: true, url: l.url, region: l.region,
-                 template: l.template || "", templateName: l.templateName || "" });
+                 locked: l.locked, listed: true, access: "public", pvp: l.pvp, friends: 0, community: true, url: l.url, region: l.region });
     }
     return out.sort((a, b) => b.players - a.players || a.name.localeCompare(b.name));
   }
@@ -102,8 +97,7 @@ export function createCommunity({ servers, byUser, rank, notice, cleanTitle, inf
     }
     listings.set(id, { id, key: m.key, name, url: url.href, address, seen: Date.now(),
                        players: Math.max(0, Math.min(roomLimit, Number(m.players) | 0)), max: Math.max(2, Math.min(roomLimit, Number(m.max) | 0)),
-                       locked: m.locked === true, pvp: m.pvp === true, region: String(m.region || "").replace(/[^A-Za-z0-9 -]/g, "").slice(0, 16),
-                       template: /^c[0-9a-f]{12}$/.test(m.template || "") ? m.template : "", templateName: cleanTemplateName(m.templateName) });
+                       locked: m.locked === true, pvp: m.pvp === true, region: String(m.region || "").replace(/[^A-Za-z0-9 -]/g, "").slice(0, 16) });
     reply(200, { ok: true, id: "c-" + id, protocol });
   }
 
@@ -132,8 +126,7 @@ export function createCommunity({ servers, byUser, rank, notice, cleanTitle, inf
       const r = await fetch(`${MASTER_URL}/community/announce`, {
         method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({ key, name: world.name, url: PUBLIC_URL, players: world.players.size, max: world.max,
-                               locked: !!world.secret, pvp: !!world.pvp, region: HOST_REGION,
-                               template: world.template || "", templateName: world.templateName || "" }),
+                               locked: !!world.secret, pvp: !!world.pvp, region: HOST_REGION }),
       });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) console.warn(`The server list refused this server: ${body.error || r.status}`);
@@ -143,25 +136,8 @@ export function createCommunity({ servers, byUser, rank, notice, cleanTitle, inf
     }
   }
 
-  // The template's title, from the master's community list.
-  async function loadTemplate() {
-    const world = [...servers.values()].find((w) => w.official);
-    if (!world) return;
-    world.template = HOST_TEMPLATE;
-    try {
-      const r = await fetch(`${MASTER_URL}/hub/get/${HOST_TEMPLATE}`, { signal: AbortSignal.timeout(10_000) });
-      const body = await r.json();
-      if (!r.ok || body.kind !== "template") { console.warn(`HOST_TEMPLATE ${HOST_TEMPLATE} is not a published server template.`); world.template = ""; return; }
-      world.templateName = cleanTemplateName(body.title);
-      console.log(`Running the server template "${world.templateName}"`);
-    } catch (err) {
-      console.warn(`Could not look up HOST_TEMPLATE: ${err.message}`);
-    }
-  }
-
   function start() {
     if (!hosting) return;
-    if (HOST_TEMPLATE) loadTemplate();
     if (!PUBLIC_URL) console.warn("Set PUBLIC_URL (for example ws://203.0.113.5:10000/ws) so players can reach this server.");
     beat();
     timer = setInterval(beat, 30_000);

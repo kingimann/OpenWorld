@@ -1,0 +1,128 @@
+// Local checks for fx.js: settings cleaning (checkSettings, checkState) and the
+// place / update / remove rules, limits, parenting and edit locks with a
+// stand-in placed store.
+import { checkSettings, checkState, createFX, FX_LIMITS } from "./fx.js";
+
+const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); process.exit(1); } console.log("ok  ", msg); };
+
+// ---- checkSettings ----
+let r = checkSettings("Light", JSON.stringify({ name: "Lamp", type: "Spot", color: "#ff8800", intensity: 99, range: -4, angle: 400, shadows: true, when: "Night" }));
+assert(!r.error && r.parsed.type === "Spot" && r.parsed.color === "#FF8800" && r.parsed.intensity === 8 && r.parsed.range === 0.5 && r.parsed.angle === 160
+       && r.parsed.shadows === true && r.parsed.when === "Night", "light settings are clamped and cleaned");
+r = checkSettings("Light", JSON.stringify({ name: "<b>x</b>\u0001", type: "Laser", color: "red", when: "Sometimes", parent: "../../etc" }));
+assert(r.parsed.name === "bx/b" && r.parsed.type === "Point" && r.parsed.color === "#FFC48A" && r.parsed.when === "Always" && r.parsed.parent === "",
+       "unknown light types, colours, modes and bad parent ids fall back");
+r = checkSettings("Emitter", JSON.stringify({ name: "Fountain", recipe: "Nuke", rate: 9999, gravity: 9, shape: "Torus", look: "Skull", size: 3, collide: "yes" }));
+assert(r.parsed.recipe === "Custom" && r.parsed.rate === 200 && r.parsed.gravity === 2 && r.parsed.shape === "Point" && r.parsed.look === "Puff"
+       && r.parsed.size === 1.5 && r.parsed.collide === false, "emitter settings are clamped and cleaned");
+r = checkSettings("Empty", JSON.stringify({ name: "", parent: "f0000aaaa", junk: "x".repeat(100) }));
+assert(r.parsed.name === "Empty" && r.parsed.parent === "f0000aaaa" && r.parsed.junk === undefined, "empties keep only a name and a parent");
+assert(checkSettings("Bomb", "{}").error, "unknown kinds are refused");
+assert(checkSettings("Light", "nope").error, "not JSON is refused");
+assert(checkSettings("Light", "x".repeat(5000)).error, "oversized settings are refused");
+const st = JSON.parse(checkState(JSON.stringify({ on: 1, color: "#00ff00", intensity: 50, rate: -3, extra: "x" })));
+assert(st.on === 1 && st.color === "#00FF00" && st.intensity === 8 && st.rate === -1 && st.extra === undefined, "live state from scripts is cleaned");
+
+// ---- place / update / remove ----
+const sent = [], said = [];
+const store = new Map();
+const locks = new Map();
+const placed = {
+  list: (w, cat) => [...store.values()].filter((x) => x.cat === cat),
+  get: (w, id) => store.get(id) || null,
+  put: (w, rec) => { const x = { sx: 1, sy: 1, sz: 1, ...rec }; store.set(x.id, x); return x; },
+  drop: (w, id) => store.delete(id),
+  meta: () => undefined,
+  ready: async () => {},
+  editable: (cat, fn) => { placed.editors = { [cat]: fn }; },
+  lockedFor: (w, id, c) => { const l = locks.get(id); return l && l.client !== c ? l : null; },
+};
+const world = { id: "w1", owner: "owner-1", official: false, placedLoaded: true };
+const servers = new Map([["w1", world]]);
+const fx = createFX({ servers, placed, rank: (c) => c.rank || 0, send: (ws, m) => said.push(m), broadcast: (w, m) => sent.push(m) });
+assert(typeof placed.editors?.fx === "function", "fx objects can hold edit locks");
+const sam = { room: "w1", user: "sam", name: "Sam", state: { x: 0, y: 0, z: 0 } };
+const ann = { room: "w1", user: "ann", name: "Ann", state: { x: 0, y: 0, z: 0 } };
+const guest = { room: "w1", user: "guest-1", guest: true, state: { x: 0, y: 0, z: 0 } };
+const light = (id, more = {}) => ({ id, kind: "Light", data: JSON.stringify({ name: "L " + id, ...more }), x: 1, y: 2, z: 1 });
+const empty = (id, more = {}) => ({ id, kind: "Empty", data: JSON.stringify({ name: "E " + id, ...more }), x: 0, y: 1, z: 0 });
+const parentOf = (id) => JSON.parse(store.get(id).data).parent;
+const lastError = () => said.at(-1)?.t === "fx_error" ? said.at(-1).msg : null;
+const reset = () => { said.length = 0; for (const c of [sam, ann, guest]) delete c.fxRate; };
+
+fx.handle(sam, { t: "fx_place", items: [light("f00000001")] });
+assert(sent.at(-1)?.t === "fx_put" && store.get("f00000001")?.owner === "sam" && store.get("f00000001").cat === "fx", "a player places a light and everyone hears it");
+fx.handle(sam, { t: "fx_place", items: [light("f00000001")] });
+assert(lastError() && store.size === 1, "an id already in use is refused");
+reset();
+fx.handle(guest, { t: "fx_place", items: [light("f00000002")] });
+assert(lastError()?.includes("Guests") && !store.has("f00000002"), "guests can't build");
+reset();
+fx.handle(sam, { t: "fx_place", items: [{ ...light("f00000003"), x: 500 }] });
+assert(lastError()?.includes("close") && !store.has("f00000003"), "objects must be placed near the player");
+
+// A group: an empty with a light inside, placed in one batch.
+reset();
+fx.handle(sam, { t: "fx_place", items: [empty("f0000000a"), light("f0000000b", { parent: "f0000000a" })] });
+assert(store.has("f0000000a") && parentOf("f0000000b") === "f0000000a", "an empty and a child arrive together");
+reset();
+fx.handle(sam, { t: "fx_place", items: [light("f0000000c", { parent: "f00000001" })] });
+assert(lastError() && !store.has("f0000000c"), "only empties can hold other objects");
+reset();
+fx.handle(ann, { t: "fx_place", items: [light("f0000000d", { parent: "f0000000a" })] });
+assert(lastError() && !store.has("f0000000d"), "players can't put things in someone else's empty");
+
+// Moving the group sends the empty and its child together.
+reset();
+fx.handle(sam, { t: "fx_update", items: [{ id: "f0000000a", x: 3, y: 1, z: 0 }, { id: "f0000000b", x: 4, y: 2, z: 1 }] });
+assert(store.get("f0000000a").x === 3 && store.get("f0000000b").x === 4 && sent.at(-1).items.length === 2, "a moved group is saved and shared in one message");
+// Loops are refused.
+reset();
+fx.handle(sam, { t: "fx_place", items: [empty("f0000000e", { parent: "f0000000a" })] });
+fx.handle(sam, { t: "fx_update", items: [{ id: "f0000000a", data: JSON.stringify({ name: "E", parent: "f0000000e" }) }] });
+assert(lastError() && parentOf("f0000000a") === "", "an empty can't go inside its own child");
+// Settings edits are checked and reset script state.
+reset();
+store.get("f0000000b").state = '{"on":0}';
+fx.handle(sam, { t: "fx_update", items: [{ id: "f0000000b", data: JSON.stringify({ name: "Porch", parent: "f0000000a", intensity: 50 }) }] });
+assert(store.get("f0000000b").label === "Porch" && JSON.parse(store.get("f0000000b").data).intensity === 8 && store.get("f0000000b").state === "", "edits are cleaned and scripts start fresh");
+reset();
+fx.handle(ann, { t: "fx_update", items: [{ id: "f0000000b", x: 0 }] });
+assert(lastError()?.includes("owner") && store.get("f0000000b").x === 4, "others can't change your objects");
+// Edit locks.
+reset();
+locks.set("f0000000b", { client: ann, name: "Ann" });
+fx.handle(sam, { t: "fx_update", items: [{ id: "f0000000b", x: 2 }] });
+assert(lastError()?.includes("Ann") && store.get("f0000000b").x === 4, "an object someone else is editing can't be changed");
+locks.clear();
+// Staff may change anything.
+reset();
+fx.handle({ ...ann, rank: 1 }, { t: "fx_update", items: [{ id: "f0000000b", x: 2 }] });
+assert(store.get("f0000000b").x === 2, "staff can change anyone's objects");
+
+// Removing an empty moves what's left inside to the top level.
+reset();
+fx.handle(sam, { t: "fx_remove", ids: ["f0000000a"] });
+assert(!store.has("f0000000a") && parentOf("f0000000b") === "" && parentOf("f0000000e") === "" && sent.some((m) => m.t === "fx_gone"), "removing an empty frees its children");
+
+// Limits.
+reset();
+store.clear();
+const many = [];
+for (let i = 0; i < FX_LIMITS.player.Light; i++) many.push(light("f1" + String(i).padStart(7, "0")));
+fx.handle(sam, { t: "fx_place", items: many.slice(0, 20) });
+fx.handle(sam, { t: "fx_place", items: many.slice(20) });
+assert(placed.list(world, "fx").length === FX_LIMITS.player.Light, "a player can place up to the light limit");
+reset();
+fx.handle(sam, { t: "fx_place", items: [light("f2abcdef0")] });
+assert(lastError()?.includes("most lights"), `more than ${FX_LIMITS.player.Light} lights per player are refused`);
+reset();
+const big = Array.from({ length: FX_LIMITS.batch + 1 }, (_, i) => empty("f3" + String(i).padStart(7, "0")));
+fx.handle(sam, { t: "fx_place", items: big });
+assert(lastError()?.includes("at once"), `more than ${FX_LIMITS.batch} objects in one message are refused`);
+// Rate limit.
+said.length = 0;
+for (let i = 0; i < 10; i++) fx.handle(sam, { t: "fx_place", items: [empty("f4" + String(i).padStart(7, "0"))] });
+assert(said.some((m) => m.msg?.includes("Slow down")), "placing too fast is slowed down");
+
+console.log("fx.js: all checks passed");

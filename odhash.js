@@ -22,7 +22,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const FLAGS = { Spawnable: 1, Networked: 2, ClientPlaceable: 4, Runtime: 8, Critical: 16, Code: 32 };
-const ITEM_MAX = 15;   // ground items and chest contents use InventoryModel ids 1-15 (16, the hatchet, is per-player gear)
+const ITEM_MAX = 27;   // ground items and chest contents use InventoryModel ids 1-27: 17-20 ammo, 21-27 weapons
+const GEAR = new Set([16]);   // the hatchet is per-player gear, never a ground item or chest content
 const HEX16 = /^[0-9a-f]{16}$/;
 
 // ---------------- xxHash64 (seed 0), BigInt ----------------
@@ -140,11 +141,11 @@ export function itemId(raw) {
   if (registry && typeof raw?.h === "string" && raw.h !== "") {
     const e = resolve(raw.h);
     if (!e || (e.flags & (FLAGS.Networked | FLAGS.ClientPlaceable)) !== (FLAGS.Networked | FLAGS.ClientPlaceable)) return 0;
-    if (e.legacy < 1 || e.legacy > ITEM_MAX) return 0;
+    if (e.legacy < 1 || e.legacy > ITEM_MAX || GEAR.has(e.legacy)) return 0;
     if (legacy && legacy !== e.legacy) return 0;   // hash and old id disagree
     return e.legacy;
   }
-  if (legacy < 1 || legacy > ITEM_MAX) return 0;
+  if (legacy < 1 || legacy > ITEM_MAX || GEAR.has(legacy)) return 0;
   if (registry) {
     const e = registry.byLegacy.get(legacy);
     if (!e || !(e.flags & FLAGS.ClientPlaceable)) return 0;
