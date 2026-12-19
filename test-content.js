@@ -26,7 +26,9 @@ const mod = { user: "mod", name: "Mo", ws: ws("mod"), role: "moderator" };
 const world = { id: "abc123", name: "Olive's place", owner: "own", creator: "own", official: false, players: new Map([["o", owner]]), banned: new Set(), placedLoaded: true };
 const servers = new Map([[world.id, world]]);
 const finished = [];
-const content = createContent({ servers, send, rank: (c) => (c.role === "moderator" ? 1 : 0), placed, finish: (c, w, m) => finished.push({ c, w, m }) });
+const closed = new Set();   // servers the test marks as password / invite only
+const content = createContent({ servers, send, rank: (c) => (c.role === "moderator" ? 1 : 0), placed, finish: (c, w, m) => finished.push({ c, w, m }),
+                                mayView: (c, w) => !closed.has(w.id) || w.owner === c.user });
 
 // ---- Import rights (perms.js) ----
 const rank = (c) => (c.role === "moderator" ? 1 : 0);
@@ -120,6 +122,35 @@ r = await get(`${mf.path}t0000000a?t=${encodeURIComponent(mf.token)}`);
 assert(r.code === 404, "only content can be downloaded, not other objects");
 r = await get(`${mf.path}..%2Fserver.js?t=${encodeURIComponent(mf.token)}`);
 assert(r.code === 404, "paths outside the store are not found");
+
+// ---- Subscriptions: content without joining ----
+const subsOf = async (c, keys) => {
+  const before = said.length;
+  content.handle(c, { t: "content_subs", keys });
+  for (let i = 0; i < 50 && !said.slice(before).some((m) => m.t === "content_subs"); i++) await new Promise((r) => setTimeout(r, 10));
+  return said.slice(before).find((m) => m.t === "content_subs");
+};
+const key = placed.keyOf(world);
+const fan = { user: "fan", name: "Fan", ws: ws("fan") };
+let subs = await subsOf(fan, [key, "p:nobody:gone", key, 42]);
+const mine = subs?.items.find((i) => i.key === key);
+assert(subs && subs.items.length === 2, "one answer per server key (repeats and junk dropped)");
+assert(mine?.online && mine.allowed && mine.server === world.id && mine.items.length === 3 && mine.token, "a running server sends its content list and a token");
+assert(subs.items.find((i) => i.key === "p:nobody:gone")?.online === false, "a server that isn't running says so");
+assert(!world.players.has("fan") && !fan.room, "and nobody joined anything");
+r = await get(`${mine.path}${pngId}?t=${encodeURIComponent(mine.token)}`);
+assert(r.code === 200 && r.body.equals(png), "the subscription token downloads the content");
+subs = await subsOf(fan, [key]);
+assert(subs && subs.items.length === 0 && subs.again > 0, "asking again straight away waits");
+closed.add(world.id);
+subs = await subsOf({ ...fan, ws: ws("fan2") }, [key]);
+assert(subs.items[0].allowed === false && !subs.items[0].items && !subs.items[0].token, "a password or invite-only server gives nothing to outsiders");
+subs = await subsOf({ ...owner }, [key]);
+assert(subs.items[0].allowed && subs.items[0].items.length === 3, "but its owner still gets it");
+closed.delete(world.id);
+const many = Array.from({ length: 80 }, (_, i) => "p:x:" + i);
+subs = await subsOf({ ...fan, ws: ws("fan3") }, many);
+assert(subs.items.length === 30, "at most 30 servers per ask");
 srv.close();
 
 // ---- A real server: preload with nothing to download ----
@@ -142,6 +173,12 @@ try {
   assert(w && w.server?.id === "courtyard", "with no content on the server it enters straight away");
   const rights = await g.wait("perms");
   assert(rights, "and is told what it may do there (perms.js)");
+  const list = await (async () => { g.say({ t: "list" }); return g.wait("servers"); })();
+  const yard = list?.servers?.find((x) => x.id === "courtyard");
+  assert(yard && yard.key === "o:courtyard", "the server list carries each server's subscription key");
+  g.say({ t: "content_subs", keys: ["o:courtyard"] });
+  const subsReply = await g.wait("content_subs");
+  assert(subsReply?.items?.[0]?.online && subsReply.items[0].allowed && Array.isArray(subsReply.items[0].items), "a real server answers subscriptions from the lobby");
   g.sock.close();
 } finally { proc.kill(); }
 console.log("content.js checks passed");
