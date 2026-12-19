@@ -62,7 +62,7 @@ export function createCommunity({ servers, byUser, rank, notice, cleanTitle, inf
       if (now - l.seen > LIST_MS) { listings.delete(l.id); continue; }
       if (hidden.has(l.id)) continue;
       out.push({ id: "c-" + l.id, name: l.name, players: l.players, max: l.max, official: false, owner: "", ownerName: "Player-hosted",
-                 locked: l.locked, listed: true, access: "public", pvp: l.pvp, friends: 0, community: true, url: l.url, region: l.region,
+                 locked: l.locked, listed: true, access: "public", pvp: l.pvp, map: l.map || "city", friends: 0, community: true, url: l.url, region: l.region,
                  template: l.template || "", templateName: l.templateName || "" });
     }
     return out.sort((a, b) => b.players - a.players || a.name.localeCompare(b.name));
@@ -102,7 +102,7 @@ export function createCommunity({ servers, byUser, rank, notice, cleanTitle, inf
     }
     listings.set(id, { id, key: m.key, name, url: url.href, address, seen: Date.now(),
                        players: Math.max(0, Math.min(roomLimit, Number(m.players) | 0)), max: Math.max(2, Math.min(roomLimit, Number(m.max) | 0)),
-                       locked: m.locked === true, pvp: m.pvp === true, region: String(m.region || "").replace(/[^A-Za-z0-9 -]/g, "").slice(0, 16),
+                       locked: m.locked === true, pvp: m.pvp === true, map: ["city", "flat", "voxel"].includes(m.map) ? m.map : "city", region: String(m.region || "").replace(/[^A-Za-z0-9 -]/g, "").slice(0, 16),
                        template: /^c[0-9a-f]{12}$/.test(m.template || "") ? m.template : "", templateName: cleanTemplateName(m.templateName) });
     reply(200, { ok: true, id: "c-" + id, protocol });
   }
@@ -132,7 +132,7 @@ export function createCommunity({ servers, byUser, rank, notice, cleanTitle, inf
       const r = await fetch(`${MASTER_URL}/community/announce`, {
         method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({ key, name: world.name, url: PUBLIC_URL, players: world.players.size, max: world.max,
-                               locked: !!world.secret, pvp: !!world.pvp, region: HOST_REGION,
+                               locked: !!world.secret, pvp: !!world.pvp, map: world.map || "city", region: HOST_REGION,
                                template: world.template || "", templateName: world.templateName || "" }),
       });
       const body = await r.json().catch(() => ({}));
