@@ -33,6 +33,7 @@ import { createVehicles } from "./vehicles.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { createSky } from "./sky.js";
+import { createVoice } from "./voice.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
 import { createUpdates, outdatedMessage } from "./updates.js";
 import * as odhash from "./odhash.js";
@@ -314,6 +315,7 @@ const ui = createUI({ servers, send, broadcast, rank, placed });   // player-mad
 // spawnBag comes with death bags (play.js, PR 5); without it a destroyed box's contents are lost.
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag?.(w, at, name, items) });
 const vehicles = createVehicles({ servers, send, broadcast, ac });   // vehicle seats and driving (vehicles.js)
+const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
@@ -791,7 +793,7 @@ wss.on("connection", (ws) => {
   ws.on("pong", () => { client.alive = true; });
 
   ws.on("message", async (data, isBinary) => {
-    if (isBinary) return;
+    if (isBinary) { voice.handle(client, data); return; }   // voice frames have their own rate limit (voice.js)
     // Token bucket: 60 messages a second, bursts of 90.
     const now = Date.now();
     client.tokens = Math.min(90, client.tokens + ((now - client.last) / 1000) * 60);
@@ -840,7 +842,8 @@ wss.on("connection", (ws) => {
       byUser.set(user.id, client);
       console.log(`${client.name} signed in${client.guest ? " as a guest" : ""}`);
       send(ws, { t: "lobby", user: client.user, name: client.name, username: client.username, role: client.role, partyLimit: PARTY_LIMIT, limit: ROOM_LIMIT,
-                 protocol: PROTOCOL, community: community.hosting, guest: client.guest });
+                 protocol: PROTOCOL, community: community.hosting, guest: client.guest,
+                 voice: voice.enabled, voiceRange: voice.range });
       play.signedIn(client);   // loads saved progress
       rejoinParty(client);
       if (client.guest) sendPresence(client);   // guests have no friends or blocks
