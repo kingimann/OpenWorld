@@ -32,7 +32,10 @@
     { "id": 30, "buy": 5, "sell": 2 },
     { "id": 31, "buy": 4, "sell": 1 },
     { "id": 32, "buy": 5, "sell": 2 },
-    { "id": 33, "buy": 9, "sell": 3 }
+    { "id": 33, "buy": 9, "sell": 3 },
+    { "id": 34, "buy": 0, "sell": 1 },
+    { "id": 35, "buy": 0, "sell": 2 },
+    { "id": 36, "buy": 0, "sell": 4 }
   ],
   "shops": [
     { "key": "general", "name": "General store", "stock": [ 1, 2, 6, 9, 10, 7, 28, 31, 32 ] },

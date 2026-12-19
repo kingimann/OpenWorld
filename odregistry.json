@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "contentVersion": 5,
+  "contentVersion": 6,
   "minCompatible": 0,
   "hash": "df6df3d632202456",
   "entries": [
@@ -33,6 +33,7 @@
     { "id": "317d0cd9b4caf6bb", "name": "drink/coffee_thermos", "category": "Item", "flags": 47, "legacy": 33 },
     { "id": "32de607e156b674c", "name": "item/compass", "category": "Item", "flags": 47, "legacy": 8 },
     { "id": "33efca74b4565afe", "name": "world/cell/cell_-2_-1", "category": "WorldCell", "flags": 26, "legacy": 0 },
+    { "id": "34e06ca5c1a5d3d0", "name": "food/cooked_meat", "category": "Item", "flags": 47, "legacy": 35 },
     { "id": "384654a5cb2f2a78", "name": "world/cell/cell_-1_-2", "category": "WorldCell", "flags": 26, "legacy": 0 },
     { "id": "3c81bf291e1b8475", "name": "world/cell/cell_3_0_far", "category": "WorldCell", "flags": 26, "legacy": 0 },
     { "id": "3d63ec38a0057420", "name": "world/cell/cell_-3_-1", "category": "WorldCell", "flags": 26, "legacy": 0 },
@@ -100,9 +101,11 @@
     { "id": "af45716087898999", "name": "ammo/arrow", "category": "Ammo", "flags": 47, "legacy": 17 },
     { "id": "b01f7f9763e896ee", "name": "item/bandage", "category": "Item", "flags": 47, "legacy": 6 },
     { "id": "b09dd56bde210683", "name": "world/cell/cell_0_-1_far", "category": "WorldCell", "flags": 26, "legacy": 0 },
+    { "id": "b155bf0a0073c17b", "name": "food/raw_meat", "category": "Item", "flags": 47, "legacy": 34 },
     { "id": "b20ebc2c4ee019f9", "name": "world/cell/cell_0_2", "category": "WorldCell", "flags": 26, "legacy": 0 },
     { "id": "b232824e0dcf672b", "name": "item/water_flask", "category": "Item", "flags": 47, "legacy": 1 },
     { "id": "b66c1243a4cbafdf", "name": "world/cell/cell_-3_-2_far", "category": "WorldCell", "flags": 26, "legacy": 0 },
+    { "id": "b6ba4afe3063e5a7", "name": "item/animal_hide", "category": "Item", "flags": 47, "legacy": 36 },
     { "id": "bbc77ba0d30e8e33", "name": "item/apple", "category": "Item", "flags": 47, "legacy": 2 },
     { "id": "be36b32f556e6735", "name": "world/cell/cell_1_3", "category": "WorldCell", "flags": 26, "legacy": 0 },
     { "id": "be7ce61050707843", "name": "world/cell/cell_-2_0", "category": "WorldCell", "flags": 26, "legacy": 0 },

@@ -25,6 +25,9 @@
 //   the player leaves, every few minutes, and before a restart.
 // - Survival needs (needs.js): a hunger and thirst ceiling per player, food
 //   checked against the item ledger, and starvation and thirst damage.
+// - Campfires and cooking (camp.js): fires built from firewood, raw meat
+//   cooked into cooked meat. Animals drop meat and hide (wildlife.js LOOT)
+//   as ground items through spawnItem.
 //
 // The game still runs its own inventory: the server checks shapes, ranges and
 // distances, and decides who gets an item when two players grab it at once.
@@ -35,6 +38,7 @@ import { createNeeds } from "./needs.js";
 import * as odhash from "./odhash.js";
 import { createWeapons, K_MELEE, K_SHOT } from "./weapons.js";
 import { createWildlife } from "./wildlife.js";
+import { createCamp } from "./camp.js";
 
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
@@ -68,7 +72,7 @@ function filtered(msg) {
   return msg.replace(/[A-Za-z']+/g, (word) => (FILTER.includes(word.toLowerCase()) ? "*".repeat(word.length) : word));
 }
 
-// Item shapes the game understands: ids 1-33 except 16 (the hatchet is per player),
+// Item shapes the game understands: ids 1-36 except 16 (the hatchet is per player),
 // amounts 1-99, bags may carry one level of contents. Games with ODHash name
 // items by hash ("h"); odhash.js refuses unknown or client-forbidden ids, and
 // every item sent back out carries both the hash and the old id.
@@ -93,7 +97,8 @@ export function createPlay(ctx) {
   const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE,
                             weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) });   // weapon hits on NPCs (weapons.js)
   const weapons = createWeapons({ send, broadcast, ac, here, touch });   // drawn weapons, shots and weapon hits (weapons.js)
-  const wildlife = createWildlife({ servers, send, broadcast, ac, here, downed, touch });
+  const wildlife = createWildlife({ servers, send, broadcast, ac, here, downed, touch, spawnItem });   // animals, their loot (wildlife.js)
+  const camp = createCamp({ servers, send, broadcast, ac, here, touch, rank });   // campfires and cooking (camp.js)
   const needs = createNeeds({ send, ac, here, serverDamage });   // hunger, thirst and food (needs.js)
   let nextBag = 1;
 
@@ -137,6 +142,7 @@ export function createPlay(ctx) {
     sendWaypoint(client, world);   // the party's waypoint in this server, if one is set
     weapons.entered(client, world);   // what everyone has drawn (weapons.js)
     wildlife.entered(client, world);
+    camp.entered(client, world);   // burning campfires (camp.js)
     needs.entered(client);   // tells the game this server runs hunger and thirst (needs.js)
   }
 
@@ -147,12 +153,14 @@ export function createPlay(ctx) {
     client.suspect = null;
     npcs.left(client, world);
     wildlife.left(client, world);
+    camp.left(client, world);
   }
 
   function closed(world) {
     world.play = null;
     npcs.closed(world);
     wildlife.closed(world);
+    camp.closed(world);
   }
 
   // ---------------- Movement checks ----------------
@@ -439,6 +447,26 @@ export function createPlay(ctx) {
       broadcast(world, { t: "item_gone", n: oldest });
     }
     broadcast(world, { t: "item", item: placed, by: client.id, ref: int(m.ref, 0, 1e9, 0) });
+  }
+
+  // An item the server itself puts on the ground (animal loot: wildlife.js).
+  // Same store, ids and eviction as drop(); `by` is the client id credited
+  // (the killer), and no ref. Returns the item's n, or null.
+  function spawnItem(world, id, amount, at, by) {
+    const w = stateOf(world);
+    const item = cleanItem({ id, a: amount });
+    if (!item) return null;
+    const n = "i" + (nextItem++).toString(36);
+    const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a,
+                     x: round(num(at.x, 5000)), y: round(num(at.y, 5000)), z: round(num(at.z, 5000)), ry: round(Math.random() * 360) };
+    w.items.set(n, placed);
+    if (w.items.size > MAX_ITEMS) {
+      const oldest = w.items.keys().next().value;
+      w.items.delete(oldest);
+      broadcast(world, { t: "item_gone", n: oldest });
+    }
+    broadcast(world, { t: "item", item: placed, by: by || "" });
+    return n;
   }
 
   // First grab wins. The loser is told so the game can hand the item back.
@@ -744,6 +772,7 @@ export function createPlay(ctx) {
     if (weapons.handle(client, m)) return;   // arm, shot (weapons.js)
     if (wildlife.handle(client, m)) return;   // wild_* messages (wildlife.js)
     if (needs.handle(client, m)) return;   // needs, eat (needs.js)
+    if (camp.handle(client, m)) return;   // fire_build, fire_out, cook, cooked (camp.js)
     switch (m.t) {
       case "waypoint": return waypoint(client, m);
       case "chat": return chat(client, m);
@@ -785,6 +814,6 @@ export function createPlay(ctx) {
     return bag.b;
   }
 
-  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, isMuted, damage,
+  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
            weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) };   // build.js and npc.js weapon hits
 }
