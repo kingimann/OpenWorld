@@ -6,6 +6,11 @@ server or a spare PC. Nobody has to play on that machine. It shows up in
 everyone's in-game server list as a player-hosted server, players connect to it
 directly, and you look after it from a **web dashboard**.
 
+Players find it in the list, or type its address (for example
+`203.0.113.5` or `play.example.com:10000`) into the **Code / IP** box of the
+in-game server list. That also reaches a server hidden from the list
+(`HOST_LISTED=0`).
+
 What you need: a machine with 1 CPU and 512 MB–1 GB of memory is plenty for a
 few dozen players, a public IP address, and one open TCP port (10000 by
 default). You also need an OpenWorld account to own the server.
@@ -93,7 +98,7 @@ and use `wss://your-domain/ws` as the public address.
 | `HOST_PASSWORD` | Password to join (empty: none) |
 | `HOST_MAX` | Most players (2 up to `ROOM_LIMIT`, 24) |
 | `HOST_PVP` | `1`: players can hurt each other |
-| `HOST_LISTED` | `0`: not in the server list |
+| `HOST_LISTED` | `0`: not in the server list (players join by typing the address) |
 | `HOST_REGION` | Short tag shown in the list (EU, US East…) |
 | `HOST_MOTD` | Message shown to players when they join |
 | `SCRIPTS_OFFICIAL` | `all`: everyone may use Create mode (default: only you and staff) |
