@@ -13,7 +13,7 @@
 //   snapshot(c, world)    send placed_world to one player
 //   flushAll()            write everything now (shutdown)
 //
-// Record: { id, cat, kind, owner, ownerName, label, x, y, z, ry, data, state }
+// Record: { id, cat, kind, owner, ownerName, label, x, y, z, rx, ry, rz, sx, sy, sz, data, state }
 // data and state are JSON text that each module reads itself.
 //
 // Messages: game -> server placed_hello, placed_state {id, state};
@@ -53,7 +53,8 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
 
   function clean(rec) {
     return { id: text(rec.id, 40), cat: text(rec.cat, 16), kind: text(rec.kind, 40), owner: rec.owner ? text(rec.owner, 64) : null,
-             ownerName: text(rec.ownerName, 40), label: text(rec.label, 60), x: num(rec.x), y: num(rec.y), z: num(rec.z), ry: num(rec.ry),
+             ownerName: text(rec.ownerName, 40), label: text(rec.label, 60), x: num(rec.x), y: num(rec.y), z: num(rec.z),
+             rx: num(rec.rx), ry: num(rec.ry), rz: num(rec.rz), sx: num(rec.sx) || 1, sy: num(rec.sy) || 1, sz: num(rec.sz) || 1,
              data: text(rec.data, 65536), state: text(rec.state, STATE_MAX) };
   }
 

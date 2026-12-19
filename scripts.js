@@ -40,6 +40,7 @@ export const NODE_TYPES = {
   Self: [0, 1], Find: [1, 1], PositionOf: [1, 1], PlayerName: [1, 1], PlayersNear: [1, 1],
   MoveTo: [4, 1], MoveBy: [4, 1], RotateBy: [4, 1], SetVisible: [3, 1], SetColor: [3, 1], Door: [3, 1], Light: [3, 1],
   SignText: [3, 1], Spawn: [3, 2], Destroy: [2, 1], Sound: [3, 1], Notify: [5, 1], Give: [4, 1], Send: [2, 1], Log: [2, 1],
+  QuestProgress: [4, 1], StartQuest: [3, 1], QuestActive: [1, 1], QuestDone: [1, 1],
 };
 export const PROP_KINDS = ["Block", "Door", "Plate", "Lamp", "Crate", "Sign", "Pillar", "Ball"];
 export const GIVE_ITEMS = ["Water flask", "Apple", "Herb sprig", "Firewood", "Stone", "Bandage roll", "Lantern", "Compass", "Twine", "Wooden torch"];
@@ -50,6 +51,7 @@ const LIMITS = {
   perPlayer: Number(process.env.SCRIPT_OBJECTS_PER_PLAYER) || 30,
   perServer: Number(process.env.SCRIPT_OBJECTS_PER_SERVER) || 200,
   give: 5, givesPerMinute: 20, giveCooldownMs: 2000,
+  reach: Number(process.env.SCRIPT_REACH) || 30,   // metres from the player that objects may be placed or moved
 };
 const OFFICIAL_BUILD = (process.env.SCRIPTS_OFFICIAL || "staff").toLowerCase();   // "staff" or "all"
 
@@ -57,6 +59,9 @@ const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi 
 const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
 const round = (v) => Math.round(v * 1000) / 1000;
 const text = (raw, max) => String(raw ?? "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, max);
+// Turns in degrees (0-360) and sizes (0.1-10, 1 when missing) for Create mode.
+const angle = (v) => round((((Number.isFinite(v) ? v : 0) % 360) + 360) % 360);
+const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(10, Math.max(0.1, v))) : 1);
 const varName = (s) => typeof s === "string" && /^[A-Za-z0-9 _]{1,24}$/.test(s);
 
 // Checks a graph and returns { graph } with a cleaned copy, or { error }.
@@ -136,17 +141,22 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     return world.scripts;
   }
   const everyone = (world) => placed.meta(world, "scripts.everyone") !== false;
-  const asThing = (r) => ({ id: r.id, kind: r.kind, label: r.label, owner: r.owner, ownerName: r.ownerName, x: r.x, y: r.y, z: r.z, ry: r.ry, graph: r.data, state: r.state });
+  const asThing = (r) => ({ id: r.id, kind: r.kind, label: r.label, owner: r.owner, ownerName: r.ownerName, x: r.x, y: r.y, z: r.z,
+                           rx: r.rx || 0, ry: r.ry, rz: r.rz || 0, sx: r.sx || 1, sy: r.sy || 1, sz: r.sz || 1, graph: r.data, state: r.state });
   function thingOf(world, id) {
     const r = placed.get(world, id);
     return r && r.cat === CAT ? asThing(r) : null;
   }
   const store = (world, t) => placed.put(world, { id: t.id, cat: CAT, kind: t.kind, owner: t.owner, ownerName: t.ownerName, label: t.label,
-                                                  x: t.x, y: t.y, z: t.z, ry: t.ry, data: t.graph || "", state: t.state || "" });
+                                                  x: t.x, y: t.y, z: t.z, rx: t.rx, ry: t.ry, rz: t.rz, sx: t.sx, sy: t.sy, sz: t.sz,
+                                                  data: t.graph || "", state: t.state || "" });
   const newId = () => "t" + randomBytes(4).toString("hex");
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "script_error", msg });
-  const wire = (t) => ({ id: t.id, kind: t.kind, label: t.label, owner: t.owner, ownerName: t.ownerName, x: t.x, y: t.y, z: t.z, ry: t.ry, graph: t.graph, state: t.state || "" });
+  const wire = (t) => ({ id: t.id, kind: t.kind, label: t.label, owner: t.owner, ownerName: t.ownerName, x: t.x, y: t.y, z: t.z,
+                         rx: t.rx, ry: t.ry, rz: t.rz, sx: t.sx, sy: t.sy, sz: t.sz, graph: t.graph, state: t.state || "" });
+  // The game picks the id (so its undo can find the object again); a fresh one when it's taken or malformed.
+  const idFor = (world, id) => (typeof id === "string" && /^t[0-9a-f]{8}$/.test(id) && !placed.get(world, id) ? id : newId());
 
   // A small token bucket per player and kind of message.
   function allowed(c, kind, perSecond, burst) {
@@ -168,7 +178,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
   const canEdit = (c, world, t) => !c.guest && (t.owner === c.user || world.owner === c.user || rank(c) >= 1);
 
   // The player must be near where they place or move something.
-  function near(c, x, y, z, limit = 12) {
+  function near(c, x, y, z, limit = LIMITS.reach) {
     const s = c.state;
     if (!s) return true;
     return Math.hypot(s.x - x, s.y - y, s.z - z) <= limit;
@@ -197,8 +207,9 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     if (!near(c, x, y, z)) return error(c, "Place objects close to you.");
     const checked = checkGraph(typeof m.graph === "string" ? m.graph : "");
     if (checked.error) return error(c, checked.error);
-    const t = { id: newId(), kind, label: text(m.label, LIMITS.name) || kind, owner: c.user, ownerName: c.name || "",
-                x: round(x), y: round(y), z: round(z), ry: round(((num(m.ry, 1e6) % 360) + 360) % 360), graph: checked.graph || starter(kind) };
+    const t = { id: idFor(world, m.id), kind, label: text(m.label, LIMITS.name) || kind, owner: c.user, ownerName: c.name || "",
+                x: round(x), y: round(y), z: round(z), rx: angle(m.rx), ry: angle(m.ry), rz: angle(m.rz), sx: size(m.sx), sy: size(m.sy), sz: size(m.sz),
+                graph: typeof m.graph === "string" ? checked.graph : starter(kind) };
     store(world, t);
     broadcast(world, { t: "script_thing", thing: wire(t) });
   }
@@ -208,7 +219,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     const t = world && stateOf(world).things.get(m.id);
     if (!t) return error(c, "That object is gone.");
     if (!canEdit(c, world, t)) return error(c, "Only the owner, the server owner or staff can change this.");
-    if (!allowed(c, "update", 2, 5)) return error(c, "Slow down a little.");
+    if (!allowed(c, "update", 4, 10)) return error(c, "Slow down a little.");
     let graph = t.graph;
     if (typeof m.graph === "string" && m.graph !== t.graph) {
       const checked = checkGraph(m.graph);
@@ -219,7 +230,8 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     const moved = Math.hypot(x - t.x, y - t.y, z - t.z) > 0.001;
     if (moved && !near(c, x, y, z)) return error(c, "Move objects close to you.");
     if (moved) { t.x = round(x); t.y = round(y); t.z = round(z); }
-    if (Number.isFinite(m.ry)) t.ry = round(((m.ry % 360) + 360) % 360);
+    for (const k of ["rx", "ry", "rz"]) if (Number.isFinite(m[k])) t[k] = angle(m[k]);
+    for (const k of ["sx", "sy", "sz"]) if (Number.isFinite(m[k])) t[k] = size(m[k]);
     if (typeof m.label === "string") t.label = text(m.label, LIMITS.name) || t.kind;
     t.graph = graph;
     t.state = "";   // edited: start fresh

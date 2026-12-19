@@ -161,6 +161,22 @@ sam.say({ t: "script_place", kind: "Lamp", x: at.x, y: at.y, z: at.z + 1, ry: 0 
 const lamp = (await sam.next((m) => m.t === "script_thing" && m.thing.kind === "Lamp")).thing;
 assert(/^t[0-9a-f]{8}$/.test(lamp.id), "object ids are random, so they don't clash after a restart");
 
+// Create mode: the game picks the id, and objects can be turned any way and resized.
+sam.say({ t: "script_place", id: "t0000beef", kind: "Pillar", x: at.x + 2, y: at.y, z: at.z, rx: 10, ry: 380, rz: -30, sx: 2, sy: 50, sz: 0, graph: "" });
+const pillar = (await sam.next((m) => m.t === "script_thing" && m.thing.kind === "Pillar")).thing;
+assert(pillar.id === "t0000beef" && pillar.ry === 20 && pillar.rz === 330 && pillar.sx === 2 && pillar.sy === 10 && pillar.sz === 1 && pillar.graph === "",
+       "a placed object keeps the game's id, its full turn and its size (sizes limited to 0.1-10)");
+sam.say({ t: "script_place", id: "t0000beef", kind: "Pillar", x: at.x + 2, y: at.y, z: at.z });
+const second = (await sam.next((m) => m.t === "script_thing" && m.thing.kind === "Pillar")).thing;
+assert(second.id !== "t0000beef" && /^t[0-9a-f]{8}$/.test(second.id), "an id that is already taken gets a fresh one");
+sam.say({ t: "script_update", id: pillar.id, x: at.x + 20, y: at.y, z: at.z, rx: 0, ry: 90, rz: 0, sx: 0.5, sy: 0.5, sz: 0.5 });
+const resized = (await sam.next((m) => m.t === "script_thing" && m.thing.id === pillar.id)).thing;
+assert(resized.x > at.x + 19 && resized.ry === 90 && resized.sx === 0.5, "objects can be moved up to 30 m away, turned and resized");
+sam.say({ t: "script_remove", id: pillar.id });
+await sam.next((m) => m.t === "script_gone" && m.id === pillar.id);
+sam.say({ t: "script_remove", id: second.id });
+await sam.next((m) => m.t === "script_gone" && m.id === second.id);
+
 // Live state: only the keeper (longest in the server, here Sam) reports it.
 gus.say({ t: "placed_state", id: lamp.id, state: JSON.stringify({ l: 1, c: "Red" }) });
 assert(await mo.none((m) => m.t === "placed_state"), "live state from a player who isn't the keeper is ignored");
