@@ -10,6 +10,8 @@
 //   shared by everyone in the same server. Optional PvP (set by the owner).
 // - NPCs (npc.js): records of the NPCs players fought or that one player's
 //   game drives, their health, and NPC blows on players.
+// - Wildlife (wildlife.js): the same for animals (birds, strays, deer):
+//   who drives a scared animal, health, kills, respawns and dog bites.
 // - Death and respawn: death bags (the dead player's pack, lootable by anyone,
 //   gone when empty or after BAG_MINUTES), one sleeping bag per player per
 //   server, respawn at a spawn point, the sleeping bag or a party member, and
@@ -22,6 +24,7 @@
 // distances, and decides who gets an item when two players grab it at once.
 
 import { createNpcs } from "./npc.js";
+import { createWildlife } from "./wildlife.js";
 
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
@@ -72,6 +75,7 @@ export function createPlay(ctx) {
   const reports = [];           // the latest reports, newest last (staff see them as they come in)
   let nextItem = 1;
   const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE });
+  const wildlife = createWildlife({ servers, send, broadcast, ac, here, downed, touch });
   let nextBag = 1;
 
   // Per-world state is kept on the world object itself.
@@ -105,17 +109,20 @@ export function createPlay(ctx) {
     if (w.chat.length) send(client.ws, { t: "chat_history", messages: w.chat });
     if (client.hp !== 100) broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
     npcs.entered(client, world);
+    wildlife.entered(client, world);
   }
 
   function left(client, world) {
     client.gear = null;
     client.suspect = null;
     npcs.left(client, world);
+    wildlife.left(client, world);
   }
 
   function closed(world) {
     world.play = null;
     npcs.closed(world);
+    wildlife.closed(world);
   }
 
   // ---------------- Movement checks ----------------
@@ -548,6 +555,7 @@ export function createPlay(ctx) {
 
   function handle(client, m) {
     if (npcs.handle(client, m)) return;   // npc_* messages (npc.js)
+    if (wildlife.handle(client, m)) return;   // wild_* messages (wildlife.js)
     switch (m.t) {
       case "chat": return chat(client, m);
       case "mute": return mute(client, m);
