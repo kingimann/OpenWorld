@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Windows tray app for the standalone dedicated server (Tray.cs).
+       .NET Framework 4.8 ships with Windows 10 and 11, so nothing extra to install.
+       Builds on Linux too: dotnet build -c Release -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>9</LangVersion>
+    <AssemblyName>OpenWorld Server</AssemblyName>
+    <RootNamespace>OpenWorldServer</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Product>OpenWorld Server</Product>
+    <Company>OpenWorld</Company>
+    <Version>1.0.0</Version>
+    <Nullable>disable</Nullable>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
+  </ItemGroup>
+</Project>

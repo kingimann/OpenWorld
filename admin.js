@@ -11,7 +11,7 @@
 //   GET  /admin/api/status | players | logs?after=n | bans?server= | backup?server=
 //   POST /admin/api/kick {server, id | user, ban, minutes, reason} | unban {server, user}
 //        say {server, text, to} | settings {...} | sky {server, time, weather, lock, dayMinutes}
-//        save | restart | restore {server, items}
+//        save | restart | stop | restore {server, items}
 //
 // The key is ADMIN_TOKEN, or one made on the first start and kept in
 // DATA_DIR/admin-token (printed in the console). API calls send it as
@@ -284,6 +284,11 @@ export function createAdmin(ctx) {
         return json(res, 200, b, { "content-disposition": `attachment; filename="${file}"` });
       }
       case "POST save": return json(res, 200, await saveNow());
+      case "POST stop":   // the Windows tray app's Quit: save, then stop for good
+        console.log("Dashboard: stopping");
+        json(res, 200, { ok: true, msg: "Stopping." });
+        setTimeout(() => shutdown("The server is shutting down."), 200);
+        return;
       case "POST restart":
         console.log("Dashboard: restarting");
         json(res, 200, { ok: true, msg: "Restarting. The page reconnects by itself." });
@@ -476,7 +481,7 @@ function render(){
     ({listed:'<span class="tag ok">Listed</span> Players can find it in the server list'+(L.id?' as <code>'+esc(L.id)+'</code>':''),
       unlisted:'<span class="tag">Hidden</span> Not in the server list (turn it on in Settings)',
       starting:'<span class="tag warn">Starting</span> Announcing to the server list…',
-      error:'<span class="tag bad">Problem</span> '+esc(L.error)}[L.state]||esc(L.state))+'<div class="sub" style="margin-top:6px">'+esc(L.url||"No public address set")+' → '+esc(L.master)+(L.at?' · checked '+ago(L.at)+' ago':'')+'</div>';
+      error:'<span class="tag bad">Problem</span> '+esc(L.error)}[L.state]||esc(L.state))+'<div class="sub" style="margin-top:6px">'+esc(L.url||"No public address set")+(L.detected?' (detected)':'')+' → '+esc(L.master)+(L.at?' · checked '+ago(L.at)+' ago':'')+'</div>';
   $("#worlds").innerHTML='<table><tr><th>World</th><th>Players</th><th>Access</th><th>PvP</th><th>Owner</th></tr>'+S.worlds.map(x=>'<tr><td>'+esc(x.name)+'<span class="tag">'+esc(x.id)+'</span>'+(x.locked?'<span class="tag warn">password</span>':'')+'</td><td>'+x.players+' / '+x.max+'</td><td>'+esc(x.access)+'</td><td>'+(x.pvp?"On":"Off")+'</td><td>'+esc(x.ownerName||"—")+'</td></tr>').join("")+'</table>';
   if(S.restart.length)$("#setNote").innerHTML='<span class="tag warn">Restart needed</span> for '+S.restart.map(esc).join(", ");else $("#setNote").textContent="";
   const sk=S.sky;if(sk){const h=Math.floor(sk.base/3600)||0;$("#skyNow").textContent="Weather: "+sk.weather+(sk.locked?" (locked)":"")}
@@ -527,5 +532,6 @@ $("#restore").onclick=async()=>{const file=$("#restoreFile").files[0];if(!file)r
   if(!Array.isArray(data.items))return toast("That file isn't a world backup.",true);
   if(confirm("Replace this world with the backup from "+(data.saved||"?")+" ("+data.items.length+" objects)? Everyone in it goes back to the server list."))act("restore",{items:data.items})};
 $("#banForm").onsubmit=async e=>{e.preventDefault();const f=e.target;if(!f.user.value.trim())return;await act("kick",{user:f.user.value.trim(),ban:true,minutes:Number(f.minutes.value),reason:f.reason.value});f.reset();bans()};
-(async()=>{try{await call("api/status");show(true);refresh()}catch{show(false)}setInterval(()=>{if(!$("#app").hidden)refresh()},3000)})();
+(async()=>{const h=new URLSearchParams(location.hash.slice(1)).get("key");if(h){history.replaceState(null,"",location.pathname);try{await call("login",{token:h})}catch{}}
+try{await call("api/status");show(true);refresh()}catch{show(false)}setInterval(()=>{if(!$("#app").hidden)refresh()},3000)})();
 </script></body></html>`;

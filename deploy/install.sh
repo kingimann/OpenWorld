@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Installs (or updates) an OpenWorld dedicated server on a Linux VPS.
+# Installs (or updates) an OpenWorld dedicated server on a Linux VPS (x64).
 #
 #   curl -fsSL https://raw.githubusercontent.com/kingimann/openworld/main/deploy/install.sh | sudo bash
+#   or, from the unpacked download:  sudo ./install.sh
 #
-# Ubuntu, Debian, Fedora, Rocky/Alma. It installs Node.js 22 if needed, puts the
-# server in /opt/openworld, keeps its settings and saves in /var/lib/openworld,
-# runs it as the "openworld" service (starts on boot, restarts if it stops) and
-# opens the port in the firewall. Run it again to update; your settings stay.
+# Any distribution with systemd. It installs the standalone server program
+# (Node built in, from the newest server-v* GitHub release, or the
+# openworld-server file next to this script) in /opt/openworld, keeps settings
+# and saves in /var/lib/openworld, runs it as the "openworld" service (starts on
+# boot, restarts if it stops) and opens the port in the firewall. Run it again
+# to update; your settings stay.
 #
 # Optional, as environment variables (sudo -E, or VAR=value before bash):
 #   HOST_NAME, HOST_OWNER, HOST_PASSWORD, HOST_REGION, PUBLIC_URL, PORT (10000),
-#   BRANCH (main), REPO, ADMIN_TOKEN. Without HOST_NAME/HOST_OWNER it asks.
+#   ADMIN_TOKEN, VERSION (a release such as 1.0.0; default newest).
+#   SOURCE=1 runs the server from source with Node.js 22 instead (BRANCH, REPO).
+#   Without HOST_NAME/HOST_OWNER it asks.
 set -euo pipefail
 
 REPO="${REPO:-https://github.com/kingimann/openworld}"
@@ -30,32 +35,66 @@ ask() {   # ask VAR "Question" default — reads the terminal even when piped fr
 }
 
 [ "$(id -u)" = 0 ] || die "Run this as root (sudo bash install.sh)."
-command -v systemctl >/dev/null || die "This script needs systemd. Use Docker instead (see DEDICATED.md)."
+command -v systemctl >/dev/null || die "This script needs systemd. Run ./openworld-server yourself, or use Docker (see DEDICATED.md)."
 
-# ---- Packages and Node.js ----
-if command -v apt-get >/dev/null; then PM=apt; elif command -v dnf >/dev/null; then PM=dnf; else die "Only apt (Ubuntu/Debian) and dnf (Fedora/RHEL) are supported. Use Docker instead."; fi
-say "Installing git and curl"
-if [ "$PM" = apt ]; then apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl ca-certificates >/dev/null
-else dnf install -y -q git curl ca-certificates >/dev/null; fi
-node_major() { command -v node >/dev/null && node -p 'process.versions.node.split(".")[0]' || echo 0; }
-if [ "$(node_major)" -lt 20 ]; then
-  say "Installing Node.js 22"
-  if [ "$PM" = apt ]; then curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null && apt-get install -y -qq nodejs >/dev/null
-  else curl -fsSL https://rpm.nodesource.com/setup_22.x | bash - >/dev/null && dnf install -y -q nodejs >/dev/null; fi
-fi
-[ "$(node_major)" -ge 20 ] || die "Node.js 20 or newer could not be installed."
-
-# ---- The server ----
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo .)"
+SOURCE="${SOURCE:-0}"
 id openworld >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin openworld
-mkdir -p "$DATA" "$CONF"
-if [ -d "$DIR/.git" ]; then
-  say "Updating the server ($BRANCH)"
-  git -C "$DIR" fetch -q --depth 1 origin "$BRANCH" && git -C "$DIR" reset -q --hard FETCH_HEAD
+mkdir -p "$DATA" "$CONF" "$DIR"
+
+if [ "$SOURCE" = 1 ]; then
+  # ---- From source: git and Node.js 22 ----
+  if command -v apt-get >/dev/null; then PM=apt; elif command -v dnf >/dev/null; then PM=dnf; else die "SOURCE=1 needs apt or dnf. Leave SOURCE unset to use the standalone program."; fi
+  say "Installing git and curl"
+  if [ "$PM" = apt ]; then apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl ca-certificates >/dev/null
+  else dnf install -y -q git curl ca-certificates >/dev/null; fi
+  node_major() { command -v node >/dev/null && node -p 'process.versions.node.split(".")[0]' || echo 0; }
+  if [ "$(node_major)" -lt 20 ]; then
+    say "Installing Node.js 22"
+    if [ "$PM" = apt ]; then curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null && apt-get install -y -qq nodejs >/dev/null
+    else curl -fsSL https://rpm.nodesource.com/setup_22.x | bash - >/dev/null && dnf install -y -q nodejs >/dev/null; fi
+  fi
+  [ "$(node_major)" -ge 20 ] || die "Node.js 20 or newer could not be installed."
+  if [ -d "$DIR/.git" ]; then
+    say "Updating the server ($BRANCH)"
+    git -C "$DIR" fetch -q --depth 1 origin "$BRANCH" && git -C "$DIR" reset -q --hard FETCH_HEAD
+  else
+    say "Downloading the server ($BRANCH)"
+    rm -rf "$DIR" && git clone -q --depth 1 --branch "$BRANCH" "$REPO" "$DIR"
+  fi
+  (cd "$DIR" && npm ci --omit=dev --no-audit --no-fund --loglevel=error)
+  START="$(command -v node) server.js"
 else
-  say "Downloading the server ($BRANCH)"
-  rm -rf "$DIR" && git clone -q --depth 1 --branch "$BRANCH" "$REPO" "$DIR"
+  # ---- The standalone program (no Node needed) ----
+  [ "$(uname -m)" = x86_64 ] || die "The standalone server is built for x64. On other machines use SOURCE=1."
+  command -v curl >/dev/null || die "Install curl first (apt-get install curl)."
+  if [ -x "$HERE/openworld-server" ] && [ -z "${VERSION:-}" ]; then
+    say "Installing the server from $HERE"
+    install -m 755 "$HERE/openworld-server" "$DIR/openworld-server.new"
+  else
+    API="https://api.github.com/repos/kingimann/openworld/releases?per_page=50"
+    TAG="server-v${VERSION:-}"
+    if [ -z "${VERSION:-}" ]; then
+      TAG=$(curl -fsSL "$API" | grep -oE '"tag_name": *"server-v[0-9.]+"' | grep -oE 'server-v[0-9.]+' | sort -V | tail -1)
+      [ -n "$TAG" ] || die "No server release found on GitHub yet."
+    fi
+    V="${TAG#server-v}"
+    URL="https://github.com/kingimann/openworld/releases/download/$TAG/openworld-server-$V-linux-x64.tar.gz"
+    say "Downloading the server $V"
+    TMP=$(mktemp -d)
+    curl -fsSL "$URL" -o "$TMP/server.tgz" || die "Could not download $URL"
+    if curl -fsSL "https://github.com/kingimann/openworld/releases/download/$TAG/SHA256SUMS" -o "$TMP/SHA256SUMS" 2>/dev/null; then
+      WANT=$(grep "linux-x64.tar.gz" "$TMP/SHA256SUMS" | cut -d' ' -f1)
+      GOT=$(sha256sum "$TMP/server.tgz" | cut -d' ' -f1)
+      [ "$WANT" = "$GOT" ] || die "The download's checksum does not match SHA256SUMS."
+    fi
+    tar -xzf "$TMP/server.tgz" -C "$TMP" openworld-server
+    install -m 755 "$TMP/openworld-server" "$DIR/openworld-server.new"
+    rm -rf "$TMP"
+  fi
+  mv -f "$DIR/openworld-server.new" "$DIR/openworld-server"
+  START="$DIR/openworld-server"
 fi
-(cd "$DIR" && npm ci --omit=dev --no-audit --no-fund --loglevel=error)
 chown -R openworld:openworld "$DATA"
 
 # ---- Settings (first install only; later the dashboard changes them) ----
@@ -96,7 +135,7 @@ User=openworld
 Group=openworld
 WorkingDirectory=$DIR
 EnvironmentFile=$ENVFILE
-ExecStart=$(command -v node) server.js
+ExecStart=$START
 Restart=always
 RestartSec=3
 TimeoutStopSec=15

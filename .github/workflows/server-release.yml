@@ -1,0 +1,32 @@
+# Builds the standalone dedicated server (standalone/build.mjs) and publishes it
+# as a GitHub release, next to the game's own releases.
+#   git tag server-v1.0.1 && git push origin server-v1.0.1
+# Server releases are never marked "latest": the game's updater reads
+# releases/latest/download/manifest.json, which must stay a game release.
+name: Server release
+on:
+  push:
+    tags: ["server-v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - run: npm ci
+      - name: Build
+        run: node standalone/build.mjs --version "${GITHUB_REF_NAME#server-v}"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${GITHUB_REF_NAME#server-v}"
+          gh release create "$GITHUB_REF_NAME" standalone/dist/* --title "OpenWorld dedicated server $V" --latest=false \
+            --notes "Standalone dedicated server: no game or Node.js needed. Windows: unzip and run OpenWorld Server.exe (tray app). Linux/VPS: sudo ./install.sh. Guide: DEDICATED.md"

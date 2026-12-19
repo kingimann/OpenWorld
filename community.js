@@ -14,7 +14,10 @@ import net from "node:net";
 
 const MASTER_URL = (process.env.MASTER_URL || "").replace(/\/+$/, "");
 // These can change while the server runs (the dashboard, admin.js), so they are read each time.
-const PUBLIC_URL = () => process.env.PUBLIC_URL || "";
+// No PUBLIC_URL: the host's public IP is looked up once at start (detectAddress) so a
+// server launched with no setup still lists itself; anything set in the dashboard wins.
+let detected = "";
+const PUBLIC_URL = () => process.env.PUBLIC_URL || detected;
 const HOST_OWNER = () => (process.env.HOST_OWNER || "").toLowerCase();
 const HOST_REGION = () => String(process.env.HOST_REGION || "").replace(/[^A-Za-z0-9 -]/g, "").slice(0, 16);
 const LISTED = () => process.env.HOST_LISTED !== "0";   // "0": not in the server list (players can't find it there)
@@ -177,8 +180,23 @@ export function createCommunity({ servers, byUser, rank, notice, cleanTitle, inf
     }
   }
 
-  function start() {
+  async function detectAddress() {
+    if (process.env.PUBLIC_URL || process.env.DETECT_ADDRESS === "0") return;
+    try {
+      const r = await fetch("https://api.ipify.org", { signal: AbortSignal.timeout(5000) });
+      const ip = (await r.text()).trim();
+      if (r.ok && net.isIP(ip)) {
+        detected = `ws://${net.isIPv6(ip) ? `[${ip}]` : ip}:${Number(process.env.PORT) || 10000}/ws`;
+        console.log(`Public address (detected): ${detected}. Set it in the dashboard if players connect another way.`);
+      }
+    } catch (err) {
+      console.warn(`Could not look up this machine's public address: ${err.message}`);
+    }
+  }
+
+  async function start() {
     if (!hosting) return;
+    await detectAddress();
     if (HOST_TEMPLATE) loadTemplate();
     if (!PUBLIC_URL()) console.warn("Set PUBLIC_URL (for example ws://203.0.113.5:10000/ws) so players can reach this server.");
     beat();
@@ -209,7 +227,7 @@ export function createCommunity({ servers, byUser, rank, notice, cleanTitle, inf
 
   const health = () => (hosting ? { community: idOf(key) } : { community_servers: listings.size });
   const isHostOwner = (client) => !!HOST_OWNER() && String(client.username || "").toLowerCase() === HOST_OWNER();
-  const status = () => ({ ...listing, master: MASTER_URL, url: PUBLIC_URL(), listed: LISTED(), region: HOST_REGION(), owner: HOST_OWNER() });
+  const status = () => ({ ...listing, master: MASTER_URL, url: PUBLIC_URL(), detected: !process.env.PUBLIC_URL && !!detected, listed: LISTED(), region: HOST_REGION(), owner: HOST_OWNER() });
 
   return { hosting, list, route, hide, start, stop, health, isHostOwner, refresh, status };
 }

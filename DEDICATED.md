@@ -15,28 +15,50 @@ What you need: a machine with 1 CPU and 512 MB–1 GB of memory is plenty for a
 few dozen players, a public IP address, and one open TCP port (10000 by
 default). You also need an OpenWorld account to own the server.
 
-## Option 1: Linux VPS, one command
+## Download (no Node.js, no game)
 
-On a fresh Ubuntu, Debian, Fedora or Rocky/Alma server, as root:
+The server comes as a standalone program on the
+[releases page](https://github.com/kingimann/openworld/releases) (look for
+**OpenWorld dedicated server**, tags `server-v…`):
+
+- **Windows**: `openworld-server-<version>-windows-x64.zip`. Unzip it and run
+  **OpenWorld Server.exe**. It runs in the background with an icon next to the
+  clock, starts with Windows (turn that off in the icon's menu) and opens the
+  dashboard signed in. Right-click the icon for the dashboard, the log, the data
+  folder, restart, start with Windows and quit. Settings and saves:
+  `%LOCALAPPDATA%\OpenWorld Server` (put a different port in `port.txt` there).
+- **Linux**: `openworld-server-<version>-linux-x64.tar.gz`, with the
+  `openworld-server` program, `install.sh` and a README. Run `./openworld-server`
+  directly, or install it as a service (below).
+
+The public address is found by itself when you don't set one, so a server
+started with no setup still shows up in the list; set the name and your username
+as owner in the dashboard.
+
+## Linux VPS, one command
+
+On any x64 Linux server with systemd, as root:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kingimann/openworld/main/deploy/install.sh | sudo bash
 ```
 
-It asks for the server name, your OpenWorld username and the public address
-(it guesses your IP), then installs Node.js, runs the server as the
-`openworld` service (it starts on boot and restarts if it stops), opens the
-port in the firewall and prints the **dashboard address and key**.
+(or `sudo ./install.sh` from the unpacked download). It asks for the server
+name, your OpenWorld username and the public address (it guesses your IP),
+installs the standalone program as the `openworld` service (starts on boot,
+restarts if it stops), opens the port in the firewall and prints the
+**dashboard address and key**. Nothing else is installed. `SOURCE=1` runs it
+from source with Node.js instead.
 
 - Logs: `journalctl -u openworld -f`
 - Update: run the same command again (your settings and saves stay)
-- Files: the server in `/opt/openworld`, settings and saves in `/var/lib/openworld`,
+- Files: the program in `/opt/openworld`, settings and saves in `/var/lib/openworld`,
   start-up settings in `/etc/openworld/openworld.env`
 
 If your provider has its own firewall (AWS security groups, Oracle Cloud,
 Google Cloud…), open TCP 10000 there too.
 
-## Option 2: Docker
+## Docker
 
 ```sh
 git clone https://github.com/kingimann/openworld && cd openworld
@@ -47,9 +69,9 @@ docker compose logs openworld | grep "Dashboard key"
 
 Settings and saves live in the `openworld-data` volume.
 
-## Option 3: Windows PC
+## Windows PC from source
 
-Double-click `host-server.bat` (needs [Node.js](https://nodejs.org) 20+). It
+Without the download: double-click `host-server.bat` in a copy of this repository (needs [Node.js](https://nodejs.org) 20+). It
 asks a few questions and starts the server; forward the port on your router.
 Restarting from the dashboard starts it again automatically.
 
@@ -128,3 +150,14 @@ curl -X POST -H "authorization: Bearer $KEY" -H "x-dashboard: 1" -H "content-typ
 Calls: `GET status | players | logs?after=n | bans | backup`, `POST kick {id | user, ban, minutes, reason}`,
 `unban {user}`, `say {text, to}`, `settings {...}`, `sky {time, weather, lock, dayMinutes}`, `save`,
 `restart`, `restore {items}`.
+
+## Building and publishing the download
+
+`node standalone/build.mjs --version 1.0.1` builds both downloads into
+`standalone/dist/` (Node single executable applications: the bundled server
+with Node built in; the Windows tray app is .NET Framework 4.8, built with the
+.NET SDK, which works on Linux too). Pushing a tag `server-v1.0.1` runs
+`.github/workflows/server-release.yml`, which builds and publishes the release.
+Server releases are never marked *latest*, because the game's updater reads
+`releases/latest/download/manifest.json`. The tray app shows *Update
+available* when a newer `server-v…` release exists.
