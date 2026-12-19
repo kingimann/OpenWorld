@@ -129,6 +129,14 @@ Messages:
 
 Each source has an hourly budget (quests 4000, combat 1500, looting 600, driving 600, building 800); stats keep counting past it. Levels need 100 XP, then 50 more for each level after (cap 60), and each level gives a perk point. The game asks with `progress_get`, `perk_buy {id}` and `perk_reset` (once an hour); the server sends `progress_defs` once, then `progress`, `xp`, `level_up`, `achievement` and `perk_refused`. Records are read and written with `SUPABASE_SECRET` through `progress_load` / `progress_save` (`Supabase/progression.sql`, run once): on sign-in, every 3 minutes, on leaving and before a restart. A player who reconnects within 10 minutes gets the copy in memory. Guests are never saved; without the secret key progress lasts until the player disconnects.
 
+## Prefab instances
+
+`prefabs.js` keeps the prefab instances players place from Create mode's Project window. The prefab itself lives in the player's account (`Supabase/assets.sql` in the Unity project, called by the game directly with the player's sign-in), so this module never sees it. An instance is one placed-store record, cat `prefab`: `kind` is the prefab's asset id, `label` its name, `x`..`sz` the pivot, and `data` lists its objects and what the prefab last gave each one (`v1|<version>|k,cat,id,px,py,pz,qx,qy,qz,qw,sx,sy,sz,hl,hp;...`). The objects themselves are ordinary scripted objects, models, UI signs or other modules' objects, each checked by its own module.
+
+- `prefab_put {id, def, label, data, x, y, z, rx, ry, rz, sx, sy, sz}` adds or changes an instance; `prefab_remove {id}` removes it (its objects stay unless the game removes them too). The server sends `prefab_inst {inst}`, `prefab_gone {id}` and `prefab_error {msg, id}`; instances also come in `placed_world`.
+- Placing follows the same rules as scripted objects (the "Everyone can build" switch, staff only on official servers, never guests) and must be near the player; changing or removing needs the instance's owner, the server owner or staff.
+- Limits: 40 objects per instance, each within 200 m of the pivot, 7000 characters of data, `PREFABS_PER_PLAYER` (60) and `PREFABS_PER_SERVER` (250), `PREFAB_REACH` (30 m), 4 changes a second. `test-prefabs.js` checks them.
+
 ## Game content ids (ODHash)
 
 The game names its content (items, clothing, scenes, world cells and more) with ODHash ids: 64-bit xxHash64 values of a normalized name, sent as 16 lowercase hex characters in `h` fields. `odhash.js` computes the same hashes as the game and reads `odregistry.json`, which the Unity editor writes (Studio > ODHash > Rebuild Registry, or `ODHashBatch.Rebuild` in batch mode) with every networked entry, its aliases and its old integer id.

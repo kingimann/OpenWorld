@@ -28,6 +28,7 @@ import { createQuests } from "./quests.js";
 import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
 import { createUI } from "./ui.js";
+import { createPrefabs } from "./prefabs.js";
 import { createBuild } from "./build.js";
 import { createVehicles } from "./vehicles.js";
 import { createModels } from "./models.js";
@@ -363,6 +364,7 @@ const ui = createUI({ servers, send, broadcast, rank, placed });   // player-mad
 // spawnBag comes with death bags (play.js, PR 5); without it a destroyed box's contents are lost.
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag?.(w, at, name, items) });
 const vehicles = createVehicles({ servers, send, broadcast, ac });   // vehicle seats and driving (vehicles.js)
+const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
 const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
@@ -1001,6 +1003,7 @@ wss.on("connection", (ws) => {
         if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
         if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
         if (client.room && build.handle(client, m)) return;   // base building (build.js)
+        if (client.room && prefabs.handle(client, m)) return;   // prefab instances (prefabs.js)
         if (client.room && models.handle(client, m)) return;   // player-made 3D models (models.js)
         if (client.room && fx.handle(client, m)) return;   // lights, emitters and empties (fx.js)
         if (client.room && terrain.handle(client, m)) return;   // player-shaped ground (terrain.js)
