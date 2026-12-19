@@ -443,26 +443,49 @@ assert(await lea.none((m) => m.t === "veh_state"), "unknown ids are ignored");
 const pia = await joiner("Pia", arena);
 const quin = await joiner("Quin", arena);
 await place(pia, 200, 0);
+await place(quin, 205, 3);
 pia.say({ t: "veh_place", id: "b0000000a", k: 3, paint: 7, x: 210, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1 });
 const pl = await quin.next((m) => m.t === "veh_place" && m.id === "b0000000a");
-assert(pl.k === 3 && pl.pid === pia.id && pl.paint === 7 && close(pl.x, 210), "a placed vehicle is relayed to the others (veh_place)");
+assert(pl.k === 3 && pl.pid === pia.id && pl.paint === 7 && close(pl.x, 210) && pl.owner, "a placed vehicle is relayed to the others (veh_place)");
 pia.say({ t: "veh_place", id: "b0000000b", k: 0, x: 300, y: 0, z: 0 });
 assert((await pia.next((m) => m.t === "veh_deny")).id === "b0000000b", "placing more than 60 m away is refused");
 pia.say({ t: "veh_place", id: "p1_1_1", k: 0, x: 205, y: 0, z: 0 });
 assert(await quin.none((m) => m.t === "veh_place"), "placed ids must be b + 8 hex");
 pia.say({ t: "veh_place", id: "b0000000a", k: 0, x: 205, y: 0, z: 0 });
 assert(await quin.none((m) => m.t === "veh_place"), "an id already in use is ignored");
-for (let i = 1; i <= 4; i++) {
+for (let i = 1; i <= 7; i++) {
   pia.say({ t: "veh_place", id: "b000000" + i + "0", k: 5, x: 200 + i * 3, y: 0, z: 5 });
   await quin.next((m) => m.t === "veh_place" && m.id === "b000000" + i + "0");
 }
-pia.say({ t: "veh_place", id: "b00000050", k: 0, x: 200, y: 0, z: 9 });
-const gone = await quin.next((m) => m.t === "veh_gone");
-assert(gone.id === "b0000000a", "a sixth placed vehicle replaces the player's oldest empty one (veh_gone)");
-await quin.next((m) => m.t === "veh_place" && m.id === "b00000050");
+pia.say({ t: "veh_place", id: "b00000090", k: 0, x: 200, y: 0, z: 9 });
+assert((await pia.next((m) => m.t === "veh_deny" && m.id === "b00000090")).msg.includes("8"), "a player can have 8 placed vehicles");
+
+// Moving and removing in Create mode
+quin.say({ t: "veh_move", id: "b0000000a", x: 212, y: 0, z: 2, qx: 0, qy: 0, qz: 0, qw: 1 });
+assert((await quin.next((m) => m.t === "veh_deny" && m.id === "b0000000a")).msg.includes("owner"), "only the owner (or server owner/staff) can move a placed vehicle");
+pia.say({ t: "veh_move", id: "b0000000a", x: 214, y: 0, z: 2, qx: 0, qy: 0.7071, qz: 0, qw: 0.7071 });
+const mv = await quin.next((m) => m.t === "veh_moved" && m.id === "b0000000a");
+assert(close(mv.x, 214) && close(mv.z, 2) && Math.abs(mv.qy - 0.7071) < 0.001, "the owner moves it; veh_moved to the others");
+hal.say({ t: "veh_move", id: "b0000000a", x: 213, y: 0, z: 2, qx: 0, qy: 0, qz: 0, qw: 1 });
+assert(await quin.none((m) => m.t === "veh_moved"), "a move from far away is refused");
+quin.say({ t: "veh_enter", id: "b00000010", k: 5, seat: 0 });
+await quin.next(isVeh("veh_enter", "b00000010", quin.id));
+pia.say({ t: "veh_move", id: "b00000010", x: 204, y: 0, z: 6 });
+assert((await pia.next((m) => m.t === "veh_deny" && m.id === "b00000010")).msg.includes("in it"), "a placed vehicle with someone in it can't be moved");
+pia.say({ t: "veh_remove", id: "b00000010" });
+assert((await pia.next((m) => m.t === "veh_deny" && m.id === "b00000010")).msg.includes("in it"), "... or removed");
+quin.say({ t: "veh_exit", id: "b00000010" });
+await quin.next(isVeh("veh_exit", "b00000010", quin.id));
+quin.say({ t: "veh_remove", id: "b00000020" });
+assert((await quin.next((m) => m.t === "veh_deny" && m.id === "b00000020")).msg.includes("owner"), "only the owner can remove it");
+pia.say({ t: "veh_remove", id: "b00000020" });
+assert((await quin.next((m) => m.t === "veh_gone")).id === "b00000020", "the owner removes it; veh_gone to everyone");
+pia.say({ t: "veh_place", id: "b00000090", k: 0, x: 200, y: 0, z: 9 });
+await quin.next((m) => m.t === "veh_place" && m.id === "b00000090");
 const rex = await joiner("Rex", arena);
-assert(rex.all.list.some((v) => v.id === "b00000050" && v.k === 0) && !rex.all.list.some((v) => v.id === "b0000000a"),
-       "placed vehicles are in veh_all");
+const listed = rex.all.list.find((v) => v.id === "b0000000a");
+assert(listed && listed.k === 3 && close(listed.x, 214) && listed.owner && listed.paint === 7 && rex.all.list.some((v) => v.id === "b00000090")
+       && !rex.all.list.some((v) => v.id === "b00000020"), "placed vehicles (moved, removed, placed again) are in veh_all with owner and paint");
 for (const c of [pia, quin, rex]) c.ws.close();
 
 const oli = await joiner("Oli", arena);
