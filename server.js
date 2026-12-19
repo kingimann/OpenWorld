@@ -35,6 +35,7 @@ import { createModels } from "./models.js";
 import { createFX } from "./fx.js";
 import { createTerrain } from "./terrain.js";
 import { createComponents } from "./components.js";
+import { createMedia } from "./media.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { createSky } from "./sky.js";
@@ -358,7 +359,7 @@ async function secretCall(fn, body) {
   return res.status === 204 ? null : res.json();
 }
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
-const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui", "fx"] });
+const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui", "fx", "anim"] });
 const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
@@ -373,6 +374,7 @@ const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted
 const fx = createFX({ servers, send, broadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
 const terrain = createTerrain({ servers, send, broadcast, rank, placed });   // player-shaped ground (terrain.js)
 const components = createComponents({ servers, send, broadcast, rank, ac, placed });   // components, tags and layers on placed objects (components.js)
+const media = createMedia({ servers, send, broadcast, rank, placed });   // player-made sounds and animations (media.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
@@ -1010,6 +1012,7 @@ wss.on("connection", (ws) => {
         if (client.room && fx.handle(client, m)) return;   // lights, emitters and empties (fx.js)
         if (client.room && terrain.handle(client, m)) return;   // player-shaped ground (terrain.js)
         if (client.room && components.handle(client, m)) return;   // components, tags, layers, shared physics (components.js)
+        if (client.room && media.handle(client, m)) return;   // player-made sounds and animations (media.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         if (sky.handle(client, m)) return;   // sky_set, sky_get (sky.js)
         if (vehicles.handle(client, m)) return;   // veh_enter, veh_exit, veh (vehicles.js)
