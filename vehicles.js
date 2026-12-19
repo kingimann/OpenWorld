@@ -251,6 +251,7 @@ export function createVehicles(ctx) {
     const target = world.players.get(String(m.pid || ""));
     if (!target || target === client || target.vehicle || !target.state || (target.hp ?? 100) <= 0) return;
     const now = Date.now();
+    if ((target.shieldUntil || 0) > now) return;   // just respawned: protected
     const hits = client.vehHits || (client.vehHits = new Map());   // target id -> last run-over
     if (now - (hits.get(target.id) || 0) < HIT_COOLDOWN_MS) return;
     const speed = Math.hypot(v.vx, v.vz);
