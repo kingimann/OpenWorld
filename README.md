@@ -113,3 +113,18 @@ Messages:
 | `BUILD_PIECES_PER_SERVER` | 4000 | Pieces in one server |
 | `BUILD_OFFICIAL` | `all` | `staff` limits building on official servers to staff |
 | `BUILD_FREE` | off | `1` makes building free by default |
+
+## Game content ids (ODHash)
+
+The game names its content (items, clothing, scenes, world cells and more) with ODHash ids: 64-bit xxHash64 values of a normalized name, sent as 16 lowercase hex characters in `h` fields. `odhash.js` computes the same hashes as the game and reads `odregistry.json`, which the Unity editor writes (Studio > ODHash > Rebuild Registry, or `ODHashBatch.Rebuild` in batch mode) with every networked entry, its aliases and its old integer id.
+
+- Ground items, chests and bags accept `{h}`, `{id}` or both. A hash must be a known entry flagged Networked and ClientPlaceable, and must agree with `id` when both are sent; anything else is refused. Every item the server sends out carries both, so old and new games can share a server.
+- Saves (`hi`, `hw`) may only name known networked items; an unknown hash is treated as a malformed message by the anti-cheat.
+- `hello` carries `reg` (the game's registry hash) and `rc` (its content version). A game whose content version is below the minimum is sent the same "update required" error as an old build (code 4002). `/health` reports `content`.
+- Hashes are identifiers, not security tokens: the server still checks ownership, reach and the item ledger.
+- With no `odregistry.json` the server behaves as before (old integer ids only).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ODHASH_REGISTRY` | `./odregistry.json` | Registry file written by the Unity editor |
+| `ODHASH_MIN_CONTENT` | 0 | Lowest game content version accepted (the registry's own minimum also applies) |

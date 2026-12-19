@@ -27,6 +27,7 @@
 
 import { createNpcs } from "./npc.js";
 import { createShop } from "./shop.js";
+import * as odhash from "./odhash.js";
 
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
@@ -61,12 +62,15 @@ function filtered(msg) {
 }
 
 // Item shapes the game understands: ids 1-15 (16, the hatchet, is per player),
-// amounts 1-99, bags may carry one level of contents.
+// amounts 1-99, bags may carry one level of contents. Games with ODHash name
+// items by hash ("h"); odhash.js refuses unknown or client-forbidden ids, and
+// every item sent back out carries both the hash and the old id.
 function cleanItem(raw, depth = 0) {
   if (!raw || typeof raw !== "object") return null;
-  const id = int(raw.id, 1, 15, 0);
+  const id = odhash.itemId(raw);
   if (!id) return null;
-  const item = { id, a: int(raw.a, 1, 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  const h = odhash.wireOf(id);
+  const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
   if (depth === 0 && Array.isArray(raw.inner) && raw.inner.length) {
     item.inner = raw.inner.slice(0, 40).map((i) => cleanItem(i, 1)).filter(Boolean);
   }
@@ -356,7 +360,7 @@ export function createPlay(ctx) {
     if (seeding) w.seedLeft--;
     else if (!ac.spend(client, item.id, item.a, "drop") || !(item.inner || []).every((i) => ac.spend(client, i.id, i.a, "drop in a bag"))) return;
     const n = "i" + (nextItem++).toString(36);
-    const placed = { n, id: item.id, a: item.a, ...(item.inner ? { inner: item.inner } : {}), ...pos, ry: round(num(m.ry, 360)) };
+    const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.inner ? { inner: item.inner } : {}), ...pos, ry: round(num(m.ry, 360)) };
     w.items.set(n, placed);
     if (w.items.size > MAX_ITEMS) {
       const oldest = w.items.keys().next().value;
@@ -536,6 +540,7 @@ export function createPlay(ctx) {
     if (!m.data || typeof m.data !== "object") return;
     const raw = JSON.stringify(m.data);
     if (raw.length > 12_000) return;
+    if (!savedHashesKnown(m.data)) return ac.malformed(client, "unknown item id in a save");
     if (!ac.allowsPack(client, packCounts(m.data))) return;
     shop.stamp(client, m.data);   // the server's purse, whatever the game sent (shop.js)
     client.save = m.data;
@@ -546,11 +551,24 @@ export function createPlay(ctx) {
   function packCounts(data) {
     const counts = {};
     const add = (id, n) => { if (Number.isInteger(id) && id > 0 && id < 64 && Number.isInteger(n) && n > 0) counts[id] = (counts[id] || 0) + Math.min(n, 999); };
-    const ids = Array.isArray(data?.ids) ? data.ids.slice(0, 200) : [];
+    const hashed = (list, max) => (odhash.current() && Array.isArray(list) && list.length ? list.slice(0, max).map(odhash.savedItem) : null);
+    const ids = hashed(data?.hi, 200) ?? (Array.isArray(data?.ids) ? data.ids.slice(0, 200) : []);
     const amounts = Array.isArray(data?.amounts) ? data.amounts : [];
     ids.forEach((id, i) => add(id, amounts[i]));
-    for (const id of Array.isArray(data?.worn) ? data.worn.slice(0, 8) : []) add(id, 1);
+    for (const id of hashed(data?.hw, 8) ?? (Array.isArray(data?.worn) ? data.worn.slice(0, 8) : [])) add(id, 1);
     return counts;
+  }
+
+  // Every hash in a save must be a known networked item (aliases count).
+  function savedHashesKnown(data) {
+    if (!odhash.current()) return true;
+    for (const key of ["hi", "hw"]) {
+      const list = data[key];
+      if (list === undefined || list === null) continue;
+      if (!Array.isArray(list) || list.length > 200) return false;
+      if (list.some((h) => !odhash.savedItem(h))) return false;
+    }
+    return true;
   }
 
   async function save(client) {
