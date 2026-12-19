@@ -145,6 +145,48 @@ function cleanState(m, prev = {}) {
   };
 }
 
+// ---- Faces ----
+// Each player's saved face look (the game's FaceLook.json: about 50 sliders in
+// -1..1 plus expression sliders). Kept per player, relayed to the world, and
+// sent to everyone who enters. Rebuilt from known fields only, so the relay
+// never carries anything else.
+const FACE_FIELDS = ("noseWidth noseBridge noseTipDepth jawWidth chinHeight gazeX gazeY chinForward lipCenter lipUpper lipLower " +
+  "cornerLeft cornerRight nostrilLeft nostrilRight noseTip browLeft browRight cheekLeft cheekRight lidLeft lidRight upperTeeth " +
+  "lowerTeeth pupilSize faceHeight faceWidth bothEyes eyeOpenLeft eyeOpenRight eyeWidth eyeWidthLeft eyeWidthRight earSpread " +
+  "earHeight earTilt earSize earLeft earRight jawDrop lipPurse lashLeft lashRight archLeft archRight").split(" ");
+const MOOD_FIELDS = "blink smile concern anger surprise squint jawOpen smirk browUp browLeft browRight mouthRound mouthWide idleLife".split(" ");
+const faceNum = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.round(Math.max(-1, Math.min(1, v)) * 1000) / 1000 : 0);
+
+function cleanFace(text) {
+  if (typeof text !== "string" || text.length > 8192) return null;
+  let raw;
+  try { raw = JSON.parse(text); } catch { return null; }
+  if (!raw || typeof raw !== "object" || raw.version !== 1 || !raw.expression || typeof raw.expression !== "object") return null;
+  const look = { version: 1 };
+  for (const k of FACE_FIELDS) look[k] = faceNum(raw[k]);
+  const mood = { autoBlink: raw.expression.autoBlink !== false };
+  for (const k of MOOD_FIELDS) mood[k] = faceNum(raw.expression[k]);
+  look.expression = mood;
+  return JSON.stringify(look);
+}
+
+function faceChanged(client, text) {
+  const look = cleanFace(text);
+  if (!look) return;
+  const now = Date.now();
+  if (client.faceAt && now - client.faceAt < 500) return;   // the game sends at most one a second
+  client.faceAt = now;
+  if (look === client.face) return;
+  client.face = look;
+  if (client.room) broadcast(servers.get(client.room), { t: "face", id: client.id, netId: client.netId, look }, client);
+}
+
+function sendFaces(client, world) {
+  for (const c of world.players.values())
+    if (c !== client && c.face) send(client.ws, { t: "face", id: c.id, netId: c.netId, look: c.face });
+  if (client.face) broadcast(world, { t: "face", id: client.id, netId: client.netId, look: client.face }, client);
+}
+
 function send(ws, obj) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
 }
@@ -410,6 +452,7 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
   send(client.ws, { t: "welcome", id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
+  sendFaces(client, world);
   broadcast(world, { t: "spawn", reason, entity: entity(client) }, client);
   if (reason === "join") broadcast(world, { t: "join", id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, ...client.state }, client);   // older games
   console.log(`${client.name} joined ${world.name} (${world.players.size})`);
@@ -787,6 +830,7 @@ wss.on("connection", (ws) => {
     }
 
     switch (m.t) {
+      case "face": return faceChanged(client, m.look);
       case "s": {
         if (!client.room) return;
         const next = cleanState(m, client.state);

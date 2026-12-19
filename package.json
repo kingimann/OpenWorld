@@ -8,7 +8,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node server.js",
-    "test": "node test.js && node test-play.js"
+    "test": "node test.js && node test-play.js && node test-face.js"
   },
   "dependencies": {
     "ws": "^8.18.0"
