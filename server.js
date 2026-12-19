@@ -595,7 +595,6 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
   sky.entered(client, world);    // time of day and weather (sky.js)
-  content.entered(client, world);   // what this player may import here (content.js)
   perms.entered(client, world);  // what this player may do here (perms.js)
   perms.roster(world);           // managers see who's online
   sendFaces(client, world);
@@ -616,7 +615,7 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
 // while it ran are made again, then the player enters.
 function finishJoin(client, world, m) {
   let problem = !servers.has(world.id) ? "That server is no longer running."
-    : world.banned.has(client.user) ? "You were removed from that server."
+    : world.banned.has(client.user) || (perms.banned(world, client.user) && world.owner !== client.user && rank(client) < 1) ? "You were removed from that server."
     : world.players.size >= world.max && client.room !== world.id ? "That server is full." : null;
   if (!problem) problem = enter(client, world, m, { skipChecks: true, preloaded: true });
   if (!problem) return;

@@ -20,28 +20,25 @@
 //   Content added while playing still arrives live (model_def, img_def, snd_def).
 //   Games that don't send cv join exactly as before.
 //
-// Import permissions: the server's admin (its owner, the player who made it,
-// the host of a player-hosted server, or staff) decides who may add new
-// models, textures and sounds: per player and/or "everyone". Nobody else can,
-// by default. models.js, materials.js and imports.js ask mayImport() before
+// Import permissions live in perms.js (flags import.model, import.texture,
+// import.sound, set by the server's owner per player, role or "everyone"; off
+// by default). models.js, materials.js and imports.js ask mayImport() before
 // they accept new content. Only those three data formats exist, each checked
 // byte by byte by its module (and by the game when it loads them): there is no
 // way to send code, DLLs or scripts. Player scripts are node graphs made from
 // the whitelisted node list (scripts.js), never imported files.
 //
-// Messages (game -> server): content_ready {server}, content_cancel,
-//   content_perm {user, name, kind, on}, content_everyone {kind, on}, content_perms_get.
-// (server -> game): content_manifest, content_perms {admin, mine, everyone, users}.
+// Messages (game -> server): content_ready {server}, content_cancel.
+// (server -> game): content_manifest.
 
 import crypto from "node:crypto";
+import { allows } from "./perms.js";   // who may do what on each server (server permissions)
 
 export const CONTENT_CATS = { mdef: "model", tdef: "texture", sdef: "sound" };
 export const KINDS = ["model", "texture", "sound"];
 const KIND_WORD = { model: "3D models", texture: "pictures and textures", sound: "sounds" };
-const PERMS = "content.perms";
 const TOKEN_MS = 30 * 60_000;
 const PENDING_MS = Number(process.env.CONTENT_PENDING_MS) || 15 * 60_000;   // how long a join waits for the download
-const USERS_MAX = 200;
 const OFFICIAL_IMPORT = (process.env.SCRIPTS_OFFICIAL || "staff").toLowerCase();   // same switch as scripts.js
 
 const text = (v, max) => String(v ?? "").replace(/[^\x20-\x7e]|[<>"\\]/g, "").trim().slice(0, max);
@@ -60,72 +57,15 @@ export const idMatches = (rec, buf) => !!buf && rec.id.slice(1) === crypto.creat
 export function createContent({ servers, send, rank, placed, finish, secret = crypto.randomBytes(32) }) {
   const worldOf = (id) => (typeof id === "string" ? servers.get(id) : null) || null;
 
-  // ---- Permissions ----
-  function permsOf(world) {
-    const p = placed.meta(world, PERMS);
-    const everyone = {}, users = {};
-    for (const k of KINDS) everyone[k] = !!p?.everyone?.[k];
-    if (p && p.users && typeof p.users === "object")
-      for (const [u, v] of Object.entries(p.users)) if (v && typeof v === "object") users[u] = { name: text(v.name, 40), model: !!v.model, texture: !!v.texture, sound: !!v.sound };
-    return { everyone, users };
-  }
-  // The server's admin: staff, the current owner, the player who made it
-  // (it keeps their name in its store key), or a player-hosted server's host.
-  function isAdmin(c, world) {
-    if (!c || !world || c.guest) return false;
-    if (rank(c) >= 1) return true;
-    if (world.official) return false;
-    if (world.owner && world.owner === c.user) return true;
-    const key = placed.keyOf ? placed.keyOf(world) : "";
-    return typeof key === "string" && c.user && key.startsWith(`p:${c.user}:`);
-  }
+  // ---- Import rights: perms.js (flags import.model / import.texture / import.sound) ----
   function mayImport(c, world, kind) {
     if (!c || !world || c.guest || !KINDS.includes(kind)) return false;
-    if (isAdmin(c, world)) return true;
-    if (world.official && OFFICIAL_IMPORT === "all") return true;
-    const p = permsOf(world);
-    return !!(p.everyone[kind] || p.users[c.user]?.[kind]);
+    if (world.official && OFFICIAL_IMPORT === "all" && c.user) return true;
+    return allows(world, c, "import." + kind, placed);
   }
   const refusal = (world, kind) => world.official
     ? `Only staff can add ${KIND_WORD[kind]} on official servers.`
-    : `The server's admin hasn't allowed you to add ${KIND_WORD[kind]} here. Ask them to allow it in the server menu (N).`;
-
-  function permsView(c, world) {
-    const admin = isAdmin(c, world);
-    const p = permsOf(world);
-    const mine = {};
-    for (const k of KINDS) mine[k] = mayImport(c, world, k);
-    const users = admin ? Object.entries(p.users).map(([user, v]) => ({ user, ...v })) : [];
-    return { t: "content_perms", admin, mine, everyone: p.everyone, users };
-  }
-  function tellPerms(world) {
-    for (const c of world.players.values()) send(c.ws, permsView(c, world));
-  }
-
-  function setPerm(c, world, m) {
-    if (!isAdmin(c, world) || !KINDS.includes(m.kind) || typeof m.user !== "string" || !m.user || m.user.length > 64) return;
-    if (m.user === c.user) return;
-    const p = permsOf(world);
-    const v = p.users[m.user] || { name: "", model: false, texture: false, sound: false };
-    v[m.kind] = m.on === true;
-    let name = text(m.name, 40);
-    for (const o of world.players.values()) if (o.user === m.user) name = o.name || name;
-    if (name) v.name = name;
-    if (!v.model && !v.texture && !v.sound) delete p.users[m.user];
-    else {
-      if (!p.users[m.user] && Object.keys(p.users).length >= USERS_MAX) return send(c.ws, { t: "notice", msg: "That's the most players you can give import rights to." });
-      p.users[m.user] = v;
-    }
-    placed.meta(world, PERMS, p);
-    tellPerms(world);
-  }
-  function setEveryone(c, world, m) {
-    if (!isAdmin(c, world) || !KINDS.includes(m.kind)) return;
-    const p = permsOf(world);
-    p.everyone[m.kind] = m.on === true;
-    placed.meta(world, PERMS, p);
-    tellPerms(world);
-  }
+    : `The server's owner hasn't allowed you to add ${KIND_WORD[kind]} here. Ask them to allow it in the server menu (N).`;
 
   // ---- Manifest and download tokens ----
   function manifest(world) {
@@ -215,8 +155,6 @@ export function createContent({ servers, send, rank, placed, finish, secret = cr
     return true;
   }
 
-  // Entered a world (welcome sent): tell the player what they may import.
-  function entered(c, world) { send(c.ws, permsView(c, world)); }
   function left(c) { c.contentPending = null; c.contentHave = null; }
 
   function handle(c, m) {
@@ -225,15 +163,8 @@ export function createContent({ servers, send, rank, placed, finish, secret = cr
       case "content_ready": ready(c, m); return true;
       case "content_cancel": c.contentPending = null; return true;
     }
-    const world = c.room ? servers.get(c.room) : null;
-    if (!world) return true;
-    switch (m.t) {
-      case "content_perm": setPerm(c, world, m); break;
-      case "content_everyone": setEveryone(c, world, m); break;
-      case "content_perms_get": send(c.ws, permsView(c, world)); break;
-    }
     return true;
   }
 
-  return { hold, handle, route, entered, left, mayImport, refusal, isAdmin, manifest, permsOf, checkToken };
+  return { hold, handle, route, left, mayImport, refusal, manifest, checkToken };
 }
