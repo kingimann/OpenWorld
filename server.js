@@ -30,6 +30,7 @@ import { createPlaced } from "./placed.js";
 import { createUI } from "./ui.js";
 import { createBuild } from "./build.js";
 import { createVehicles } from "./vehicles.js";
+import { createModels } from "./models.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { createSky } from "./sky.js";
@@ -357,6 +358,7 @@ const ui = createUI({ servers, send, broadcast, rank, placed });   // player-mad
 // spawnBag comes with death bags (play.js, PR 5); without it a destroyed box's contents are lost.
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag?.(w, at, name, items) });
 const vehicles = createVehicles({ servers, send, broadcast, ac });   // vehicle seats and driving (vehicles.js)
+const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
 const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
@@ -988,6 +990,7 @@ wss.on("connection", (ws) => {
         if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
         if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
         if (client.room && build.handle(client, m)) return;   // base building (build.js)
+        if (client.room && models.handle(client, m)) return;   // player-made 3D models (models.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         if (sky.handle(client, m)) return;   // sky_set, sky_get (sky.js)
         if (vehicles.handle(client, m)) return;   // veh_enter, veh_exit, veh (vehicles.js)
