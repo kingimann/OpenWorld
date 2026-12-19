@@ -27,6 +27,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
+import { handleSteamRoutes } from "./steamauth.js";
 import { createPlay } from "./play.js";
 import { createQuests } from "./quests.js";
 import { createHub, supabaseRpc } from "./hub.js";
@@ -39,6 +40,7 @@ import { createUI } from "./ui.js";
 import { createPrefabs } from "./prefabs.js";
 import { createImports } from "./imports.js";
 import { createContent } from "./content.js";
+import { createLoading, LOADING_CATS } from "./loading.js";
 import { createBuild } from "./build.js";
 import { createApartments } from "./apartments.js";
 import { createVehicles } from "./vehicles.js";
@@ -59,6 +61,7 @@ import { createUpdates, outdatedMessage } from "./updates.js";
 import { createAdmin } from "./admin.js";
 import * as odhash from "./odhash.js";
 import { createBank, supabaseStore, memoryStore } from "./bank.js";
+import { cleanDrops, defaultDrops } from "./drops.js";   // what happens to dropped items, per server
 
 const PORT = Number(process.env.PORT) || 10000;
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
@@ -85,6 +88,17 @@ const ACCESS = ["public", "private", "invite"];
 // Map types (the game's StudioMapType.cs): the Courtyard city, endless flat green ground, diggable voxel land.
 const MAPS = ["city", "flat", "voxel"];
 const cleanMap = (v) => (MAPS.includes(v) ? v : "city");
+// World seed: the generated city (StudioCityGen) and voxel land (VoxelGen) are
+// pure functions of it, so a seed IS the world. Every server has one: 1931 (the
+// game's StudioWorld.DefaultSeed) unless its owner picked another when making
+// it. It is saved with the world (placed meta "seed"), so the same world comes
+// back every time, and its saves (world edits, placed objects) keep matching.
+// HOST_SEED sets a player-hosted server's seed (dashboard, restart).
+const DEFAULT_SEED = 1931;
+const cleanSeed = (v) => {
+  const n = typeof v === "string" && /^\s*\d{1,10}\s*$/.test(v) ? Number(v) : v;
+  return Number.isInteger(n) && n >= 1 && n <= 2147483647 ? n : null;
+};
 // OFFICIAL_MAPS "Name=flat,Other=voxel" picks an official server's map; HOST_MAP a player-hosted one's. Default city.
 const OFFICIAL_MAPS = new Map((process.env.OFFICIAL_MAPS || "").split(",").map((x) => x.split("=").map((y) => y.trim())).filter((p) => p.length === 2 && p[0]));
 const REJOIN_GRACE_MS = Number(process.env.REJOIN_GRACE_MS) || PARTY_GRACE_MS;   // a dropped player's body stays this long
@@ -121,6 +135,7 @@ const partyOf = new Map();   // user id -> party id, kept while a dropped member
 const server = http.createServer((req, res) => {
   if (!ADMIN_PORT && admin?.route(req, res)) return;   // /admin: the server dashboard (admin.js)
   if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
+  if (handleSteamRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/steam (steamauth.js)
   if (community.route(req, res)) return;   // /community/announce: player-hosted servers join the list
   if (content.route(req, res)) return;     // /content/<server>/<id>: server content downloaded before joining (content.js)
   if (hub.route(req, res)) return;         // /hub/...: published creations (hub.js, Supabase/community.sql)
@@ -366,11 +381,11 @@ function fail(ws, msg) {
 
 const cleanAccess = (m) => (ACCESS.includes(m?.access) ? m.access : m?.listed === false ? "private" : "public");
 
-function newServer({ name, max, official = false, owner = null, ownerName = "", password = "", access = "public", pvp = false, map = "city", id = null }) {
+function newServer({ name, max, official = false, owner = null, ownerName = "", password = "", access = "public", pvp = false, map = "city", seed = null, id = null, drops = null }) {
   let key = id || (official ? slug(name) : crypto.randomBytes(3).toString("hex"));
   while (servers.has(key)) key = (official ? slug(name) + "-" : "") + crypto.randomBytes(3).toString("hex");
   const world = { id: key, name, max: Math.max(2, Math.min(ROOM_LIMIT, max || ROOM_LIMIT)), official, owner, ownerName, creator: owner,
-                  secret: password ? hash(password) : null, listed: access === "public", access, pvp: !!pvp, map: cleanMap(map), invited: new Map(), created: Date.now(), emptySince: Date.now(),
+                  secret: password ? hash(password) : null, listed: access === "public", access, pvp: !!pvp, map: cleanMap(map), seed: cleanSeed(seed) ?? DEFAULT_SEED, drops: drops || defaultDrops(), invited: new Map(), created: Date.now(), emptySince: Date.now(),
                   players: new Map(), banned: new Set(),
                   nextNet: 1,             // network ids, never reused while the server runs
                   ghosts: new Map(),      // user -> entity kept after a drop, for REJOIN_GRACE_MS
@@ -394,7 +409,8 @@ const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, no
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac,
                           loaded: (c, saved) => quests.loaded(c, saved),
                           skyOf: (world) => sky.stateOf(world),   // fishing rolls by time of day and weather (fishing.js)
-                          mayOpenDoor: (c, w, id) => apartments.mayOpenDoor(c, w, id), homeSpot: (c, w) => apartments.homeSpot(c, w) });   // rented flats (apartments.js)
+                          mayOpenDoor: (c, w, id) => apartments.mayOpenDoor(c, w, id), homeSpot: (c, w) => apartments.homeSpot(c, w),   // rented flats (apartments.js)
+                          placed: () => placed });   // saved dropped items (drops.js)
 // Quest rewards (paid once, into the anti-cheat ledger) and party quest progress (quests.js).
 const quests = createQuests({ byUser, parties, partyOf, send, ac });
 // Player-made visual scripts: placed objects, graph checks, events, rewards (scripts.js).
@@ -410,7 +426,7 @@ async function secretCall(fn, body) {
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
 // A player-hosted server without the secret key saves to files in DATA_DIR instead (dedicated.js).
 const localStore = HOSTING && !(SUPABASE_URL && SUPABASE_SECRET) ? createLocalStore() : null;
-const placed = createPlaced({ secretCall: localStore ? localStore.call : secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt", "voxel"] });   // rented flats stay private; voxel digging goes out as vox_world
+const placed = createPlaced({ secretCall: localStore ? localStore.call : secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt", "voxel", "drop", ...LOADING_CATS] });   // rented flats stay private; voxel digging goes out as vox_world; saved ground items go out with play's world message; loading pictures download before joining (loading.js)
 // Private editing in Create mode (drafts.js): a player's own copy of the placed
 // objects until they publish. The Create mode modules below get editServers and
 // editBroadcast so their messages land in the draft and live edits stay out of it.
@@ -436,8 +452,10 @@ const bank = createBank({ servers, byUser, send, ac, notice: (u, msg) => notice(
 const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
 const prefabs = createPrefabs({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // prefab instances (prefabs.js)
 // Custom content (models, pictures, sounds): downloaded before joining, and who may import it (content.js).
+// Each server's own loading screen: layout, text, colours, pictures, music (loading.js).
+const loading = createLoading({ servers, send, rank, placed, token: (c, w) => content.tokenFor(c, w) });
 const content = createContent({ servers, send, rank, placed, finish: (c, w, m) => finishJoin(c, w, m),
-                                mayView: (c, w) => mayFollow(c, w) });
+                                mayView: (c, w) => mayFollow(c, w), loadingOf: (w) => loading.forManifest(w) });
 const importRules = { mayImport: content.mayImport, importRefusal: content.refusal };
 const imports = createImports({ servers: editServers, send, broadcast: editBroadcast, rank, placed, ...importRules });   // imported sounds (imports.js)
 const models = createModels({ servers: editServers, send, broadcast: editBroadcast, rank, placed, checkMaterial, hasImage: (world, id) => hasImage(placed, world, id), ...importRules });   // player-made 3D models (models.js)
@@ -460,14 +478,18 @@ const hub = createHub({ rpc: process.env.MASTER_URL ? null : supabaseRpc(SUPABAS
 for (const name of OFFICIAL) {
   const title = cleanTitle(name);
   if (!title) continue;
-  if (!HOSTING) { newServer({ name: title, max: ROOM_LIMIT, official: true, map: cleanMap(OFFICIAL_MAPS.get(title) ?? OFFICIAL_MAPS.get(name)) }); continue; }
+  if (!HOSTING) {
+    const world = newServer({ name: title, max: ROOM_LIMIT, official: true, map: cleanMap(OFFICIAL_MAPS.get(title) ?? OFFICIAL_MAPS.get(name)) });
+    placed.ready(world).catch(() => {}).then(() => settleSeed(world, null));
+    continue;
+  }
   // A player-hosted server's one world keeps the id it got on its first start
   // (HOST_WORLD_ID), so renaming it in the dashboard keeps its saves.
   const savedId = /^[a-z0-9_-]{1,40}$/.test(process.env.HOST_WORLD_ID || "") ? process.env.HOST_WORLD_ID : null;
   const world = newServer({ name: title, max: Number(process.env.HOST_MAX) || ROOM_LIMIT, official: true, password: process.env.HOST_PASSWORD || "",
-                            pvp: process.env.HOST_PVP === "1", id: savedId, map: cleanMap(process.env.HOST_MAP) });
+                            pvp: process.env.HOST_PVP === "1", id: savedId, map: cleanMap(process.env.HOST_MAP), seed: process.env.HOST_SEED });
   if (!savedId) { try { saveSettings({ HOST_WORLD_ID: world.id }); } catch (e) { console.warn(`Could not save settings: ${e.message}`); } }
-  placed.ready(world);
+  placed.ready(world).catch(() => {}).then(() => { settleSeed(world, cleanSeed(process.env.HOST_SEED), true); play.restoreDrops(world); });   // the seed, then saved dropped items (drops.js)
 }
 
 // The dashboard acts as this built-in account (owner rank) when it kicks, bans
@@ -481,7 +503,7 @@ CONSOLE.ws = { OPEN: 1, readyState: 1, bufferedAmount: 0, client: CONSOLE,
 // The dashboard (admin.js): on for player-hosted servers, and on the main server only with ADMIN_TOKEN.
 const ADMIN_PORT = Number(process.env.ADMIN_PORT) || 0;
 const admin = HOSTING || process.env.ADMIN_TOKEN ? createAdmin({
-  servers, byUser, perms, sky, placed, play, progress, community, local: localStore, info: (w) => info(w), broadcast, notice: (u, msg) => notice(u, msg),
+  servers, byUser, perms, sky, placed, play, loading, progress, community, local: localStore, info: (w) => info(w), broadcast, notice: (u, msg) => notice(u, msg),
   leaveServer: (c, why, reason) => leaveServer(c, why, reason), hash, cleanTitle, roomLimit: ROOM_LIMIT, protocol: PROTOCOL,
   shutdown: (msg, code) => shutdown(msg, code), CONSOLE, token: adminToken(), hosting: HOSTING,
 }) : null;
@@ -502,7 +524,8 @@ function info(world, viewer) {
   const friendNames = [];
   if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
   return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
-           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, map: world.map || "city", friends, friendNames,
+           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, map: world.map || "city", seed: world.seed || DEFAULT_SEED, friends, friendNames,
+           drops: (world.drops || defaultDrops()).mode, dropMinutes: (world.drops || defaultDrops()).minutes,   // dropped items (drops.js)
            template: world.template || "", templateName: world.templateName || "",
            key: placed.keyOf(world) };   // what subscriptions remember (content.js)
 }
@@ -653,11 +676,12 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
     .concat([...world.ghosts.values()].map(ghostEntity));
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
   send(client.ws, { t: "welcome", id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
-                    guest: !!client.guest, map: world.map || "city", spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
+                    guest: !!client.guest, map: world.map || "city", seed: world.seed || DEFAULT_SEED, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
   sky.entered(client, world);    // time of day and weather (sky.js)
   perms.entered(client, world);  // what this player may do here (perms.js)
+  loading.entered(client, world);  // the server's loading screen, for respawns and teleports (loading.js)
   perms.roster(world);           // managers see who's online
   sendFaces(client, world);
   client.emote = "";   // a new world: standing
@@ -743,6 +767,19 @@ function closeServer(world, why) {
   console.log(`Closed ${world.name}`);
 }
 
+// Once a world's saves are loaded: a world that already has a seed keeps it (its
+// edits and objects belong to that city); a new world saves the one it was made
+// with. force (the dashboard's HOST_SEED) replaces the saved seed on purpose.
+function settleSeed(world, chosen, force = false) {
+  const saved = cleanSeed(placed.meta(world, "seed"));
+  const seed = force && chosen ? chosen : saved ?? world.seed;
+  if (saved !== seed) placed.meta(world, "seed", seed);
+  if (world.seed === seed) return;
+  world.seed = seed;
+  broadcast(world, { t: "world_seed", seed });   // anyone who got in before the saves loaded
+  broadcast(world, { t: "server", server: info(world) });
+}
+
 function createServer(client, m) {
   if (!client.authed) return;
   if (client.guest) return notice(client.user, GUEST_TEXT.host);
@@ -756,15 +793,23 @@ function createServer(client, m) {
   for (const w of servers.values()) if (!w.official && w.owner === client.user && w.players.size === 0) closeServer(w, "");
   client.createdAt = now;
   const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
-                            password, access: cleanAccess(m), pvp: m.pvp === true, map: cleanMap(m.map) });
+                            password, access: cleanAccess(m), pvp: m.pvp === true, map: cleanMap(m.map), seed: m.seed, drops: cleanDrops(m) });
+  const chosen = cleanSeed(m.seed);
   // Made from a published server template (hub.js): the list shows which one. The owner's game builds it.
   if (typeof m.template === "string" && /^c[0-9a-f]{12}$/.test(m.template)) {
     world.template = m.template;
     world.templateName = cleanTitle(m.templateName) || "";
   }
-  placed.ready(world);   // saved objects, world edits and permissions of a server made before under this name
-  const problem = enter(client, world, m, { skipChecks: true });
-  if (problem) notice(client.user, problem);
+  // Saved objects, world edits, permissions and the seed of a server made before
+  // under this name load first, so the owner arrives in the right world.
+  placed.ready(world).catch(() => {}).then(() => {
+    settleSeed(world, chosen);
+    play.restoreDrops(world);   // saved dropped items (drops.js)
+    if (chosen && chosen !== world.seed) notice(client.user, `This world already has seed ${world.seed}, so it keeps it (its saves belong to that city). Use a new name for a new seed.`);
+    if (!servers.has(world.id) || client.ws.readyState !== 1) return;
+    const problem = enter(client, world, m, { skipChecks: true });
+    if (problem) notice(client.user, problem);
+  });
 }
 
 function joinServer(client, m) {
@@ -856,7 +901,7 @@ function serverInvite(client, to) {
   notice(client.user, `Invited ${target.name} to ${world.name}.`);
 }
 
-// The owner changes who can join, the password, the size, the name or PvP.
+// The owner changes who can join, the password, the size, the name, PvP or what happens to dropped items.
 function serverSettings(client, m) {
   const world = servers.get(client.room);
   if (!world || (world.owner !== client.user && world.creator !== client.user && rank(client) < 2) || world.official) return;
@@ -866,6 +911,7 @@ function serverSettings(client, m) {
   const title = m.name === undefined ? null : cleanTitle(m.name);
   if (title) world.name = title;
   if (typeof m.pvp === "boolean" && m.pvp !== world.pvp) { world.pvp = m.pvp; broadcast(world, { t: "pvp", pvp: world.pvp }); }   // combat (play.js)
+  if (m.drops !== undefined || m.dropMinutes !== undefined) play.setDrops(world, cleanDrops(m, play.drops(world)));   // dropped items (drops.js)
   broadcast(world, { t: "server", server: info(world) });
   listChanged();
 }
@@ -1161,6 +1207,7 @@ wss.on("connection", (ws) => {
         if (bank.handle(client, m)) return;   // bank_* accounts, deposits, withdrawals, transfers (bank.js)   // apt_* rented flats (apartments.js)
         if (client.room && drafts.run(client, () => prefabs.handle(client, m))) return;   // prefab instances (prefabs.js)
         if (content.handle(client, m)) return;   // content_ready, import permissions (content.js)
+        if (client.room && servers.has(client.room) && loading.handle(client, m)) return;   // load_* custom loading screen (loading.js)
         if (client.room && drafts.run(client, () => imports.handle(client, m))) return;   // imported sounds (imports.js)
         if (client.room && drafts.run(client, () => models.handle(client, m))) return;   // player-made 3D models (models.js)
         if (client.room && drafts.run(client, () => fx.handle(client, m))) return;   // lights, emitters and empties (fx.js)

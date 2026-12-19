@@ -29,12 +29,15 @@ export const SETTINGS = {
   HOST_PASSWORD:    { live: true, secret: true },
   HOST_MAX:         { live: true },
   HOST_PVP:         { live: true },
+  HOST_DROPS:       { live: true },    // dropped items: save, expire or destroy (drops.js)
+  HOST_DROP_MINUTES:{ live: true },    // minutes before dropped items disappear (expire, and starting items/animal loot when destroy)
   HOST_LISTED:      { live: true },
   HOST_REGION:      { live: true },
   HOST_OWNER:       { live: true },
   HOST_MOTD:        { live: true },
   PUBLIC_URL:       { live: true },
   HOST_WORLD_ID:    { live: false },
+  HOST_SEED:        { live: false },   // world seed (1..2147483647; empty = 1931): the whole city / voxel land comes from it
   HOST_MAP:         { live: false },   // city, flat (green flats) or voxel (voxel land): the world is rebuilt on restart   // set once on the first start; keeps saves when the name changes
   SCRIPTS_OFFICIAL: { live: false },   // "all": everyone may use Create mode here
   BUILD_OFFICIAL:   { live: false },   // "all": everyone may build bases here

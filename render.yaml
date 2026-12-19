@@ -15,5 +15,11 @@ services:
         sync: false
       - key: SUPABASE_SECRET
         sync: false
+      - key: STEAM_WEB_API_KEY
+        sync: false
+      - key: STEAM_APP_ID
+        sync: false
+      - key: STEAM_LINK_SECRET
+        sync: false
       - key: UPDATE_MANIFEST
         value: https://github.com/kingimann/openworld/releases/latest/download/manifest.json

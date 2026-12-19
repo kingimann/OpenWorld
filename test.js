@@ -293,6 +293,7 @@ h1.say({ t: "create", name: "Hana's  place!", max: 3, password: "pine", x: 1, y:
 const made = await h1.next((m) => m.t === "welcome");
 assert(made.server.name === "Hana's place!" && made.server.locked && made.server.max === 3 && made.server.owner === lob.user, "creating a server joins it as owner");
 assert(made.map === "city" && made.server.map === "city", "a server made without a map is the city");
+assert(made.seed === 1931 && made.server.seed === 1931, "a server made without a seed gets the default world (1931)");
 const sid = made.server.id;
 const pushed = await h2.next((m) => m.t === "servers" && m.servers.some((x) => x.id === sid));
 const row = pushed.servers.find((x) => x.id === sid);
@@ -345,6 +346,30 @@ assert(/closed/.test(closed.msg), "the owner can close the server and everyone r
 const gone2 = await h1.next((m) => m.t === "servers" && !m.servers.some((x) => x.id === sid));
 assert(gone2, "a closed server leaves the list");
 
+// ---- World seed ----
+const sd = client({ t: "hello", token: "guest:Seeda" });
+await sd.next((m) => m.t === "servers");
+sd.say({ t: "create", name: "Seed test", max: 2, seed: 424242 });
+const sw = await sd.next((m) => m.t === "welcome");
+assert(sw.seed === 424242 && sw.server.seed === 424242, "an owner can pick the world seed when making a server");
+sd.say({ t: "leave_server" });
+await pause(300);
+sd.drain();
+await pause(10_100);   // one new server per 10 s
+sd.say({ t: "create", name: "Seed test", max: 2, seed: 7 });
+const sw2 = await sd.next((m) => m.t === "welcome");
+assert(sw2.seed === 424242, "a world made again under the same name keeps its saved seed");
+assert(/keeps it/.test((await sd.next((m) => m.t === "notice" && /seed/.test(m.msg))).msg), "the owner is told why the seed didn't change");
+const sd2 = client({ t: "hello", token: "guest:Seedb" });
+await sd2.next((m) => m.t === "servers");
+sd2.say({ t: "create", name: "Bad seed", max: 2, seed: -5 });
+const sw3 = await sd2.next((m) => m.t === "welcome");
+assert(sw3.seed === 1931, "a bad seed falls back to the default world");
+sd2.say({ t: "close_server" });
+sd.say({ t: "close_server" });
+await pause(200);
+sd.ws.close(); sd2.ws.close();
+
 h2.drain();
 h2.say({ t: "create", name: "Hidden grove", max: 2, listed: false, map: "flat" });
 const hid = await h2.next((m) => m.t === "welcome");
@@ -358,6 +383,7 @@ h1.say({ t: "join", server: hid.server.id.toUpperCase() });
 const in4 = await h1.next((m) => m.t === "welcome");
 assert(in4.server.id === hid.server.id, "an unlisted server can be joined by its code");
 assert(in4.map === "flat", "joining a flat server tells the game its map");
+assert(in4.seed === 1931, "joining tells the game the world seed");
 h3.drain();
 h3.say({ t: "join", server: hid.server.id });
 const full2 = await h3.next((m) => m.t === "join_failed");

@@ -12,6 +12,9 @@
 //   POST /admin/api/kick {server, id | user, ban, minutes, reason} | unban {server, user}
 //        say {server, text, to} | settings {...} | sky {server, time, weather, lock, dayMinutes}
 //        save | restart | stop | restore {server, items}
+//   GET  /admin/api/loading?server= | loading/picture?server=&id=   the server's loading screen (loading.js)
+//   POST /admin/api/loading {server, config} | loading/upload {server, name, data (base64)}
+//        loading/drop {server, id} | loading/reset {server}
 //
 // The key is ADMIN_TOKEN, or one made on the first start and kept in
 // DATA_DIR/admin-token (printed in the console). API calls send it as
@@ -26,6 +29,8 @@
 import os from "node:os";
 import crypto from "node:crypto";
 import { SETTINGS, settings, saveSettings, logsAfter, DATA_DIR } from "./dedicated.js";
+import { STYLES, LOADING_LIMITS, pictureBytes } from "./loading.js";
+import { DROP_MODES, MIN_MINUTES, MAX_MINUTES, defaultDrops, dropsText } from "./drops.js";
 
 const COOKIE = "ow_admin";
 const FAIL_LIMIT = 10, FAIL_MS = 10 * 60_000;
@@ -60,7 +65,7 @@ const cookieOf = (req) => {
 const cleanText = (v, max) => String(v ?? "").replace(/[\u0000-\u001f\u007f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
 
 export function createAdmin(ctx) {
-  const { servers, byUser, perms, sky, placed, play, progress, community, local, info, broadcast, notice, leaveServer,
+  const { servers, byUser, perms, sky, placed, play, loading, progress, community, local, info, broadcast, notice, leaveServer,
           hash, cleanTitle, roomLimit, protocol, shutdown, CONSOLE, token, hosting } = ctx;
   const started = Date.now();
   const atStart = Object.fromEntries(Object.keys(SETTINGS).map((k) => [k, process.env[k] || ""]));
@@ -112,6 +117,8 @@ export function createAdmin(ctx) {
         buildForAll: (process.env.BUILD_OFFICIAL || "all").toLowerCase() === "all",
         afkMinutes: Number(process.env.AFK_MINUTES) || 0,
         map: MAPS.includes(process.env.HOST_MAP) ? process.env.HOST_MAP : "city", mapNow: w?.map || "city",
+        seed: process.env.HOST_SEED || "", seedNow: w?.seed || 0,
+        drops: (w?.drops || defaultDrops()).mode, dropMinutes: (w?.drops || defaultDrops()).minutes,   // dropped items (drops.js)
       } : null,
       restart, weathers: WEATHERS, sky: w ? sky.stateOf(w) : null,
     };
@@ -222,6 +229,21 @@ export function createAdmin(ctx) {
       if (!MAPS.includes(m.map)) problems.push("Pick City, Green flats or Voxel land.");
       else patch.HOST_MAP = m.map;
     }
+    if (m.seed !== undefined) {
+      const t = String(m.seed ?? "").trim();
+      const n = Number(t);
+      if (t && !(/^\d{1,10}$/.test(t) && n >= 1 && n <= 2147483647)) problems.push("The world seed is a whole number from 1 to 2147483647 (empty = the default world, 1931).");
+      else patch.HOST_SEED = t;
+    }
+    // Dropped items: saved, gone after some minutes, or destroyed (drops.js). Live.
+    if (m.drops !== undefined || m.dropMinutes !== undefined) {
+      const now = play.drops(world);
+      const mode = m.drops === undefined ? now.mode : m.drops;
+      const minutes = m.dropMinutes === undefined ? now.minutes : Number(m.dropMinutes);
+      if (!DROP_MODES.includes(mode)) problems.push("Dropped items are saved, expire or destroy.");
+      else if (!Number.isInteger(minutes) || minutes < MIN_MINUTES || minutes > MAX_MINUTES) problems.push(`Dropped items last ${MIN_MINUTES}–${MAX_MINUTES} minutes.`);
+      else { patch.HOST_DROPS = mode; patch.HOST_DROP_MINUTES = String(minutes); }
+    }
     if (typeof m.createForAll === "boolean") patch.SCRIPTS_OFFICIAL = m.createForAll ? "all" : "staff";
     if (typeof m.buildForAll === "boolean") patch.BUILD_OFFICIAL = m.buildForAll ? "all" : "staff";
     if (m.afkMinutes !== undefined) {
@@ -230,6 +252,10 @@ export function createAdmin(ctx) {
       else patch.AFK_MINUTES = String(n);
     }
     if (problems.length) return { ok: false, error: problems.join(" ") };
+    if (patch.HOST_DROPS) {
+      const next = { mode: patch.HOST_DROPS, minutes: Number(patch.HOST_DROP_MINUTES) };
+      if (play.setDrops(world, next)) { console.log(`Dashboard: ${dropsText(next)}`); announced = true; }
+    }
     saveSettings(patch);
     if (announced) broadcast(world, { t: "server", server: info(world) });
     community.refresh();
@@ -273,6 +299,52 @@ export function createAdmin(ctx) {
     return { ok: true, msg: `Restored ${n} objects.` };
   }
 
+  // ---------------- Loading screen (loading.js) ----------------
+
+  async function loadingGet(world) {
+    if (!world || !loading) return { ok: false, error: "No world is running." };
+    await placed.ready(world);
+    return { ok: true, server: world.id, name: world.name, config: loading.config(world), pictures: loading.pictureList(world),
+             sounds: loading.soundList(world), styles: STYLES, limits: { pictures: LOADING_LIMITS.pictures, slides: LOADING_LIMITS.slides,
+             bytes: LOADING_LIMITS.pictureBytes, side: LOADING_LIMITS.pictureSide, tips: LOADING_LIMITS.tips } };
+  }
+  async function loadingSet(m) {
+    const world = worldOf(m.server);
+    if (!world || !loading) return { ok: false, error: "No world is running." };
+    await placed.ready(world);
+    loading.set(world, m.config);
+    console.log("Dashboard: loading screen changed");
+    return { ok: true, msg: "Loading screen saved. Players see it the next time they join." };
+  }
+  async function loadingUpload(m) {
+    const world = worldOf(m.server);
+    if (!world || !loading) return { ok: false, error: "No world is running." };
+    if (typeof m.data !== "string" || !/^[A-Za-z0-9+/=]+$/.test(m.data)) return { ok: false, error: "That isn't a picture." };
+    await placed.ready(world);
+    const out = loading.addPicture(world, Buffer.from(m.data, "base64"), cleanText(m.name, 32) || "Picture", CONSOLE.user);
+    if (out.error) return { ok: false, error: out.error };
+    loading.set(world, {});   // tells the players in game (editors get the new picture list)
+    return { ok: true, id: out.id, msg: out.existed ? "That picture is already there." : "Picture added." };
+  }
+  async function loadingDrop(m) {
+    const world = worldOf(m.server);
+    if (!world || !loading) return { ok: false, error: "No world is running." };
+    await placed.ready(world);
+    if (!loading.dropPicture(world, m.id)) return { ok: false, error: "That picture is already gone." };
+    loading.set(world, {});
+    return { ok: true, msg: "Picture removed." };
+  }
+  async function loadingPicture(res, world, id) {
+    if (!world || typeof id !== "string" || !/^l[0-9a-f]{16}$/.test(id)) return json(res, 404, { error: "Not found." });
+    await placed.ready(world);
+    const rec = placed.get(world, id);
+    const buf = rec ? pictureBytes(placed, world, rec) : null;
+    if (!buf) return json(res, 404, { error: "Not found." });
+    const png = buf[0] === 0x89;
+    res.writeHead(200, { "content-type": png ? "image/png" : "image/jpeg", "content-length": buf.length, "cache-control": "private, max-age=86400" });
+    res.end(buf);
+  }
+
   // ---------------- HTTP ----------------
 
   async function api(req, res, path, query) {
@@ -289,6 +361,15 @@ export function createAdmin(ctx) {
         const file = `openworld-${(b.server || "world").replace(/[^A-Za-z0-9_-]+/g, "-")}-${b.saved.slice(0, 10)}.json`;
         return json(res, 200, b, { "content-disposition": `attachment; filename="${file}"` });
       }
+      case "GET loading": { const out = await loadingGet(worldOf(query.get("server"))); return json(res, out.ok ? 200 : 404, out); }
+      case "GET loading/picture": return loadingPicture(res, worldOf(query.get("server")), query.get("id"));
+      case "POST loading/reset": {
+        const world = worldOf(query.get("server"));
+        if (!world || !loading) return json(res, 404, { error: "No world is running." });
+        await placed.ready(world);
+        loading.reset(world);
+        return json(res, 200, { ok: true, msg: "Back to the game's own loading screen." });
+      }
       case "POST save": return json(res, 200, await saveNow());
       case "POST stop":   // save, then stop for good (the tray app quits too; systemd leaves it stopped)
         console.log("Dashboard: stopping");
@@ -301,7 +382,7 @@ export function createAdmin(ctx) {
         setTimeout(() => shutdown("The server is restarting. You will be reconnected in a moment."), 200);
         return;
     }
-    const m = await readBody(req, path === "restore" ? 32 * 1024 * 1024 : 16 * 1024);
+    const m = await readBody(req, path === "restore" ? 32 * 1024 * 1024 : path === "loading/upload" ? 600 * 1024 : 16 * 1024);
     if (!m || typeof m !== "object") return json(res, 400, { error: "Bad request." });
     let out;
     switch (`${req.method} ${path}`) {
@@ -311,6 +392,9 @@ export function createAdmin(ctx) {
       case "POST settings": out = changeSettings(m); break;
       case "POST sky": out = await skySet(m); break;
       case "POST restore": out = await restore(m); break;
+      case "POST loading": out = await loadingSet(m); break;
+      case "POST loading/upload": out = await loadingUpload(m); break;
+      case "POST loading/drop": out = await loadingDrop(m); break;
       default: return json(res, 404, { error: "Unknown call." });
     }
     json(res, out.ok ? 200 : 400, out);
@@ -390,6 +474,17 @@ label{display:block;margin:0 0 12px}label span{display:block;color:var(--dim);fo
 #login{max-width:380px;margin:12vh auto}.empty{color:var(--dim);padding:18px;text-align:center}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:760px){.two{grid-template-columns:1fr}}
 .note{color:var(--dim);font-size:12.5px;margin:-4px 0 12px}
+.styles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}.styles button{text-align:left;padding:9px 10px;line-height:1.3}
+.styles button.on{border-color:var(--acc);background:#1b2433}.styles small{display:block;color:var(--dim);font-size:11.5px}
+.pics{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin:8px 0 12px}
+.pic{background:#0f1218;border:1px solid var(--line);border-radius:9px;overflow:hidden}.pic img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block;background:#000}
+.pic .in{padding:7px 8px}.pic .in input{padding:4px 6px;font-size:12.5px;margin:4px 0}.pic .bar{display:flex;gap:4px;flex-wrap:wrap}.pic .bar button{padding:3px 7px;font-size:12px}
+.pic.used{border-color:var(--acc)}.prev{position:relative;aspect-ratio:16/9;border-radius:9px;overflow:hidden;background:#06070a;color:#e9e4da;font-family:Segoe UI,system-ui,sans-serif;border:1px solid var(--line)}
+.prev *{position:absolute;margin:0}.prev .bg{inset:0;background-size:cover;background-position:center;transition:opacity .8s}.prev .shade{inset:0}
+.prev .t{font-size:clamp(14px,3.2vw,30px);font-weight:300;letter-spacing:.02em}.prev .s{font-size:clamp(9px,1.2vw,13px);opacity:.75}
+.prev .m{font-size:clamp(8px,1vw,12px);opacity:.8;white-space:pre-wrap;line-height:1.4}.prev .tip{font-size:clamp(8px,1vw,12px);opacity:.6}
+.prev .track{height:3px;background:rgba(255,255,255,.14);border-radius:2px;overflow:hidden}.prev .fill{left:0;top:0;bottom:0;width:62%}
+.prev .logo{object-fit:contain}.prev .box{background:rgba(10,11,13,.82)}.prev .lb{left:0;right:0;height:12%;background:#000}
 </style></head><body>
 <div id="login" class="card" hidden>
   <h2 style="margin-top:0">OpenWorld server dashboard</h2>
@@ -401,7 +496,7 @@ label{display:block;margin:0 0 12px}label span{display:block;color:var(--dim);fo
 <header><span class="dot" id="dot"></span><h1 id="title">Server</h1><span class="sub" id="headSub"></span><span class="grow"></span>
 <button class="b" id="logout">Sign out</button></header>
 <nav id="tabs"><button data-t="overview" class="on">Overview</button><button data-t="players">Players</button><button data-t="console">Console</button>
-<button data-t="settings">Settings</button><button data-t="world">World</button><button data-t="bans">Bans</button></nav>
+<button data-t="settings">Settings</button><button data-t="world">World</button><button data-t="loading">Loading screen</button><button data-t="bans">Bans</button></nav>
 <main>
 <section id="overview" class="on">
   <div class="grid" id="stats"></div>
@@ -422,11 +517,15 @@ label{display:block;margin:0 0 12px}label span{display:block;color:var(--dim);fo
     <label><span>Most players</span><input name="max" type="number" min="2"></label>
     <label class="check"><input type="checkbox" name="pvp"> PvP (players can hurt each other)</label>
     <label class="check"><input type="checkbox" name="listed"> Show in the in-game server list</label>
+    <label><span>Items players drop on the ground</span><select name="drops"><option value="expire">Disappear after a while</option><option value="save">Saved (kept, even across restarts)</option><option value="destroy">Destroyed straight away</option></select></label>
+    <label id="dropMinutesRow"><span>Minutes before dropped items disappear</span><input name="dropMinutes" type="number" min="1" max="1440"></label>
     <label><span>Message of the day (shown when a player joins)</span><textarea name="motd" maxlength="200" rows="2"></textarea></label>
   </div>
   <div class="card">
     <label><span>Owner (OpenWorld username; they can do everything in game)</span><input name="owner" maxlength="20"></label>
     <label><span>Map <span class="tag warn">restart</span></span><select name="map"><option value="city">City</option><option value="flat">Green flats</option><option value="voxel">Voxel land</option></select></label>
+    <label><span>World seed <span class="tag warn">restart</span></span><span style="display:flex;gap:6px"><input name="seed" inputmode="numeric" maxlength="10" placeholder="Default world (1931)" style="flex:1"><button type="button" class="b" id="seedRandom">Random</button></span></label>
+    <p class="note">The same seed always builds the same city. A new seed is a different city: world edits made on the old one won't line up. <span id="seedNow"></span></p>
     <label><span>Region tag shown in the list</span><input name="region" maxlength="16" placeholder="EU, US East…"></label>
     <label><span>Public address players connect to</span><input name="publicUrl" placeholder="ws://203.0.113.5:10000/ws"></label>
     <p class="note">Use wss:// when the server is behind HTTPS (Caddy, nginx, Cloudflare).</p>
@@ -451,6 +550,32 @@ label{display:block;margin:0 0 12px}label span{display:block;color:var(--dim);fo
     <div class="row" style="margin-bottom:12px"><button class="b" id="saveNow2">Save now</button><button class="b" id="backup">Download backup</button></div>
     <label><span>Restore a backup (players are sent to the server list first)</span><input type="file" id="restoreFile" accept=".json,application/json"></label>
     <button class="b r" id="restore" style="width:100%">Restore</button></div>
+</div></section>
+<section id="loading"><div class="two">
+  <div>
+    <div class="card"><h3>Layout</h3><div class="styles" id="ldStyles"></div>
+      <form id="ldForm">
+      <label><span>Title (empty = the server's name)</span><input name="title" maxlength="40"></label>
+      <label><span>Subtitle</span><input name="subtitle" maxlength="80"></label>
+      <label><span>Message (rules, news, a welcome; shown on Split and Classic)</span><textarea name="message" maxlength="600" rows="4"></textarea></label>
+      <label><span>Tips, one per line (shown one at a time)</span><textarea name="tips" rows="4"></textarea></label>
+      <div class="row"><label><span>Accent</span><input name="accent" type="color"></label><label><span>Background</span><input name="background" type="color"></label><label><span>Text</span><input name="text" type="color"></label></div>
+      <label class="check"><input type="checkbox" name="useColours"> Use these colours (off = the game's own)</label>
+      <div class="row"><label><span>Darken pictures</span><input name="dim" type="range" min="0" max="0.9" step="0.05"></label><label><span>Seconds per slide</span><input name="slideSeconds" type="number" min="3" max="30"></label></div>
+      <div class="row"><label><span>Music (an imported sound, loops)</span><select name="music"><option value="">None</option></select></label><label><span>Music volume</span><input name="volume" type="range" min="0" max="1" step="0.05"></label></div>
+      <label><span>Show the screen for at least (seconds, 0–10)</span><input name="minSeconds" type="number" min="0" max="10" step="0.5"></label>
+      <label class="check"><input type="checkbox" name="showTips"> Show tips</label>
+      <label class="check"><input type="checkbox" name="showName"> Show the server's name</label>
+      <div class="row"><button class="b p">Save loading screen</button><button type="button" class="b r fit" id="ldReset">Reset</button></div>
+      </form></div>
+  </div>
+  <div>
+    <div class="card"><h3>Preview</h3><div class="prev" id="ldPrev"></div><p class="note" style="margin:8px 0 0">Roughly how it looks in game while joining.</p></div>
+    <div class="card" style="margin-top:12px"><h3>Pictures</h3>
+      <p class="note" id="ldPicNote" style="margin:4px 0 8px"></p>
+      <input type="file" id="ldFile" accept="image/png,image/jpeg" multiple>
+      <div class="pics" id="ldPics"></div></div>
+  </div>
 </div></section>
 <section id="bans"><div id="banTable"></div>
   <h2>Ban someone who is offline</h2>
@@ -489,14 +614,14 @@ function render(){
       unlisted:'<span class="tag">Hidden</span> Not in the server list (turn it on in Settings)',
       starting:'<span class="tag warn">Starting</span> Announcing to the server list…',
       error:'<span class="tag bad">Problem</span> '+esc(L.error)}[L.state]||esc(L.state))+'<div class="sub" style="margin-top:6px">'+esc(L.url||"No public address set")+(L.detected?' (detected)':'')+' → '+esc(L.master)+(L.at?' · checked '+ago(L.at)+' ago':'')+'</div>';
-  const MAPN={city:"City",flat:"Green flats",voxel:"Voxel land"};$("#worlds").innerHTML='<table><tr><th>World</th><th>Map</th><th>Players</th><th>Access</th><th>PvP</th><th>Owner</th></tr>'+S.worlds.map(x=>'<tr><td>'+esc(x.name)+'<span class="tag">'+esc(x.id)+'</span>'+(x.locked?'<span class="tag warn">password</span>':'')+'</td><td>'+esc(MAPN[x.map]||"City")+'</td><td>'+x.players+' / '+x.max+'</td><td>'+esc(x.access)+'</td><td>'+(x.pvp?"On":"Off")+'</td><td>'+esc(x.ownerName||"—")+'</td></tr>').join("")+'</table>';
+  const MAPN={city:"City",flat:"Green flats",voxel:"Voxel land"};$("#worlds").innerHTML='<table><tr><th>World</th><th>Map</th><th>Seed</th><th>Players</th><th>Access</th><th>PvP</th><th>Dropped items</th><th>Owner</th></tr>'+S.worlds.map(x=>'<tr><td>'+esc(x.name)+'<span class="tag">'+esc(x.id)+'</span>'+(x.locked?'<span class="tag warn">password</span>':'')+'</td><td>'+esc(MAPN[x.map]||"City")+'</td><td>'+(x.seed||1931)+'</td><td>'+x.players+' / '+x.max+'</td><td>'+esc(x.access)+'</td><td>'+(x.pvp?"On":"Off")+'</td><td>'+(x.drops==="save"?"Saved":x.drops==="destroy"?"Destroyed":"Gone after "+(x.dropMinutes||30)+" min")+'</td><td>'+esc(x.ownerName||"—")+'</td></tr>').join("")+'</table>';
   if(S.restart.length)$("#setNote").innerHTML='<span class="tag warn">Restart needed</span> for '+S.restart.map(esc).join(", ");else $("#setNote").textContent="";
   const sk=S.sky;if(sk){const h=Math.floor(sk.base/3600)||0;$("#skyNow").textContent="Weather: "+sk.weather+(sk.locked?" (locked)":"")}
   $("#storeNote").textContent={files:"Builds, world edits and bans are saved to "+S.dataDir+"/worlds every few seconds.",supabase:"Saved to Supabase.",memory:"Saved in memory only: they are lost when the server stops."}[S.store];
   $("#restore").disabled=S.store!=="files";
   if(!settingsLoaded&&S.settings){settingsLoaded=true;const f=$("#setForm"),s=S.settings;
     f.name.value=s.name;f.max.value=s.max;f.max.max=s.roomLimit;f.pvp.checked=s.pvp;f.listed.checked=s.listed;f.motd.value=s.motd;f.owner.value=s.owner;f.region.value=s.region;
-    f.publicUrl.value=s.publicUrl;f.createForAll.checked=s.createForAll;f.buildForAll.checked=s.buildForAll;f.afkMinutes.value=s.afkMinutes;f.map.value=s.map;
+    f.publicUrl.value=s.publicUrl;f.createForAll.checked=s.createForAll;f.buildForAll.checked=s.buildForAll;f.afkMinutes.value=s.afkMinutes;f.map.value=s.map;f.seed.value=s.seed;$("#seedNow").textContent=s.seedNow?"Running now: "+s.seedNow+".":"";f.drops.value=s.drops;f.dropMinutes.value=s.dropMinutes;dropRow();
     f.password.placeholder=s.hasPassword?"Leave empty to keep it":"No password";}
   if(!S.settings)$('[data-t="settings"]').style.display="none";
   const sel=$("#skyForm").weather;if(sel.options.length<2)for(const x of S.weathers)sel.add(new Option(x,x));
@@ -514,7 +639,7 @@ async function logs(){
   for(const l of lines){logAfter=l.n;const d=document.createElement("div");d.className=l.level;d.innerHTML='<time>'+new Date(l.at).toLocaleTimeString()+'</time>'+esc(l.text);box.appendChild(d)}
   while(box.childElementCount>1500)box.firstChild.remove();if($("#follow").checked||atEnd)box.scrollTop=box.scrollHeight;
 }
-async function refresh(){try{S=await call("api/status");render();if(tab==="players")await players();if(tab==="bans")await bans();if(tab==="console")await logs()}catch(e){if(e.message!=="signed out")$("#dot").style.background="var(--bad)"}}
+async function refresh(){try{S=await call("api/status");render();if(tab==="loading"&&!LD)await loadingLoad();if(tab==="players")await players();if(tab==="bans")await bans();if(tab==="console")await logs()}catch(e){if(e.message!=="signed out")$("#dot").style.background="var(--bad)"}}
 $("#tabs").onclick=e=>{const t=e.target.dataset.t;if(!t)return;tab=t;$$("#tabs button").forEach(b=>b.classList.toggle("on",b.dataset.t===t));$$("main section").forEach(s=>s.classList.toggle("on",s.id===t));refresh()};
 document.addEventListener("click",async e=>{const d=e.target.dataset;if(!d)return;
   if(d.kick){if(confirm("Kick this player? They can come back."))await act("kick",{server:d.s,id:d.kick});players()}
@@ -524,12 +649,16 @@ document.addEventListener("click",async e=>{const d=e.target.dataset;if(!d)retur
 $("#loginForm").onsubmit=async e=>{e.preventDefault();try{await call("login",{token:$("#key").value});$("#loginErr").textContent="";show(true);settingsLoaded=false;refresh()}catch(err){$("#loginErr").textContent=err.message}};
 $("#logout").onclick=async()=>{await call("logout",{}).catch(()=>{});show(false)};
 $("#sayForm").onsubmit=async e=>{e.preventDefault();const t=$("#sayText").value.trim();if(t&&await act("say",{text:t}))$("#sayText").value=""};
+$("#seedRandom").onclick=()=>{$("#setForm").seed.value=String(1+Math.floor(Math.random()*2147483646))};
 $("#setForm").onsubmit=async e=>{e.preventDefault();const f=e.target,s=S.settings,b={};
   const put=(k,v,old)=>{if(v!==old)b[k]=v};put("name",f.name.value.trim(),s.name);put("max",Number(f.max.value),s.max);put("pvp",f.pvp.checked,s.pvp);put("listed",f.listed.checked,s.listed);
   put("motd",f.motd.value.trim(),s.motd);put("owner",f.owner.value.trim(),s.owner);put("region",f.region.value.trim(),s.region);put("publicUrl",f.publicUrl.value.trim(),s.publicUrl);
-  put("createForAll",f.createForAll.checked,s.createForAll);put("buildForAll",f.buildForAll.checked,s.buildForAll);put("afkMinutes",Number(f.afkMinutes.value),s.afkMinutes);put("map",f.map.value,s.map);
+  put("createForAll",f.createForAll.checked,s.createForAll);put("buildForAll",f.buildForAll.checked,s.buildForAll);put("afkMinutes",Number(f.afkMinutes.value),s.afkMinutes);put("map",f.map.value,s.map);put("seed",f.seed.value.trim(),s.seed);
+  put("drops",f.drops.value,s.drops);if(f.drops.value!=="save")put("dropMinutes",Number(f.dropMinutes.value),s.dropMinutes);
   if(f.clearPassword.checked)b.clearPassword=true;else if(f.password.value)b.password=f.password.value;
   if(!Object.keys(b).length)return toast("Nothing changed.");if(await act("settings",b)){f.password.value="";f.clearPassword.checked=false;settingsLoaded=false}};
+function dropRow(){const f=$("#setForm");$("#dropMinutesRow").style.display=f.drops.value==="save"?"none":""}
+$("#setForm").drops.onchange=dropRow;
 $("#skyForm").onsubmit=e=>{e.preventDefault();const f=e.target,b={lock:f.lock.checked};if(f.time.value!=="")b.time=Number(f.time.value);if(f.weather.value)b.weather=f.weather.value;if(f.dayMinutes.value!=="")b.dayMinutes=Number(f.dayMinutes.value);act("sky",b)};
 $("#saveNow").onclick=$("#saveNow2").onclick=()=>act("save",{});
 $("#restart").onclick=async()=>{if(!confirm("Restart the server? Players are reconnected after a few seconds."))return;await act("restart",{});const wait=setInterval(async()=>{try{await call("api/status");clearInterval(wait);toast("The server is back.");settingsLoaded=false;refresh()}catch{}},2000)};
@@ -538,6 +667,59 @@ $("#restore").onclick=async()=>{const file=$("#restoreFile").files[0];if(!file)r
   let data;try{data=JSON.parse(await file.text())}catch{return toast("That file isn't a backup.",true)}
   if(!Array.isArray(data.items))return toast("That file isn't a world backup.",true);
   if(confirm("Replace this world with the backup from "+(data.saved||"?")+" ("+data.items.length+" objects)? Everyone in it goes back to the server list."))act("restore",{items:data.items})};
+// ---- Loading screen ----
+const LDS={classic:["Classic","The game's centred screen"],picture:["Picture","One full-screen picture"],slideshow:["Slideshow","Pictures that fade and zoom"],split:["Split","Picture left, message right"],cinematic:["Cinematic","Letterbox, big title"],minimal:["Minimal","Plain colour, thin bar"]};
+let LD=null,ldSlide=0;
+async function loadingLoad(){try{LD=await call("api/loading");ldFill()}catch(e){if(e.message!=="signed out")toast(e.message,true)}}
+function ldFill(){const c=LD.config,f=$("#ldForm");f.title.value=c.title;f.subtitle.value=c.subtitle;f.message.value=c.message;f.tips.value=c.tips.join("\\n");
+  f.useColours.checked=!!(c.accent||c.background||c.text);f.accent.value=c.accent||"#c9b48a";f.background.value=c.background||"#0b0c0e";f.text.value=c.text||"#ece7dc";
+  f.dim.value=c.dim;f.slideSeconds.value=c.slideSeconds;f.volume.value=c.volume;f.minSeconds.value=c.minSeconds;f.showTips.checked=c.showTips;f.showName.checked=c.showName;
+  const sel=f.music;sel.length=1;for(const x of LD.sounds)sel.add(new Option(x.name,"snd:"+x.id));sel.value=c.music;ldStyles();ldPics();ldPreview()}
+function ldConfig(){const f=$("#ldForm"),c=LD.config,u=f.useColours.checked;
+  return {...c,title:f.title.value,subtitle:f.subtitle.value,message:f.message.value,tips:f.tips.value.split("\\n").map(t=>t.trim()).filter(Boolean),
+   accent:u?f.accent.value:"",background:u?f.background.value:"",text:u?f.text.value:"",dim:Number(f.dim.value),slideSeconds:Number(f.slideSeconds.value)||7,
+   music:f.music.value,volume:Number(f.volume.value),minSeconds:Number(f.minSeconds.value)||0,showTips:f.showTips.checked,showName:f.showName.checked}}
+function ldStyles(){$("#ldStyles").innerHTML=LD.styles.map(s=>'<button type="button" class="b'+(LD.config.style===s?" on":"")+'" data-ldstyle="'+s+'">'+esc(LDS[s][0])+'<small>'+esc(LDS[s][1])+'</small></button>').join("")}
+const ldImg=id=>"/admin/api/loading/picture?server="+encodeURIComponent(LD.server)+"&id="+id;
+function ldPics(){const c=LD.config,used=new Set(c.pictures.map(p=>p.id));
+  $("#ldPicNote").textContent=LD.pictures.length+" of "+LD.limits.pictures+" kept · up to "+LD.limits.slides+" in the slideshow · pictures are shrunk to fit 1920×1080 and "+Math.round(LD.limits.bytes/1024)+" KB";
+  $("#ldPics").innerHTML=LD.pictures.map(p=>{const i=c.pictures.findIndex(x=>x.id===p.id),cap=i>=0?c.pictures[i].caption:"";return '<div class="pic'+(i>=0?" used":"")+'"><img src="'+ldImg(p.id)+'" alt=""><div class="in"><div class="sub">'+esc(p.name)+' · '+p.w+'×'+p.h+(c.logo===p.id?' · <b>logo</b>':'')+'</div>'
+   +(i>=0?'<input placeholder="Caption (slideshow)" maxlength="80" value="'+esc(cap)+'" data-ldcap="'+p.id+'">':'')
+   +'<div class="bar"><button type="button" class="b" data-ldshow="'+p.id+'">'+(i>=0?"Shown "+(i+1):"Show")+'</button>'+(i>0?'<button type="button" class="b" data-ldup="'+p.id+'">↑</button>':'')
+   +'<button type="button" class="b" data-ldlogo="'+p.id+'">'+(c.logo===p.id?"No logo":"Logo")+'</button><button type="button" class="b r" data-lddrop="'+p.id+'">Remove</button></div></div></div>'}).join("")||'<div class="sub">No pictures yet.</div>'}
+function ldPreview(){if(!LD)return;const c=ldConfig(),st=LD.config.style,box=$("#ldPrev"),acc=c.accent||"#c9b48a",bg=c.background||"#0b0c0e",tx=c.text||"#ece7dc";
+  const pics=LD.config.pictures,pic=pics.length?pics[ldSlide%pics.length]:null,title=esc(c.title||LD.name),tip=c.showTips&&c.tips.length?esc(c.tips[0]):"",dim="rgba(0,0,0,"+c.dim+")";
+  const bgEl=pic&&st!=="minimal"&&st!=="classic"?'<div class="bg" style="background-image:url(\\''+ldImg(pic.id)+'\\')'+(st==="split"?';right:38%':'')+'"></div><div class="shade" style="background:linear-gradient(transparent 40%,'+dim+'),'+dim+(st==="split"?';right:38%':'')+'"></div>':'';
+  const logo=c.logo?'<img class="logo" src="'+ldImg(c.logo)+'" style="WHERE">':"";let h='<div class="bg" style="background:'+bg+'"></div>'+bgEl;
+  const bar=(css)=>'<div class="track" style="'+css+'"><div class="fill" style="background:'+acc+'"></div></div>';
+  if(st==="classic")h+=(logo?logo.replace("WHERE","left:44%;width:12%;top:14%;height:16%"):'<div style="left:48.5%;top:30%;width:3%;aspect-ratio:1;border:2px solid '+acc+'33;border-top-color:'+acc+';border-radius:50%"></div>')+'<div class="t" style="left:0;right:0;top:40%;text-align:center;color:'+tx+'">'+title+'</div><div class="s" style="left:0;right:0;top:53%;text-align:center;color:'+tx+'">'+esc(c.subtitle||"Downloading server content")+'</div>'+bar("left:25%;right:25%;top:63%")+(tip?'<div class="tip" style="left:6%;right:6%;bottom:8%;text-align:center;color:'+tx+'">Tip: '+tip+'</div>':'');
+  else if(st==="picture"||st==="slideshow")h+=(logo?logo.replace("WHERE","left:5%;top:7%;width:14%;height:14%"):'')+'<div class="t" style="left:5%;bottom:24%;color:'+tx+'">'+title+'</div><div class="s" style="left:5%;bottom:18%;color:'+tx+'">'+esc(st==="slideshow"&&pic&&pic.caption?pic.caption:c.subtitle)+'</div>'+bar("left:5%;right:5%;bottom:11%")+(tip?'<div class="tip" style="left:5%;right:30%;bottom:4%;color:'+tx+'">'+tip+'</div>':'')+'<div class="tip" style="right:5%;bottom:4%;color:'+tx+'">62%</div>';
+  else if(st==="split")h+='<div class="box" style="left:62%;right:0;top:0;bottom:0;background:'+bg+'"></div>'+(logo?logo.replace("WHERE","left:66%;top:8%;width:12%;height:12%"):'')+'<div class="t" style="left:66%;right:4%;top:24%;color:'+tx+';font-size:clamp(12px,2.2vw,22px)">'+title+'</div><div class="s" style="left:66%;right:4%;top:36%;color:'+tx+'">'+esc(c.subtitle)+'</div><div class="m" style="left:66%;right:4%;top:44%;bottom:30%;overflow:hidden;color:'+tx+'">'+esc(c.message)+'</div>'+(tip?'<div class="tip" style="left:66%;right:4%;bottom:20%;color:'+tx+'">Tip: '+tip+'</div>':'')+bar("left:66%;right:4%;bottom:10%");
+  else if(st==="cinematic")h+='<div class="lb" style="top:0"></div><div class="lb" style="bottom:0"></div>'+(logo?logo.replace("WHERE","left:43%;top:24%;width:14%;height:16%"):'')+'<div class="t" style="left:0;right:0;top:42%;text-align:center;color:'+tx+';font-size:clamp(18px,4.4vw,42px);letter-spacing:.12em">'+title.toUpperCase()+'</div><div class="s" style="left:0;right:0;top:57%;text-align:center;color:'+tx+'">'+esc(c.subtitle)+'</div>'+(tip?'<div class="tip" style="left:0;right:0;bottom:3.5%;text-align:center;color:'+tx+'">'+tip+'</div>':'')+bar("left:0;right:0;bottom:12%;height:2px");
+  else h+=(logo?logo.replace("WHERE","left:5%;top:8%;width:8%;height:10%"):'')+'<div class="s" style="left:5%;bottom:9%;color:'+tx+';font-size:clamp(10px,1.5vw,16px);opacity:.9">'+title+'</div><div class="tip" style="right:5%;bottom:9%;color:'+tx+'">62%</div>'+bar("left:0;right:0;bottom:0;height:2px;border-radius:0");
+  box.innerHTML=h}
+setInterval(()=>{if(tab==="loading"&&LD&&LD.config.pictures.length>1&&(LD.config.style==="slideshow"||LD.config.style==="cinematic")){ldSlide++;ldPreview()}},3000);
+$("#ldForm").oninput=()=>ldPreview();
+$("#ldForm").onsubmit=async e=>{e.preventDefault();if(await act("loading",{server:LD.server,config:ldConfig()}))loadingLoad()};
+$("#ldReset").onclick=async()=>{if(confirm("Go back to the game's own loading screen? Pictures stay on the server."))await act("loading/reset?server="+encodeURIComponent(LD.server),{});loadingLoad()};
+async function ldSave(change){const c=ldConfig();change(c);LD.config=c;if(await act("loading",{server:LD.server,config:c}))loadingLoad()}
+document.addEventListener("click",e=>{const d=e.target.dataset;if(!d||!LD)return;
+  if(d.ldstyle){LD.config.style=d.ldstyle;ldStyles();ldPreview()}
+  if(d.ldshow)ldSave(c=>{const i=c.pictures.findIndex(p=>p.id===d.ldshow);if(i>=0)c.pictures.splice(i,1);else if(c.pictures.length<LD.limits.slides)c.pictures.push({id:d.ldshow,caption:""});else toast("The slideshow can show "+LD.limits.slides+" pictures.",true)});
+  if(d.ldup)ldSave(c=>{const i=c.pictures.findIndex(p=>p.id===d.ldup);if(i>0)[c.pictures[i-1],c.pictures[i]]=[c.pictures[i],c.pictures[i-1]]});
+  if(d.ldlogo)ldSave(c=>{c.logo=c.logo===d.ldlogo?"":d.ldlogo});
+  if(d.lddrop&&confirm("Remove this picture from the server?"))act("loading/drop",{server:LD.server,id:d.lddrop}).then(loadingLoad)});
+document.addEventListener("change",e=>{const id=e.target.dataset&&e.target.dataset.ldcap;if(id&&LD)ldSave(c=>{const p=c.pictures.find(x=>x.id===id);if(p)p.caption=e.target.value})});
+// Pictures are shrunk in the browser to fit 1920x1080 and the size limit, as JPEG (PNG kept when it already fits, for logos with see-through parts).
+async function ldShrink(file){const img=await createImageBitmap(file);let w=img.width,h=img.height;const k=Math.min(1,1920/w,1080/h,LD.limits.side/w,LD.limits.side/h);w=Math.round(w*k);h=Math.round(h*k);
+  if(k===1&&file.size<=LD.limits.bytes&&(file.type==="image/png"||file.type==="image/jpeg"))return new Uint8Array(await file.arrayBuffer());
+  const cv=document.createElement("canvas");cv.width=w;cv.height=h;const g=cv.getContext("2d");
+  if(file.type==="image/png"){g.drawImage(img,0,0,w,h);const b=await new Promise(r=>cv.toBlob(r,"image/png"));if(b.size<=LD.limits.bytes)return new Uint8Array(await b.arrayBuffer())}
+  g.fillStyle="#000";g.fillRect(0,0,w,h);g.drawImage(img,0,0,w,h);
+  for(let q=.88;q>.3;q-=.08){const b=await new Promise(r=>cv.toBlob(r,"image/jpeg",q));if(b.size<=LD.limits.bytes)return new Uint8Array(await b.arrayBuffer())}
+  throw new Error("That picture is too detailed to fit. Try a smaller one.")}
+const b64=u=>{let s="";for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s)};
+$("#ldFile").onchange=async e=>{for(const file of e.target.files){try{const bytes=await ldShrink(file);await act("loading/upload",{server:LD.server,name:file.name.replace(/\\.[^.]+$/,"").slice(0,32),data:b64(bytes)})}catch(err){toast(err.message,true)}}e.target.value="";loadingLoad()};
 $("#banForm").onsubmit=async e=>{e.preventDefault();const f=e.target;if(!f.user.value.trim())return;await act("kick",{user:f.user.value.trim(),ban:true,minutes:Number(f.minutes.value),reason:f.reason.value});f.reset();bans()};
 (async()=>{const h=new URLSearchParams(location.hash.slice(1)).get("key");if(h){history.replaceState(null,"",location.pathname);try{await call("login",{token:h})}catch{}}
 try{await call("api/status");show(true);refresh()}catch{show(false)}setInterval(()=>{if(!$("#app").hidden)refresh()},3000)})();
