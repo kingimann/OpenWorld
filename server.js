@@ -29,6 +29,7 @@ import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
 import { createUI } from "./ui.js";
 import { createBuild } from "./build.js";
+import { createVehicles } from "./vehicles.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { createSky } from "./sky.js";
@@ -292,6 +293,7 @@ const ui = createUI({ servers, send, broadcast, rank, placed });   // player-mad
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
 // spawnBag comes with death bags (play.js, PR 5); without it a destroyed box's contents are lost.
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag?.(w, at, name, items) });
+const vehicles = createVehicles({ servers, send, broadcast, ac });   // vehicle seats and driving (vehicles.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
@@ -400,6 +402,7 @@ function respawn(client, m = {}) {
   const now = Date.now();
   if (now - (client.respawnAt || 0) < RESPAWN_MS) return;
   client.respawnAt = now;
+  vehicles.left(client, world);   // out of any seat (vehicles.js)
   play.teleported(client);
   placeAt(client, play.respawnSpot(client, world, m) || pickSpawn(world, client, { nearParty: false }), { o: client.state?.o });
   broadcast(world, { t: "spawn", reason: "respawn", entity: entity(client) });   // the player too: everyone sees the same place
@@ -445,6 +448,7 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
   send(client.ws, { t: "welcome", id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
+  vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
   sky.entered(client, world);    // time of day and weather (sky.js)
   broadcast(world, { t: "spawn", reason, entity: entity(client) }, client);
@@ -469,6 +473,7 @@ function leaveServer(client, why, reason = why === null ? "disconnected" : "left
   if (world && world.players.get(client.id) === client) {
     world.players.delete(client.id);
     play.left(client, world);
+    vehicles.left(client, world);   // frees the seat, veh_exit (vehicles.js)
     if ((reason === "disconnected" || reason === "timeout") && client.user && client.state) {
       const g = { netId: client.netId, id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, guest: !!client.guest, state: { ...client.state, vx: 0, vz: 0, mx: 0, my: 0, f: client.state.f & 96 } };
       g.timer = setTimeout(() => despawnGhost(world, g.user, reason), REJOIN_GRACE_MS);
@@ -505,6 +510,7 @@ function closeServer(world, why) {
   world.ghosts.clear();
   servers.delete(world.id);
   play.closed(world);
+  vehicles.closed(world);
   listChanged();
   console.log(`Closed ${world.name}`);
 }
@@ -867,6 +873,7 @@ wss.on("connection", (ws) => {
         if (client.room && build.handle(client, m)) return;   // base building (build.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         if (sky.handle(client, m)) return;   // sky_set, sky_get (sky.js)
+        if (vehicles.handle(client, m)) return;   // veh_enter, veh_exit, veh (vehicles.js)
         return play.handle(client, m);   // chat, ping, world items, chests, health, saves (play.js)
       case "party_cancel": return cancelInvite(client, m.to);
     }
