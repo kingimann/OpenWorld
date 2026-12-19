@@ -21,12 +21,15 @@
 // - Saved progress: the game sends its inventory, vitals and position; the
 //   server keeps the latest and writes it to Supabase (save_player_state) when
 //   the player leaves, every few minutes, and before a restart.
+// - Survival needs (needs.js): a hunger and thirst ceiling per player, food
+//   checked against the item ledger, and starvation and thirst damage.
 //
 // The game still runs its own inventory: the server checks shapes, ranges and
 // distances, and decides who gets an item when two players grab it at once.
 
 import { createNpcs } from "./npc.js";
 import { createShop } from "./shop.js";
+import { createNeeds } from "./needs.js";
 import * as odhash from "./odhash.js";
 import { createWeapons, K_MELEE, K_SHOT } from "./weapons.js";
 
@@ -62,7 +65,7 @@ function filtered(msg) {
   return msg.replace(/[A-Za-z']+/g, (word) => (FILTER.includes(word.toLowerCase()) ? "*".repeat(word.length) : word));
 }
 
-// Item shapes the game understands: ids 1-27 except 16 (the hatchet is per player),
+// Item shapes the game understands: ids 1-33 except 16 (the hatchet is per player),
 // amounts 1-99, bags may carry one level of contents. Games with ODHash name
 // items by hash ("h"); odhash.js refuses unknown or client-forbidden ids, and
 // every item sent back out carries both the hash and the old id.
@@ -87,6 +90,7 @@ export function createPlay(ctx) {
   const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE,
                             weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) });   // weapon hits on NPCs (weapons.js)
   const weapons = createWeapons({ send, broadcast, ac, here, touch });   // drawn weapons, shots and weapon hits (weapons.js)
+  const needs = createNeeds({ send, ac, here, serverDamage });   // hunger, thirst and food (needs.js)
   let nextBag = 1;
 
   // Per-world state is kept on the world object itself.
@@ -128,10 +132,12 @@ export function createPlay(ctx) {
     npcs.entered(client, world);
     sendWaypoint(client, world);   // the party's waypoint in this server, if one is set
     weapons.entered(client, world);   // what everyone has drawn (weapons.js)
+    needs.entered(client);   // tells the game this server runs hunger and thirst (needs.js)
   }
 
   function left(client, world) {
     weapons.left(client);
+    needs.left(client);
     client.gear = null;
     client.suspect = null;
     npcs.left(client, world);
@@ -160,6 +166,7 @@ export function createPlay(ctx) {
       client.heal = HEAL_BUDGET;
       const [world] = here(client);
       if (world) broadcast(world, { t: "hp", id: client.id, hp: 100 }, client);
+      needs.reset(client);   // fed and watered again (needs.js)
     }
   }
 
@@ -392,6 +399,7 @@ export function createPlay(ctx) {
     target.heal = HEAL_BUDGET;
     target.healAt = now;
     send(target.ws, { t: "healed", hp: 100, from: client.name });
+    needs.reset(target);   // full hunger and thirst too (needs.js)
     const [world] = here(target);
     if (world) broadcast(world, { t: "hp", id: target.id, hp: 100 }, target);
     notice(client.user, target === client ? "Healed." : `Healed ${target.name}.`);
@@ -531,10 +539,25 @@ export function createPlay(ctx) {
     if (next === before) return;
     client.hp = next;
     if (world) broadcast(world, { t: "hp", id: client.id, hp: next }, client);
-    if (next <= 0 && world) {
-      const credit = client.lastHitBy && now - (client.lastHitAt || 0) < KILL_CREDIT_MS ? world.players.get(client.lastHitBy) : null;
-      downed(world, client, credit);
-    }
+    if (next <= 0 && world) downed(world, client, killCredit(world, client));
+  }
+
+  // Who gets the knockout when no blow did it (a fall, starvation): the last
+  // player to hit them, if that was recent.
+  function killCredit(world, client) {
+    return client.lastHitBy && Date.now() - (client.lastHitAt || 0) < KILL_CREDIT_MS ? world.players.get(client.lastHitBy) : null;
+  }
+
+  // Damage the server itself decides (starvation and thirst: needs.js). The
+  // player hears it with their needs; everyone else gets the new health.
+  function serverDamage(client, points, why) {
+    const [world] = here(client);
+    const before = client.hp ?? 100;
+    if (!world || before <= 0 || !(points > 0)) return;
+    client.hp = Math.max(0, before - Math.floor(points));
+    broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
+    send(client.ws, { t: "needs", ...needs.values(client), hp: client.hp, why });
+    if (client.hp <= 0) downed(world, client, killCredit(world, client));
   }
 
   // `byName` without `by`: knocked out by an NPC (npc.js).
@@ -596,12 +619,13 @@ export function createPlay(ctx) {
   // ---------------- Saved progress ----------------
 
   async function signedIn(client) {
-    if (client.guest || !client.token || String(client.token).startsWith("guest:")) { shop.signedIn(client, null); return send(client.ws, { t: "saved", data: null }); }   // guests start fresh
+    if (client.guest || !client.token || String(client.token).startsWith("guest:")) { shop.signedIn(client, null); needs.signedIn(client, null); return send(client.ws, { t: "saved", data: null }); }   // guests start fresh
     const data = await rest(client.token, "rpc/load_player_state", {});
     if (client.ws.readyState !== client.ws.OPEN) return;
     const saved = data && typeof data === "object" ? data : null;
     if (saved) { ac.loadedPack(client, packCounts(saved)); ctx.loaded?.(client, saved); }   // quests.js: rewards already paid
     shop.signedIn(client, saved);   // the coin purse (shop.js)
+    needs.signedIn(client, saved);   // hunger and thirst (needs.js)
     send(client.ws, { t: "saved", data: saved });
   }
 
@@ -612,6 +636,7 @@ export function createPlay(ctx) {
     if (!savedHashesKnown(m.data)) return ac.malformed(client, "unknown item id in a save");
     if (!ac.allowsPack(client, packCounts(m.data))) return;
     shop.stamp(client, m.data);   // the server's purse, whatever the game sent (shop.js)
+    needs.stamp(client, m.data);   // hunger and thirst no higher than the server allows (needs.js)
     client.save = m.data;
     client.saveDirty = true;
   }
@@ -643,6 +668,7 @@ export function createPlay(ctx) {
   async function save(client) {
     if (client.guest || !client.saveDirty || !client.save || !client.token || String(client.token).startsWith("guest:")) return;
     client.saveDirty = false;
+    needs.stamp(client, client.save);   // hunger and thirst may have dropped since the game saved (needs.js)
     const ok = await rest(client.token, "rpc/save_player_state", { state: client.save });
     if (ok === null) client.saveDirty = true;   // try again later (for example before the SQL ran)
   }
@@ -709,6 +735,7 @@ export function createPlay(ctx) {
     if (npcs.handle(client, m)) return;   // npc_* messages (npc.js)
     if (shop.handle(client, m)) return;   // shop_trade (shop.js)
     if (weapons.handle(client, m)) return;   // arm, shot (weapons.js)
+    if (needs.handle(client, m)) return;   // needs, eat (needs.js)
     switch (m.t) {
       case "waypoint": return waypoint(client, m);
       case "chat": return chat(client, m);

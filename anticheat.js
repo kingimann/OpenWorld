@@ -15,8 +15,8 @@
 //              weapon allows (weapons.js), message floods, bad messages
 //   weapon     hits with a weapon that isn't drawn, with no shot before them
 //              or with more pellets than the shot had (weapons.js)
-//   items      a ledger per player: items dropped, stored or fired (ammo,
-//              weapons.js) must have been picked up, bought, taken from a chest
+//   items      a ledger per player: items dropped, stored, fired (ammo,
+//              weapons.js) or eaten (needs.js) must have been picked up, bought, taken from a chest
 //              or part of the starting kit or saved pack
 //   integrity  light reports from the game itself (time scale, debugger)
 //
@@ -186,12 +186,17 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     gained(c, id, -amount);
     return true;
   }
-  // Using items up (firing a round, loosing an arrow: weapons.js). Like spend,
-  // but a game that lost count (a magazine filled before joining) isn't scored
-  // for every shot: at most one light flag every ten seconds.
-  function consume(c, id, amount, what) {
+  // Using items up (firing a round, loosing an arrow: weapons.js; eating and
+  // drinking: needs.js). Like spend, but a game that lost count (a magazine
+  // filled before joining) isn't scored for every use: at most one light flag
+  // every ten seconds. `label` names what ran out ("food"); ammo by default.
+  function consume(c, id, amount, what, label) {
     if (exempt(c)) return true;
-    if (room(c, id) < amount) { flag(c, "items", `${what}: no ${id === 17 ? "arrows" : "rounds"} the server saw them get`, { once: 10_000, weight: 2, key: "ammo" }); return false; }
+    if (room(c, id) < amount) {
+      const noun = label ? `${label} (item ${id})` : id === 17 ? "arrows" : "rounds";
+      flag(c, "items", `${what}: no ${noun} the server saw them get`, { once: 10_000, weight: 2, key: label || "ammo" });
+      return false;
+    }
     gained(c, id, -amount);
     return true;
   }
