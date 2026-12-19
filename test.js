@@ -7,16 +7,59 @@ import WebSocket from "ws";
 // ---- Stand-in Supabase: three accounts, Alice and Dan are friends ----
 const ID = { alice: "00000000-0000-0000-0000-00000000000a", dan: "00000000-0000-0000-0000-00000000000d",
              erin: "00000000-0000-0000-0000-00000000000e", fay: "00000000-0000-0000-0000-00000000000f",
-             gil: "00000000-0000-0000-0000-000000000011" };
-const tokens = { "tok-alice": ID.alice, "tok-alice-2": ID.alice, "tok-dan": ID.dan, "tok-erin": ID.erin, "tok-fay": ID.fay, "tok-gil": ID.gil };
-const names = { [ID.alice]: "Alice", [ID.dan]: "Dan", [ID.erin]: "Erin", [ID.fay]: "Fay", [ID.gil]: "Gil" };
+             gil: "00000000-0000-0000-0000-000000000011",
+             owen: "00000000-0000-0000-0000-000000000021", moe: "00000000-0000-0000-0000-000000000022",
+             pat: "00000000-0000-0000-0000-000000000023", bea: "00000000-0000-0000-0000-000000000024" };
+const tokens = { "tok-alice": ID.alice, "tok-alice-2": ID.alice, "tok-dan": ID.dan, "tok-erin": ID.erin, "tok-fay": ID.fay, "tok-gil": ID.gil,
+                 "tok-owen": ID.owen, "tok-moe": ID.moe, "tok-pat": ID.pat, "tok-bea": ID.bea };
+const names = { [ID.alice]: "Alice", [ID.dan]: "Dan", [ID.erin]: "Erin", [ID.fay]: "Fay", [ID.gil]: "Gil",
+                [ID.owen]: "Owen", [ID.moe]: "Moe", [ID.pat]: "Pat", [ID.bea]: "Bea" };
+const roles = { [ID.owen]: "owner", [ID.moe]: "moderator" };
+const bans = { [ID.bea]: { reason: "griefing", until: null } };
+const idByName = (n) => Object.keys(names).find((k) => names[k].toLowerCase() === String(n).toLowerCase());
 const friends = new Set([`${ID.alice}|${ID.dan}`, `${ID.dan}|${ID.alice}`, `${ID.fay}|${ID.gil}`, `${ID.gil}|${ID.fay}`]);
-const mock = http.createServer((req, res) => {
-  const who = tokens[(req.headers.authorization || "").replace("Bearer ", "")];
+// Username sign-in: login_email needs the secret key; two accounts, one unconfirmed.
+const emails = { iman: "iman@x.com", newbie: "newbie@x.com" };
+function mockAuth(req, res, reply) {
+  let raw = "";
+  req.on("data", (c) => { raw += c; });
+  req.on("end", () => {
+    const body = JSON.parse(raw || "{}");
+    if (req.url === "/rest/v1/rpc/login_email") {
+      if (req.headers.authorization !== "Bearer test-secret" || req.headers.apikey !== "test-secret") return reply(401, { msg: "secret required" });
+      return reply(200, emails[String(body.p_login).toLowerCase()] ?? null);
+    }
+    if (req.headers.apikey !== "test-key") return reply(401, { msg: "bad apikey" });
+    if (body.email === "newbie@x.com") return reply(400, { error_code: "email_not_confirmed", msg: "Email not confirmed" });
+    if (body.email === "iman@x.com" && body.password === "right-password")
+      return reply(200, { access_token: "tok-iman", refresh_token: "ref-iman", expires_in: 3600, user: { id: "iman-id", email: "iman@x.com", user_metadata: { username: "iman" } } });
+    reply(400, { error_code: "invalid_credentials", msg: "Invalid login credentials" });
+  });
+}
+const mock = http.createServer(async (req, res) => {
   const reply = (code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+  if (req.url === "/rest/v1/rpc/login_email" || req.url.startsWith("/auth/v1/token")) return mockAuth(req, res, reply);
+  let raw = ""; for await (const chunk of req) raw += chunk;
+  const body = raw ? JSON.parse(raw) : {};
+  const who = tokens[(req.headers.authorization || "").replace("Bearer ", "")];
   if (!who) return reply(401, { msg: "bad token" });
   if (req.url === "/auth/v1/user") return reply(200, { id: who, email: names[who].toLowerCase() + "@x.com", user_metadata: { username: "meta" } });
-  if (req.url.startsWith("/rest/v1/profiles")) return reply(200, [{ username: names[who] }]);
+  if (req.url.startsWith("/rest/v1/profiles")) return reply(200, [{ username: names[who], display_name: who === ID.dan ? "  Dan the\n <i>Man</i>  " : null, role: roles[who] || "player" }]);
+  if (req.url === "/rest/v1/rpc/my_ban") return reply(200, bans[who] ? [bans[who]] : []);
+  const denied = () => reply(400, { code: "P0001", message: "You do not have permission to do that." });
+  if (req.url === "/rest/v1/rpc/ban_player") {
+    const target = idByName(body.target_name);
+    if (!roles[who] || !target) return denied();
+    bans[target] = { reason: body.reason, until: body.minutes > 0 ? new Date(Date.now() + body.minutes * 60000).toISOString() : null };
+    return reply(200, [{ user_id: target, username: names[target], display_name: names[target], until: bans[target].until }]);
+  }
+  if (req.url === "/rest/v1/rpc/unban_player") { const t = idByName(body.target_name); const had = !!bans[t]; delete bans[t]; return reply(200, had ? "unbanned" : "not banned"); }
+  if (req.url === "/rest/v1/rpc/set_role") {
+    const target = idByName(body.target_name);
+    if (roles[who] !== "owner" || !target) return denied();
+    roles[target] = body.new_role;
+    return reply(200, [{ user_id: target, username: names[target], display_name: names[target], role: body.new_role }]);
+  }
   if (req.url === "/rest/v1/rpc/friend_ids") return reply(200, Object.values(ID).filter((o) => friends.has(`${who}|${o}`)));
   reply(404, {});
 });
@@ -24,7 +67,7 @@ await new Promise((ok) => mock.listen(0, "127.0.0.1", ok));
 const SUPA = `http://127.0.0.1:${mock.address().port}`;
 
 const PORT = 18080 + Math.floor(Math.random() * 1000);
-const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT), ALLOW_GUESTS: "1", SUPABASE_URL: SUPA, SUPABASE_KEY: "test-key", PARTY_LIMIT: "3" }, stdio: ["ignore", "pipe", "inherit"] });
+const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT), ALLOW_GUESTS: "1", SUPABASE_URL: SUPA, SUPABASE_KEY: "test-key", SUPABASE_SECRET: "test-secret", PARTY_LIMIT: "3" }, stdio: ["ignore", "pipe", "inherit"] });
 await new Promise((ok) => proc.stdout.on("data", (d) => { if (String(d).includes("Listening")) ok(); }));
 
 const url = `ws://127.0.0.1:${PORT}/ws`;
@@ -107,7 +150,7 @@ assert(gone.id === null, "leaving a party of two ends it");
 // ---- Friends ----
 const al = client({ t: "hello", token: "tok-alice", room: "courtyard" });
 const wal = await al.next((m) => m.t === "welcome");
-assert(wal.name === "Alice" && wal.user === ID.alice, "name comes from the profiles table");
+assert(wal.name === "Alice" && wal.username === "Alice" && wal.user === ID.alice, "name comes from the profiles table, display name falls back to the username");
 const pres0 = await al.next((m) => m.t === "presence");
 assert(pres0.online.length === 0, "no friends online yet");
 
@@ -117,6 +160,7 @@ const presDan = await dan.next((m) => m.t === "presence");
 assert(presDan.online.length === 1 && presDan.online[0].name === "Alice" && presDan.online[0].server === "courtyard" && presDan.online[0].room === "Courtyard", "friend sees an online friend and their room");
 const presAl = await al.next((m) => m.t === "presence" && m.online.length === 1);
 assert(presAl.online[0].user === ID.dan, "friends are told when a friend comes online");
+assert(presAl.online[0].name === "Dan the iMan/i" && presAl.online[0].username === "Dan", "display names are cleaned and sent with the username");
 
 const erin = client({ t: "hello", token: "tok-erin", room: "lake" });
 await erin.next((m) => m.t === "welcome");
@@ -129,7 +173,7 @@ const dinv = await dan.next((m) => m.t === "invite");
 assert(dinv.name === "Alice", "friends can be invited from another room");
 dan.say({ t: "party_decline", party: dinv.party });
 const dec = await al.next((m) => m.t === "notice" && /declined/.test(m.msg));
-assert(/Dan declined/.test(dec.msg), "inviter hears about a decline");
+assert(dec.msg.startsWith("Dan the iMan/i declined"), "inviter hears about a decline");
 await al.next((m) => m.t === "party" && m.id === null);
 
 // Erin is not a friend and is in another room.
@@ -288,8 +332,101 @@ assert(pres, "friends see which server a friend is in");
 for (const x of [h1, h2, h3, fay, gil]) x.ws.close();
 await pause(200);
 
+// ---- Roles and staff tools ----
+{
+const owen = client({ t: "hello", token: "tok-owen" });
+const lo = await owen.next((m) => m.t === "lobby");
+assert(lo.role === "owner", "the lobby tells a player their role");
+const moe = client({ t: "hello", token: "tok-moe" });
+await moe.next((m) => m.t === "lobby");
+const pat = client({ t: "hello", token: "tok-pat" });
+const lp = await pat.next((m) => m.t === "lobby");
+assert(lp.role === "player", "players without a role are players");
+const bea = client({ t: "hello", token: "tok-bea" });
+const beaOut = await bea.next((m) => m.t === "error");
+assert(/banned/.test(beaOut.msg) && /griefing/.test(beaOut.msg), "banned accounts are turned away with the reason");
+
+pat.say({ t: "quick" });
+const patW = await pat.next((m) => m.t === "welcome");
+moe.say({ t: "join", server: patW.server.id });
+const moeW = await moe.next((m) => m.t === "welcome");
+assert(moeW.players.some((x) => x.user === ID.pat && x.role === "player"), "players in a server carry their role");
+const seen = await pat.next((m) => m.t === "join" && m.user === ID.moe);
+assert(seen.role === "moderator", "join messages carry the role");
+
+pat.say({ t: "staff_kick", to: ID.moe });
+pat.say({ t: "announce", text: "hello" });
+const noAnnounce = await pat.next((m) => m.t === "notice" && /Only admins/.test(m.msg));
+assert(noAnnounce, "players cannot announce or kick");
+moe.say({ t: "announce", text: "hi" });
+await moe.next((m) => m.t === "notice" && /Only admins/.test(m.msg));
+owen.say({ t: "announce", text: "  Server <b>restart</b>\n soon " });
+const ann = await pat.next((m) => m.t === "announce");
+assert(ann.msg === "Server brestart/b soon" && ann.role === "owner", "admins and owners can announce to everyone, cleaned");
+
+moe.say({ t: "staff_kick", to: ID.owen });
+const higher = await moe.next((m) => m.t === "notice" && /higher role/.test(m.msg));
+assert(higher, "staff cannot act on a higher role");
+moe.say({ t: "staff_kick", to: ID.pat, reason: "calm down" });
+const kicked = await pat.next((m) => m.t === "left");
+assert(/Moderator Moe removed you/.test(kicked.msg) && /calm down/.test(kicked.msg), "moderators can send a player back to the list");
+
+moe.say({ t: "set_role", name: "Pat", role: "admin" });
+await pause(200);
+owen.say({ t: "set_role", name: "Pat", role: "moderator" });
+const promoted = await pat.next((m) => m.t === "notice" && /made you a moderator/.test(m.msg));
+assert(promoted, "owners can hand out roles; moderators cannot");
+const roleMsg = await moe.next((m) => m.t === "role" && m.user === ID.pat);
+assert(roleMsg.role === "moderator", "everyone hears about role changes");
+owen.say({ t: "set_role", name: "Pat", role: "player" });
+await pat.next((m) => m.t === "role" && m.role === "player");
+
+moe.say({ t: "ban", to: ID.pat, reason: "spam", minutes: 60 });
+const out = await pat.next((m) => m.t === "error");
+assert(/banned until/.test(out.msg) && /spam/.test(out.msg), "a ban disconnects the player straight away");
+const again = client({ t: "hello", token: "tok-pat" });
+const still = await again.next((m) => m.t === "error");
+assert(/banned/.test(still.msg), "a banned player cannot sign back in");
+moe.say({ t: "unban", name: "Pat" });
+const unb = await moe.next((m) => m.t === "notice" && /Unbanned Pat/.test(m.msg));
+assert(unb, "staff can unban");
+
+for (const x of [owen, moe, bea, again]) x.ws.close();
+}
+
 const health = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json();
 assert(health.ok && health.parties >= 1 && health.servers >= 1, "health endpoint counts parties and servers");
+
+// ---- Username or email sign-in over HTTPS (auth.js) ----
+const signIn = (login, password, from = "198.51.100.1", port = PORT) => fetch(`http://127.0.0.1:${port}/auth/login`, {
+  method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": `${from}, 10.0.0.1` }, body: JSON.stringify({ login, password }) })
+  .then(async (r) => ({ status: r.status, body: await r.json() }));
+const byName = await signIn("iman", "right-password");
+assert(byName.status === 200 && byName.body.access_token === "tok-iman" && byName.body.refresh_token === "ref-iman", "username sign-in returns the Supabase session");
+const byEmail = await signIn("iman@x.com", "right-password");
+assert(byEmail.status === 200 && byEmail.body.access_token === "tok-iman", "email sign-in through the server works too");
+const unknown = await signIn("nobody", "right-password");
+const wrong = await signIn("iman", "wrong-password");
+assert(unknown.status === 401 && wrong.status === 401 && unknown.body.error === wrong.body.error, "unknown name and wrong password get the same reply");
+const unconfirmed = await signIn("newbie", "anything");
+assert(unconfirmed.status === 403 && unconfirmed.body.code === "email_not_confirmed", "unconfirmed email is reported");
+const big = await fetch(`http://127.0.0.1:${PORT}/auth/login`, { method: "POST", headers: { "x-forwarded-for": "198.51.100.2" }, body: "x".repeat(5000) }).catch(() => ({ status: 0 }));
+assert(big.status === 400 || big.status === 0, "oversized body refused");
+const statuses = [];
+for (let i = 0; i < 11; i++) statuses.push((await signIn("iman", "wrong-password", "203.0.113.9")).status);
+assert(statuses.slice(0, 10).every((x) => x === 401) && statuses[10] === 429, "11th attempt from one address in 10 minutes is rate-limited");
+assert((await signIn("iman", "right-password", "203.0.113.10")).status === 200, "other addresses are not affected by the limit");
+const page = await fetch(`http://127.0.0.1:${PORT}/confirmed`);
+const html = await page.text();
+assert(page.status === 200 && html.includes("Email confirmed") && !html.includes("test-secret"), "confirmation page served without the secret");
+
+const PORT2 = PORT + 1000;
+const proc2 = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT2), ALLOW_GUESTS: "1", SUPABASE_URL: SUPA, SUPABASE_KEY: "test-key", SUPABASE_SECRET: "" }, stdio: ["ignore", "pipe", "inherit"] });
+await new Promise((ok) => proc2.stdout.on("data", (d) => { if (String(d).includes("Listening")) ok(); }));
+const noSecret = await signIn("iman", "right-password", "198.51.100.3", PORT2);
+assert(noSecret.status === 503 && /email/i.test(noSecret.body.error), "username sign-in without SUPABASE_SECRET asks for the email");
+assert((await signIn("iman@x.com", "right-password", "198.51.100.3", PORT2)).status === 200, "email sign-in works without the secret");
+proc2.kill();
 
 for (const x of [a, other, c, al, al2, dan, erin, gb]) x.ws.close();
 proc.kill();

@@ -13,13 +13,20 @@
 // Supabase, see Supabase/friends.sql in the Unity project) and runs parties,
 // which only exist while their members are online. A party leader who joins a
 // server brings the rest of the party along.
+//
+// Accounts have a role (owner, admin, moderator, player) stored in Supabase.
+// Staff can kick, ban and close servers; admins can also send announcements
+// and hand out roles. Supabase's functions decide who may ban or set roles;
+// this server checks rank for kicks, closes and announcements.
 import http from "node:http";
 import crypto from "node:crypto";
 import { WebSocketServer } from "ws";
+import { handleAuthRoutes } from "./auth.js";
 
 const PORT = Number(process.env.PORT) || 10000;
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
 const SUPABASE_KEY = process.env.SUPABASE_KEY || "";
+const SUPABASE_SECRET = process.env.SUPABASE_SECRET || "";   // only for username sign-in (auth.js); never in the game
 const ALLOW_GUESTS = process.env.ALLOW_GUESTS === "1";
 const ROOM_LIMIT = Math.max(2, Number(process.env.ROOM_LIMIT) || 24);        // most players in one server
 const SERVER_LIMIT = Number(process.env.SERVER_LIMIT) || 100;                // most servers at once
@@ -44,6 +51,7 @@ const parties = new Map();   // party id -> { id, leader, members: Map(user -> {
 const partyOf = new Map();   // user id -> party id, kept while a dropped member is in their grace minute
 
 const server = http.createServer((req, res) => {
+  if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
   if (req.url === "/health") {
     let players = 0;
     for (const s of servers.values()) players += s.players.size;
@@ -65,6 +73,20 @@ const hash = (text) => crypto.createHash("sha256").update("courtyard:" + text).d
 function cleanName(raw, fallback) {
   const name = String(raw || "").replace(/[^A-Za-z0-9_]/g, "").slice(0, 20);
   return name.length >= 3 ? name : fallback;
+}
+
+// Roles, highest first. Nobody acts on someone of the same or higher rank.
+const RANK = { owner: 3, admin: 2, moderator: 1, player: 0 };
+const cleanRole = (r) => (Object.hasOwn(RANK, r) ? r : "player");
+const rank = (c) => RANK[c?.role] || 0;
+const outranks = (a, b) => rank(a) > rank(b);
+const ROLE_NAME = { owner: "Owner", admin: "Admin", moderator: "Moderator", player: "Player" };
+
+// Display names: what other players see. Up to 24 characters, spaces allowed,
+// no control characters or angle brackets (the game renders names as rich text).
+function cleanDisplay(raw, fallback) {
+  const name = String(raw || "").replace(/[\u0000-\u001f\u007f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 24).trim();
+  return name.length >= 1 ? name : fallback;
 }
 
 // Server titles: letters, numbers, spaces and a little punctuation, 3–32 characters.
@@ -104,7 +126,7 @@ async function verify(token) {
   if (token.startsWith("guest:")) {
     if (!ALLOW_GUESTS) return null;
     const name = cleanName(token.slice(6), null);
-    return name ? { id: "guest-" + crypto.randomUUID(), name } : null;
+    return name ? { id: "guest-" + crypto.randomUUID(), name, username: name, role: "player" } : null;
   }
   if (!SUPABASE_URL) return null;
   try {
@@ -116,11 +138,20 @@ async function verify(token) {
     const user = await res.json();
     if (!user?.id) return null;
     const fallback = (user.email || "Player").split("@")[0];
-    let name = cleanName(user.user_metadata?.username, cleanName(fallback, "Player"));
-    // The profiles table holds the unique player name friends search for.
-    const rows = await rest(token, `profiles?id=eq.${encodeURIComponent(user.id)}&select=username`);
-    if (Array.isArray(rows) && rows[0]?.username) name = cleanName(rows[0].username, name);
-    return { id: user.id, name };
+    let username = cleanName(user.user_metadata?.username, cleanName(fallback, "Player"));
+    let display = user.user_metadata?.display_name;
+    // The profiles table holds the unique username friends search for, and the display name.
+    let rows = await rest(token, `profiles?id=eq.${encodeURIComponent(user.id)}&select=username,display_name,role`);
+    // Before the roles upgrade of friends.sql the role column is missing: ask without it.
+    if (!Array.isArray(rows)) rows = await rest(token, `profiles?id=eq.${encodeURIComponent(user.id)}&select=username,display_name`);
+    let role = "player";
+    if (Array.isArray(rows) && rows[0]?.username) {
+      username = cleanName(rows[0].username, username);
+      display = rows[0].display_name ?? display;
+      role = cleanRole(rows[0].role);
+    }
+    // name is what everyone sees (tags, lists, notices); username is the unique handle.
+    return { id: user.id, name: cleanDisplay(display, username), username, role };
   } catch (err) {
     console.warn("Supabase check failed:", err.message);
     return null;
@@ -143,6 +174,24 @@ async function rest(token, path, body) {
   } catch (err) {
     console.warn("Supabase call failed:", err.message);
     return null;
+  }
+}
+
+// Like rest, but keeps Supabase's error message (from a raise in a function).
+async function call(token, fn, body) {
+  if (!SUPABASE_URL || typeof token !== "string" || token.startsWith("guest:")) return { error: "Staff tools need an account." };
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+      method: "POST",
+      headers: { apikey: SUPABASE_KEY, authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return { error: (data && (data.message || data.msg)) || `Supabase said ${res.status}.` };
+    return { data };
+  } catch (err) {
+    return { error: "Could not reach Supabase." };
   }
 }
 
@@ -217,10 +266,10 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
   world.players.set(client.id, client);
   world.emptySince = 0;
   const players = [...world.players.values()].filter((c) => c !== client)
-    .map((c) => ({ id: c.id, user: c.user, name: c.name, ...c.state }));
-  send(client.ws, { t: "welcome", id: client.id, user: client.user, name: client.name, players, partyLimit: PARTY_LIMIT,
+    .map((c) => ({ id: c.id, user: c.user, name: c.name, username: c.username, role: c.role, ...c.state }));
+  send(client.ws, { t: "welcome", id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, players, partyLimit: PARTY_LIMIT,
                     server: info(world, client) });
-  broadcast(world, { t: "join", id: client.id, user: client.user, name: client.name, ...client.state }, client);
+  broadcast(world, { t: "join", id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, ...client.state }, client);
   console.log(`${client.name} joined ${world.name} (${world.players.size})`);
   bringParty(client, world);
   listChanged();
@@ -300,20 +349,107 @@ function quickJoin(client, m) {
   if (problem) send(client.ws, { t: "join_failed", server: world.id, msg: problem });
 }
 
+// A server's owner can remove players who don't outrank them; staff can
+// remove anyone they outrank, from any server.
 function kickPlayer(client, targetId) {
   const world = servers.get(client.room);
-  if (!world || world.owner !== client.user) return;
+  if (!world) return;
   const target = world.players.get(String(targetId || ""));
   if (!target || target === client) return;
+  const owner = world.owner === client.user && !outranks(target, client);
+  const staff = rank(client) >= 1 && outranks(client, target);
+  if (!owner && !staff) return notice(client.user, `You cannot remove ${target.name}.`);
   world.banned.add(target.user);
   leaveServer(target, `${client.name} removed you from ${world.name}.`);
   notice(client.user, `Removed ${target.name}.`);
 }
 
-function shutServer(client) {
-  const world = servers.get(client.room);
-  if (!world || world.owner !== client.user || world.official) return;
+// The owner closes their own server; staff can close any player server, from
+// inside it or from the list (m.server). Official servers stay up.
+function shutServer(client, serverId) {
+  const world = servers.get(typeof serverId === "string" && serverId ? serverId : client.room);
+  if (!world) return;
+  if (world.official) return notice(client.user, "Official servers cannot be closed.");
+  if (world.owner !== client.user && rank(client) < 1) return;
   closeServer(world, `${client.name} closed ${world.name}.`);
+  if (client.room !== null && client.room !== world.id) notice(client.user, `Closed ${world.name}.`);
+}
+
+// ---------------- Staff ----------------
+
+function banText(reason, until) {
+  const when = until ? ` until ${new Date(until).toUTCString().replace(" GMT", " UTC")}` : "";
+  return `You are banned${when}.${reason ? " Reason: " + reason : ""}`;
+}
+
+const staffText = (raw, max) => String(raw || "").replace(/[\u0000-\u001f\u007f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
+
+// Sends a player in any server back to the list.
+function staffKick(client, to, reason) {
+  if (rank(client) < 1) return;
+  const target = typeof to === "string" ? byUser.get(to) : null;
+  if (!target?.authed) return notice(client.user, "That player is not online.");
+  if (!outranks(client, target)) return notice(client.user, `${target.name} has the same or a higher role than you.`);
+  if (!target.room) return notice(client.user, `${target.name} is not in a server.`);
+  const world = servers.get(target.room);
+  world?.banned.add(target.user);
+  const why = staffText(reason, 120);
+  leaveServer(target, `${ROLE_NAME[client.role]} ${client.name} removed you from ${world?.name || "the server"}.${why ? " Reason: " + why : ""}`);
+  notice(client.user, `Removed ${target.name}.`);
+}
+
+// Bans by username (or by the online player's id). Supabase checks the rank
+// rules; an online player is disconnected straight away.
+async function staffBan(client, m) {
+  if (rank(client) < 1 || !allowLookup(client)) return;
+  const online = typeof m.to === "string" ? byUser.get(m.to) : null;
+  const name = online ? online.username : staffText(m.name, 20);
+  if (!name) return notice(client.user, "Type a username to ban.");
+  const minutes = Number.isInteger(m.minutes) ? m.minutes : 1440;
+  const { data, error } = await call(client.token, "ban_player", { target_name: name, reason: staffText(m.reason, 200), minutes });
+  if (error) return notice(client.user, error);
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) return;
+  const target = byUser.get(row.user_id);
+  if (target?.authed) { fail(target.ws, banText(staffText(m.reason, 200), row.until)); goOffline(target); }
+  notice(client.user, `Banned ${row.display_name}${row.until ? "" : " with no end date"}.`);
+}
+
+async function staffUnban(client, m) {
+  if (rank(client) < 1 || !allowLookup(client)) return;
+  const name = staffText(m.name, 20);
+  const { data, error } = await call(client.token, "unban_player", { target_name: name });
+  if (error) return notice(client.user, error);
+  notice(client.user, data === "unbanned" ? `Unbanned ${name}.` : `${name} was not banned.`);
+}
+
+// Supabase checks who may give which role. Online players see the change at once.
+async function staffRole(client, m) {
+  if (rank(client) < 2 || !allowLookup(client)) return;
+  const role = cleanRole(m.role);
+  const { data, error } = await call(client.token, "set_role", { target_name: staffText(m.name, 20), new_role: role });
+  if (error) return notice(client.user, error);
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) return;
+  const target = byUser.get(row.user_id);
+  if (target) {
+    target.role = row.role;
+    notice(target.user, `${client.name} made you ${row.role === "player" ? "a player" : "a " + ROLE_NAME[row.role].toLowerCase()}.`);
+  }
+  for (const c of byUser.values()) if (c.authed) send(c.ws, { t: "role", user: row.user_id, role: row.role });
+  notice(client.user, `${row.display_name} is now ${ROLE_NAME[row.role]}.`);
+}
+
+// A message for everyone online. Admins and owners, at most once every 10 seconds.
+function announce(client, text) {
+  if (rank(client) < 2) return notice(client.user, "Only admins can send announcements.");
+  const msg = staffText(text, 200);
+  if (!msg) return;
+  const now = Date.now();
+  if (now - (client.announcedAt || 0) < 10_000) return notice(client.user, "Wait a few seconds between announcements.");
+  client.announcedAt = now;
+  for (const c of byUser.values()) if (c.authed) send(c.ws, { t: "announce", from: client.name, role: client.role, msg });
+  console.log(`Announcement from ${client.name}: ${msg}`);
 }
 
 // When the leader enters a world, the rest of the party is told to follow.
@@ -333,7 +469,7 @@ function bringParty(client, world) {
 
 wss.on("connection", (ws) => {
   const client = { ws, id: crypto.randomUUID().slice(0, 8), user: null, name: "", room: null, state: null,
-                   authed: false, alive: true, tokens: 90, last: Date.now(), joining: false, pass: null,
+                   authed: false, role: "player", alive: true, tokens: 90, last: Date.now(), joining: false, pass: null,
                    token: null, friends: new Set(), lookups: 6, lookupAt: Date.now() };
   ws.client = client;
   const helloTimer = setTimeout(() => { if (!client.authed) fail(ws, "Sign-in timed out"); }, HELLO_TIMEOUT_MS);
@@ -358,16 +494,21 @@ wss.on("connection", (ws) => {
       const user = await verify(m.token);
       if (ws.readyState !== ws.OPEN) return;
       if (!user) return fail(ws, "Your sign-in was not accepted. Sign in again.");
+      const ban = await rest(m.token, "rpc/my_ban", {});
+      if (ws.readyState !== ws.OPEN) return;
+      if (Array.isArray(ban) && ban.length) return fail(ws, banText(ban[0].reason, ban[0].until));
       clearTimeout(helloTimer);
       const previous = byUser.get(user.id);
       if (previous) { fail(previous.ws, "You signed in somewhere else."); goOffline(previous); }
       client.user = user.id;
       client.name = user.name;
+      client.username = user.username;
+      client.role = user.role;
       client.token = m.token;
       client.authed = true;
       byUser.set(user.id, client);
       console.log(`${client.name} signed in`);
-      send(ws, { t: "lobby", user: client.user, name: client.name, partyLimit: PARTY_LIMIT, limit: ROOM_LIMIT });
+      send(ws, { t: "lobby", user: client.user, name: client.name, username: client.username, role: client.role, partyLimit: PARTY_LIMIT, limit: ROOM_LIMIT });
       rejoinParty(client);
       await loadFriends(client);
       if (ws.readyState !== ws.OPEN) return;
@@ -395,7 +536,12 @@ wss.on("connection", (ws) => {
       case "quick": return quickJoin(client, m);
       case "leave_server": return leaveServer(client, "");
       case "kick": return kickPlayer(client, m.id);
-      case "close_server": return shutServer(client);
+      case "close_server": return shutServer(client, m.server);
+      case "staff_kick": return staffKick(client, m.to, m.reason);
+      case "ban": return staffBan(client, m);
+      case "unban": return staffUnban(client, m);
+      case "set_role": return staffRole(client, m);
+      case "announce": return announce(client, m.text);
       case "token": return refreshToken(client, m.token);
       case "friends": return friendsChanged(client, m.with);
       case "party_invite": return invite(client, m.to);
@@ -461,7 +607,7 @@ function sendPresence(client) {
   const online = [];
   for (const id of client.friends) {
     const f = byUser.get(id);
-    if (f?.authed && f.friends.has(client.user)) online.push({ user: id, name: f.name, ...where(f) });
+    if (f?.authed && f.friends.has(client.user)) online.push({ user: id, name: f.name, username: f.username, role: f.role, ...where(f) });
   }
   send(client.ws, { t: "presence", online });
 }
@@ -505,7 +651,7 @@ async function friendsChanged(client, withUser) {
 function partyView(party) {
   const members = [...party.members.entries()].map(([user, m]) => {
     const c = byUser.get(user);
-    return { user, name: c?.name || m.name, online: !!c?.authed, ...where(c) };
+    return { user, name: c?.name || m.name, username: c?.username || m.username || "", role: c?.role || "player", online: !!c?.authed, ...where(c) };
   });
   return { t: "party", id: party.id, leader: party.leader, limit: PARTY_LIMIT, members };
 }
@@ -531,7 +677,7 @@ function invite(client, to) {
   if (party && party.members.size >= PARTY_LIMIT) return notice(client.user, "Your party is full.");
   if (!party) {
     party = { id: crypto.randomUUID().slice(0, 8), leader: client.user, members: new Map(), invites: new Map() };
-    party.members.set(client.user, { name: client.name, timer: null });
+    party.members.set(client.user, { name: client.name, username: client.username, timer: null });
     parties.set(party.id, party);
     partyOf.set(client.user, party.id);
   }
@@ -555,7 +701,7 @@ function accept(client, partyId) {
   if (party.members.size >= PARTY_LIMIT) return notice(client.user, "That party is full.");
   if (partyOf.get(client.user) === party.id) return;
   leaveParty(client.user, "left");
-  party.members.set(client.user, { name: client.name, timer: null });
+  party.members.set(client.user, { name: client.name, username: client.username, timer: null });
   partyOf.set(client.user, party.id);
   sendParty(party);
 }
