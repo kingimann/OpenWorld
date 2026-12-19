@@ -12,6 +12,8 @@
 //   game drives, their health, and NPC blows on players.
 // - Shops (shop.js): the coin purse kept with the account, and trades with
 //   shopkeeper NPCs checked against prices, stock, reach and the item ledger.
+// - Wildlife (wildlife.js): the same for animals (birds, strays, deer):
+//   who drives a scared animal, health, kills, respawns and dog bites.
 // - Death and respawn: death bags (the dead player's pack, lootable by anyone,
 //   gone when empty or after BAG_MINUTES), one sleeping bag per player per
 //   server, respawn at a spawn point, the sleeping bag or a party member, and
@@ -29,6 +31,7 @@ import { createNpcs } from "./npc.js";
 import { createShop } from "./shop.js";
 import * as odhash from "./odhash.js";
 import { createWeapons, K_MELEE, K_SHOT } from "./weapons.js";
+import { createWildlife } from "./wildlife.js";
 
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
@@ -87,6 +90,7 @@ export function createPlay(ctx) {
   const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE,
                             weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) });   // weapon hits on NPCs (weapons.js)
   const weapons = createWeapons({ send, broadcast, ac, here, touch });   // drawn weapons, shots and weapon hits (weapons.js)
+  const wildlife = createWildlife({ servers, send, broadcast, ac, here, downed, touch });
   let nextBag = 1;
 
   // Per-world state is kept on the world object itself.
@@ -128,6 +132,7 @@ export function createPlay(ctx) {
     npcs.entered(client, world);
     sendWaypoint(client, world);   // the party's waypoint in this server, if one is set
     weapons.entered(client, world);   // what everyone has drawn (weapons.js)
+    wildlife.entered(client, world);
   }
 
   function left(client, world) {
@@ -135,11 +140,13 @@ export function createPlay(ctx) {
     client.gear = null;
     client.suspect = null;
     npcs.left(client, world);
+    wildlife.left(client, world);
   }
 
   function closed(world) {
     world.play = null;
     npcs.closed(world);
+    wildlife.closed(world);
   }
 
   // ---------------- Movement checks ----------------
@@ -709,6 +716,7 @@ export function createPlay(ctx) {
     if (npcs.handle(client, m)) return;   // npc_* messages (npc.js)
     if (shop.handle(client, m)) return;   // shop_trade (shop.js)
     if (weapons.handle(client, m)) return;   // arm, shot (weapons.js)
+    if (wildlife.handle(client, m)) return;   // wild_* messages (wildlife.js)
     switch (m.t) {
       case "waypoint": return waypoint(client, m);
       case "chat": return chat(client, m);
