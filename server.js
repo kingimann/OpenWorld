@@ -359,15 +359,25 @@ function despawnGhost(world, user, reason) {
   broadcast(world, { t: "leave", id: g.id });   // older games
 }
 
-function respawn(client) {
+// m.at picks the place: "spawn" (default), "bed" (their sleeping bag) or
+// "party" (next to a party member who is up). Too soon after a knockout, the
+// respawn waits until the short death time is over.
+function respawn(client, m = {}) {
   const world = servers.get(client.room);
   if (!world) return;
+  const wait = play.respawnWait(client);
+  if (wait > 0) {
+    clearTimeout(client.respawnTimer);
+    client.respawnTimer = setTimeout(() => { if (client.room === world.id) respawn(client, m); }, wait + 20);
+    return;
+  }
   const now = Date.now();
   if (now - (client.respawnAt || 0) < RESPAWN_MS) return;
   client.respawnAt = now;
   play.teleported(client);
-  placeAt(client, pickSpawn(world, client, { nearParty: false }), { o: client.state?.o });
+  placeAt(client, play.respawnSpot(client, world, m) || pickSpawn(world, client, { nearParty: false }), { o: client.state?.o });
   broadcast(world, { t: "spawn", reason: "respawn", entity: entity(client) });   // the player too: everyone sees the same place
+  play.respawned(client);
 }
 
 // Puts a signed-in player into a world. Returns an error message, or null.
@@ -795,7 +805,7 @@ wss.on("connection", (ws) => {
         broadcast(servers.get(client.room), { t: "s", id: client.id, netId: client.netId, ...client.state }, client);
         break;
       }
-      case "respawn": return respawn(client);
+      case "respawn": return respawn(client, m);
       case "list": return sendList(client);
       case "create": return createServer(client, m);
       case "join": return joinServer(client, m);
