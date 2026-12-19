@@ -1,0 +1,663 @@
+// Courtyard multiplayer server.
+//
+// Players sign in with Supabase in the game. The game sends the Supabase
+// access token as its first WebSocket message. This server checks it with
+// Supabase Auth and the player arrives in the lobby: the server list.
+//
+// From the lobby a player can list servers, create one (name, player limit,
+// optional password, listed or unlisted) or join one. A "server" is a world
+// hosted by this process; movement is relayed to everyone in the same server.
+// Leaving returns the player to the lobby on the same connection.
+//
+// It also tells players which friends are online (friends are stored in
+// Supabase, see Supabase/friends.sql in the Unity project) and runs parties,
+// which only exist while their members are online. A party leader who joins a
+// server brings the rest of the party along.
+import http from "node:http";
+import crypto from "node:crypto";
+import { WebSocketServer } from "ws";
+
+const PORT = Number(process.env.PORT) || 10000;
+const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
+const SUPABASE_KEY = process.env.SUPABASE_KEY || "";
+const ALLOW_GUESTS = process.env.ALLOW_GUESTS === "1";
+const ROOM_LIMIT = Math.max(2, Number(process.env.ROOM_LIMIT) || 24);        // most players in one server
+const SERVER_LIMIT = Number(process.env.SERVER_LIMIT) || 100;                // most servers at once
+const EMPTY_MS = (Number(process.env.EMPTY_MINUTES) || 5) * 60_000;          // empty player servers close after this
+const OFFICIAL = (process.env.OFFICIAL_SERVERS ?? "Courtyard").split(",").map((x) => x.trim()).filter(Boolean);
+const HELLO_TIMEOUT_MS = 10_000;
+const PARTY_LIMIT = Number(process.env.PARTY_LIMIT) || 4;
+const INVITE_MS = 60_000;          // an invite can be accepted for a minute
+const PARTY_GRACE_MS = 60_000;     // a dropped member keeps their place for a minute
+
+if (!ALLOW_GUESTS && (!SUPABASE_URL || !SUPABASE_KEY)) {
+  console.error("Set SUPABASE_URL and SUPABASE_KEY (or ALLOW_GUESTS=1 for a local test).");
+  process.exit(1);
+}
+
+// servers: id -> { id, name, max, official, owner, ownerName, secret, listed, created, emptySince,
+//                  players: Map(client id -> client), banned: Set(user) }
+const servers = new Map();
+let listTimer = null;
+const byUser = new Map();    // Supabase user id -> client (one live session per account)
+const parties = new Map();   // party id -> { id, leader, members: Map(user -> { name, timer }), invites: Map(user -> { from, until }) }
+const partyOf = new Map();   // user id -> party id, kept while a dropped member is in their grace minute
+
+const server = http.createServer((req, res) => {
+  if (req.url === "/health") {
+    let players = 0;
+    for (const s of servers.values()) players += s.players.size;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size }));
+    return;
+  }
+  res.writeHead(200, { "content-type": "text/plain" });
+  res.end("Courtyard multiplayer server. Connect with WebSocket at /ws\n");
+});
+
+const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 4096 });
+
+const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
+const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
+const round = (v) => Math.round(v * 1000) / 1000;
+const hash = (text) => crypto.createHash("sha256").update("courtyard:" + text).digest();
+
+function cleanName(raw, fallback) {
+  const name = String(raw || "").replace(/[^A-Za-z0-9_]/g, "").slice(0, 20);
+  return name.length >= 3 ? name : fallback;
+}
+
+// Server titles: letters, numbers, spaces and a little punctuation, 3–32 characters.
+function cleanTitle(raw) {
+  const title = String(raw || "").replace(/[^A-Za-z0-9 _'!?.,&()#-]/g, "").replace(/\s+/g, " ").trim().slice(0, 32);
+  return title.length >= 3 ? title : null;
+}
+
+function slug(text) {
+  return String(text).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "world";
+}
+
+function cleanState(m, prev = {}) {
+  return {
+    x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)),
+    vx: round(num(m.vx, 20)), vz: round(num(m.vz, 20)),
+    h: round(num(m.h, 100000)), yw: round(num(m.yw, 100000)),
+    mx: round(num(m.mx, 1.5)), my: round(num(m.my, 1.5)),
+    f: int(m.f, 0, 127, 0), r: int(m.r, -1, 9, -1), o: int(m.o, 0, 2, prev.o ?? 0),
+  };
+}
+
+function send(ws, obj) {
+  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
+}
+
+function broadcast(world, obj, except) {
+  if (!world) return;
+  const text = JSON.stringify(obj);
+  for (const c of world.players.values()) if (c !== except && c.ws.readyState === c.ws.OPEN) c.ws.send(text);
+}
+
+// Ask Supabase who owns the token. Works with both the new asymmetric
+// signing keys and legacy JWT secrets, with no secret on this server.
+async function verify(token) {
+  if (typeof token !== "string" || token.length < 6 || token.length > 4096) return null;
+  if (token.startsWith("guest:")) {
+    if (!ALLOW_GUESTS) return null;
+    const name = cleanName(token.slice(6), null);
+    return name ? { id: "guest-" + crypto.randomUUID(), name } : null;
+  }
+  if (!SUPABASE_URL) return null;
+  try {
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: { apikey: SUPABASE_KEY, authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const user = await res.json();
+    if (!user?.id) return null;
+    const fallback = (user.email || "Player").split("@")[0];
+    let name = cleanName(user.user_metadata?.username, cleanName(fallback, "Player"));
+    // The profiles table holds the unique player name friends search for.
+    const rows = await rest(token, `profiles?id=eq.${encodeURIComponent(user.id)}&select=username`);
+    if (Array.isArray(rows) && rows[0]?.username) name = cleanName(rows[0].username, name);
+    return { id: user.id, name };
+  } catch (err) {
+    console.warn("Supabase check failed:", err.message);
+    return null;
+  }
+}
+
+// Supabase REST as the player, so row-level security applies. Returns the
+// parsed reply, or null when the call fails (for example before friends.sql ran).
+async function rest(token, path, body) {
+  if (!SUPABASE_URL || typeof token !== "string" || token.startsWith("guest:")) return null;
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { apikey: SUPABASE_KEY, authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (err) {
+    console.warn("Supabase call failed:", err.message);
+    return null;
+  }
+}
+
+function fail(ws, msg) {
+  send(ws, { t: "error", msg });
+  ws.close(4001, msg.slice(0, 120));
+}
+
+// ---------------- Servers ----------------
+
+function newServer({ name, max, official = false, owner = null, ownerName = "", password = "", listed = true, id = null }) {
+  let key = id || (official ? slug(name) : crypto.randomBytes(3).toString("hex"));
+  while (servers.has(key)) key = (official ? slug(name) + "-" : "") + crypto.randomBytes(3).toString("hex");
+  const world = { id: key, name, max: Math.max(2, Math.min(ROOM_LIMIT, max || ROOM_LIMIT)), official, owner, ownerName,
+                  secret: password ? hash(password) : null, listed, created: Date.now(), emptySince: Date.now(),
+                  players: new Map(), banned: new Set() };
+  servers.set(key, world);
+  listChanged();
+  return world;
+}
+
+for (const name of OFFICIAL) {
+  const title = cleanTitle(name);
+  if (title) newServer({ name: title, max: ROOM_LIMIT, official: true });
+}
+
+// What the list shows. `friends` counts the viewer's friends inside.
+function info(world, viewer) {
+  let friends = 0;
+  if (viewer) for (const c of world.players.values()) if (viewer.friends.has(c.user)) friends++;
+  return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
+           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, friends };
+}
+
+function sendList(client) {
+  const list = [...servers.values()]
+    .filter((w) => w.listed || w.id === client.room || (client.friends.size && [...w.players.values()].some((c) => client.friends.has(c.user))))
+    .map((w) => info(w, client))
+    .sort((a, b) => (b.official - a.official) || (b.friends - a.friends) || (b.players - a.players) || a.name.localeCompare(b.name));
+  send(client.ws, { t: "servers", servers: list, limit: ROOM_LIMIT });
+}
+
+// Players looking at the list get a fresh copy at most once a second.
+function listChanged() {
+  if (listTimer) return;
+  listTimer = setTimeout(() => {
+    listTimer = null;
+    for (const c of byUser.values()) if (c.authed && !c.room) sendList(c);
+  }, 1000);
+}
+
+function sameSecret(world, password) {
+  if (!world.secret) return true;
+  if (typeof password !== "string" || password.length === 0 || password.length > 64) return false;
+  return crypto.timingSafeEqual(world.secret, hash(password));
+}
+
+// Puts a signed-in player into a world. Returns an error message, or null.
+function enter(client, world, m, { password, skipChecks = false } = {}) {
+  if (!world) return "That server is no longer running.";
+  if (client.room === world.id) return null;
+  if (!skipChecks) {
+    if (world.banned.has(client.user)) return "You were removed from that server.";
+    if (world.players.size >= world.max) return "That server is full.";
+    const invited = client.pass === world.id;   // following the party leader
+    if (!invited && world.owner !== client.user && !sameSecret(world, password)) return world.secret && password ? "Wrong password." : "That server needs a password.";
+  }
+  leaveServer(client, null);
+  client.pass = null;
+  client.room = world.id;
+  client.state = cleanState(m || {});
+  world.players.set(client.id, client);
+  world.emptySince = 0;
+  const players = [...world.players.values()].filter((c) => c !== client)
+    .map((c) => ({ id: c.id, user: c.user, name: c.name, ...c.state }));
+  send(client.ws, { t: "welcome", id: client.id, user: client.user, name: client.name, players, partyLimit: PARTY_LIMIT,
+                    server: info(world, client) });
+  broadcast(world, { t: "join", id: client.id, user: client.user, name: client.name, ...client.state }, client);
+  console.log(`${client.name} joined ${world.name} (${world.players.size})`);
+  bringParty(client, world);
+  listChanged();
+  tellFriendsOf(client);
+  sendPresence(client);
+  updateParty(client.user);
+  return null;
+}
+
+// Takes a player out of their world. `why` (when given) is told to them and
+// returns them to the list; null means they are moving or disconnecting.
+function leaveServer(client, why) {
+  const world = servers.get(client.room);
+  client.room = null;
+  if (world && world.players.get(client.id) === client) {
+    world.players.delete(client.id);
+    broadcast(world, { t: "leave", id: client.id });
+    console.log(`${client.name} left ${world.name} (${world.players.size})`);
+    if (world.players.size === 0) world.emptySince = Date.now();
+    else if (world.owner === client.user) {
+      // The longest-staying player looks after the server now.
+      const next = world.players.values().next().value;
+      world.owner = next.user;
+      world.ownerName = next.name;
+      broadcast(world, { t: "server", server: info(world) });
+      notice(next.user, "You now own this server.");
+    }
+    listChanged();
+  }
+  if (why !== null && client.ws.readyState === client.ws.OPEN) {
+    send(client.ws, { t: "left", msg: why || "" });
+    sendList(client);
+    tellFriendsOf(client);
+    sendPresence(client);
+    updateParty(client.user);
+  }
+}
+
+function closeServer(world, why) {
+  for (const c of [...world.players.values()]) leaveServer(c, why);
+  servers.delete(world.id);
+  listChanged();
+  console.log(`Closed ${world.name}`);
+}
+
+function createServer(client, m) {
+  if (!client.authed) return;
+  const now = Date.now();
+  if (now - (client.createdAt || 0) < 10_000) return notice(client.user, "Wait a few seconds before making another server.");
+  const name = cleanTitle(m.name);
+  if (!name) return notice(client.user, "Server names need 3–32 letters or numbers.");
+  if (servers.size >= SERVER_LIMIT) return notice(client.user, "There are too many servers right now. Join one instead.");
+  const password = typeof m.password === "string" ? m.password.slice(0, 64) : "";
+  // One server per player: making a new one closes your old one.
+  for (const w of servers.values()) if (!w.official && w.owner === client.user && w.players.size === 0) closeServer(w, "");
+  client.createdAt = now;
+  const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
+                            password, listed: m.listed !== false });
+  const problem = enter(client, world, m, { skipChecks: true });
+  if (problem) notice(client.user, problem);
+}
+
+function joinServer(client, m) {
+  if (!client.authed) return;
+  const id = typeof m.server === "string" ? m.server.trim().toLowerCase().slice(0, 40) : "";
+  const problem = enter(client, servers.get(id), m, { password: m.password });
+  if (problem) send(client.ws, { t: "join_failed", server: id, msg: problem });
+}
+
+// Fullest open public server, or a new official-style one when all are full.
+function quickJoin(client, m) {
+  if (!client.authed) return;
+  const open = [...servers.values()].filter((w) => w.listed && !w.secret && w.players.size < w.max && !w.banned.has(client.user))
+    .sort((a, b) => b.players.size - a.players.size);
+  const world = open[0] || newServer({ name: `Courtyard ${servers.size + 1}`, max: ROOM_LIMIT, official: true });
+  const problem = enter(client, world, m);
+  if (problem) send(client.ws, { t: "join_failed", server: world.id, msg: problem });
+}
+
+function kickPlayer(client, targetId) {
+  const world = servers.get(client.room);
+  if (!world || world.owner !== client.user) return;
+  const target = world.players.get(String(targetId || ""));
+  if (!target || target === client) return;
+  world.banned.add(target.user);
+  leaveServer(target, `${client.name} removed you from ${world.name}.`);
+  notice(client.user, `Removed ${target.name}.`);
+}
+
+function shutServer(client) {
+  const world = servers.get(client.room);
+  if (!world || world.owner !== client.user || world.official) return;
+  closeServer(world, `${client.name} closed ${world.name}.`);
+}
+
+// When the leader enters a world, the rest of the party is told to follow.
+// They may enter without the password and above nothing else (bans and space still apply).
+function bringParty(client, world) {
+  const party = parties.get(partyOf.get(client.user));
+  if (!party || party.leader !== client.user) return;
+  for (const user of party.members.keys()) {
+    const c = byUser.get(user);
+    if (!c || c === client || !c.authed || c.room === world.id) continue;
+    c.pass = world.id;
+    send(c.ws, { t: "follow", server: world.id, name: world.name, leader: client.name });
+  }
+}
+
+// ---------------- Connections ----------------
+
+wss.on("connection", (ws) => {
+  const client = { ws, id: crypto.randomUUID().slice(0, 8), user: null, name: "", room: null, state: null,
+                   authed: false, alive: true, tokens: 90, last: Date.now(), joining: false, pass: null,
+                   token: null, friends: new Set(), lookups: 6, lookupAt: Date.now() };
+  ws.client = client;
+  const helloTimer = setTimeout(() => { if (!client.authed) fail(ws, "Sign-in timed out"); }, HELLO_TIMEOUT_MS);
+  ws.on("pong", () => { client.alive = true; });
+
+  ws.on("message", async (data, isBinary) => {
+    if (isBinary) return;
+    // Token bucket: 60 messages a second, bursts of 90.
+    const now = Date.now();
+    client.tokens = Math.min(90, client.tokens + ((now - client.last) / 1000) * 60);
+    client.last = now;
+    if (client.tokens < 1) return;
+    client.tokens -= 1;
+
+    let m;
+    try { m = JSON.parse(data.toString()); } catch { return; }
+    if (!m || typeof m !== "object") return;
+
+    if (!client.authed) {
+      if (m.t !== "hello" || client.joining) return;
+      client.joining = true;
+      const user = await verify(m.token);
+      if (ws.readyState !== ws.OPEN) return;
+      if (!user) return fail(ws, "Your sign-in was not accepted. Sign in again.");
+      clearTimeout(helloTimer);
+      const previous = byUser.get(user.id);
+      if (previous) { fail(previous.ws, "You signed in somewhere else."); goOffline(previous); }
+      client.user = user.id;
+      client.name = user.name;
+      client.token = m.token;
+      client.authed = true;
+      byUser.set(user.id, client);
+      console.log(`${client.name} signed in`);
+      send(ws, { t: "lobby", user: client.user, name: client.name, partyLimit: PARTY_LIMIT, limit: ROOM_LIMIT });
+      rejoinParty(client);
+      await loadFriends(client);
+      if (ws.readyState !== ws.OPEN) return;
+      // Older games (and tests) name a room in the hello: go straight there,
+      // starting it when it does not exist yet.
+      const legacy = typeof m.room === "string" ? m.room.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) : "";
+      if (legacy) {
+        const world = servers.get(slug(legacy)) ?? newServer({ name: legacy, max: ROOM_LIMIT, official: true, id: slug(legacy) });
+        const problem = enter(client, world, m);
+        if (problem) return fail(ws, problem);
+      } else sendList(client);
+      tellFriendsOf(client);
+      return;
+    }
+
+    switch (m.t) {
+      case "s":
+        if (!client.room) return;
+        client.state = cleanState(m, client.state);
+        broadcast(servers.get(client.room), { t: "s", id: client.id, ...client.state }, client);
+        break;
+      case "list": return sendList(client);
+      case "create": return createServer(client, m);
+      case "join": return joinServer(client, m);
+      case "quick": return quickJoin(client, m);
+      case "leave_server": return leaveServer(client, "");
+      case "kick": return kickPlayer(client, m.id);
+      case "close_server": return shutServer(client);
+      case "token": return refreshToken(client, m.token);
+      case "friends": return friendsChanged(client, m.with);
+      case "party_invite": return invite(client, m.to);
+      case "party_accept": return accept(client, m.party);
+      case "party_decline": return decline(client, m.party);
+      case "party_leave": return leaveParty(client.user, "left");
+      case "party_kick": return kick(client, m.to);
+      case "party_lead": return promote(client, m.to);
+    }
+  });
+
+  ws.on("close", () => { clearTimeout(helloTimer); goOffline(client); });
+  ws.on("error", () => {});
+});
+
+function goOffline(client) {
+  if (!client.authed) return;
+  leaveServer(client, null);
+  client.authed = false;
+  if (byUser.get(client.user) === client) {
+    byUser.delete(client.user);
+    dropFromParty(client.user);
+    tellFriendsOf(client);
+  }
+}
+
+// The party panel shows where each member is.
+function updateParty(user) {
+  const party = parties.get(partyOf.get(user));
+  if (party) sendParty(party);
+}
+
+function where(c) {
+  const world = c?.room ? servers.get(c.room) : null;
+  return { room: world ? world.name : "", server: world ? world.id : "" };
+}
+
+// ---------------- Friends ----------------
+// Friendships live in Supabase. The server only keeps each online player's
+// friend ids, read with that player's own token, for presence and invites.
+
+const uuid = (v) => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v) ? v.toLowerCase() : null;
+
+// At most 6 Supabase lookups in a burst, then one every 3 seconds.
+function allowLookup(client) {
+  const now = Date.now();
+  client.lookups = Math.min(6, client.lookups + (now - client.lookupAt) / 3000);
+  client.lookupAt = now;
+  if (client.lookups < 1) return false;
+  client.lookups -= 1;
+  return true;
+}
+
+async function loadFriends(client) {
+  const ids = await rest(client.token, "rpc/friend_ids", {});
+  if (Array.isArray(ids)) client.friends = new Set(ids.map((x) => uuid(typeof x === "string" ? x : x?.friend_ids)).filter(Boolean));
+  sendPresence(client);
+}
+
+// Online friends with the server they are in ("" while on the server list).
+function sendPresence(client) {
+  if (!client.authed) return;
+  const online = [];
+  for (const id of client.friends) {
+    const f = byUser.get(id);
+    if (f?.authed && f.friends.has(client.user)) online.push({ user: id, name: f.name, ...where(f) });
+  }
+  send(client.ws, { t: "presence", online });
+}
+
+function tellFriendsOf(client) {
+  for (const id of client.friends) {
+    const f = byUser.get(id);
+    if (f && f !== client) sendPresence(f);
+  }
+}
+
+async function refreshToken(client, token) {
+  if (typeof token !== "string" || token.length > 4096 || token === client.token || !allowLookup(client)) return;
+  const user = await verify(token);
+  if (user?.id === client.user) client.token = token;
+}
+
+// The game changed a friendship in Supabase. Reload both sides, and tell the
+// other player to refresh their list (a new request, an accept or a removal).
+async function friendsChanged(client, withUser) {
+  if (!allowLookup(client)) return;
+  const before = new Set(client.friends);
+  await loadFriends(client);
+  const otherId = uuid(withUser);
+  const other = otherId ? byUser.get(otherId) : null;
+  if (other && other.authed) {
+    await loadFriends(other);
+    send(other.ws, { t: "friends", from: client.user, name: client.name });
+    sendPresence(client);   // now that both sides know each other
+  }
+  for (const id of new Set([...before, ...client.friends])) {
+    const f = byUser.get(id);
+    if (f && f !== other) sendPresence(f);
+  }
+}
+
+// ---------------- Parties ----------------
+// Up to PARTY_LIMIT players. Invite an online friend or anyone in your room.
+// Parties live in memory only, so a server restart ends them.
+
+function partyView(party) {
+  const members = [...party.members.entries()].map(([user, m]) => {
+    const c = byUser.get(user);
+    return { user, name: c?.name || m.name, online: !!c?.authed, ...where(c) };
+  });
+  return { t: "party", id: party.id, leader: party.leader, limit: PARTY_LIMIT, members };
+}
+
+function sendParty(party) {
+  const view = partyView(party);
+  for (const user of party.members.keys()) { const c = byUser.get(user); if (c) send(c.ws, view); }
+}
+
+function notice(user, msg) {
+  const c = byUser.get(user);
+  if (c) send(c.ws, { t: "notice", msg });
+}
+
+function invite(client, to) {
+  const target = typeof to === "string" ? byUser.get(to) : null;
+  if (!target?.authed || target === client) return notice(client.user, "That player is not online.");
+  const sameRoom = !!target.room && target.room === client.room;
+  if (!sameRoom && !(client.friends.has(target.user) && target.friends.has(client.user)))
+    return notice(client.user, "You can invite friends, or players in the same place as you.");
+  let party = parties.get(partyOf.get(client.user));
+  if (party?.members.has(target.user)) return notice(client.user, `${target.name} is already in your party.`);
+  if (party && party.members.size >= PARTY_LIMIT) return notice(client.user, "Your party is full.");
+  if (!party) {
+    party = { id: crypto.randomUUID().slice(0, 8), leader: client.user, members: new Map(), invites: new Map() };
+    party.members.set(client.user, { name: client.name, timer: null });
+    parties.set(party.id, party);
+    partyOf.set(client.user, party.id);
+  }
+  const now = Date.now();
+  for (const [u, inv] of party.invites) if (inv.until < now) party.invites.delete(u);
+  if (party.invites.size >= 8) return notice(client.user, "Wait for your invites to be answered first.");
+  party.invites.set(target.user, { from: client.user, until: now + INVITE_MS });
+  send(target.ws, { t: "invite", party: party.id, from: client.user, name: client.name, seconds: INVITE_MS / 1000 });
+  notice(client.user, `Invited ${target.name}.`);
+  sendParty(party);
+}
+
+function accept(client, partyId) {
+  const party = parties.get(partyId);
+  const inv = party?.invites.get(client.user);
+  if (!party || !inv || inv.until < Date.now()) {
+    party?.invites.delete(client.user);
+    return notice(client.user, "That invite has expired.");
+  }
+  party.invites.delete(client.user);
+  if (party.members.size >= PARTY_LIMIT) return notice(client.user, "That party is full.");
+  if (partyOf.get(client.user) === party.id) return;
+  leaveParty(client.user, "left");
+  party.members.set(client.user, { name: client.name, timer: null });
+  partyOf.set(client.user, party.id);
+  sendParty(party);
+}
+
+function decline(client, partyId) {
+  const party = parties.get(partyId);
+  const inv = party?.invites.get(client.user);
+  if (!inv) return;
+  party.invites.delete(client.user);
+  notice(inv.from, `${client.name} declined your invite.`);
+  if (party.members.size <= 1 && party.invites.size === 0) disband(party);
+  else sendParty(party);
+}
+
+function kick(client, to) {
+  const party = parties.get(partyOf.get(client.user));
+  if (!party || party.leader !== client.user || to === client.user || !party.members.has(to)) return;
+  notice(to, "You were removed from the party.");
+  leaveParty(to, "removed");
+}
+
+function promote(client, to) {
+  const party = parties.get(partyOf.get(client.user));
+  if (!party || party.leader !== client.user || !party.members.has(to)) return;
+  party.leader = to;
+  sendParty(party);
+}
+
+function leaveParty(user, why) {
+  const party = parties.get(partyOf.get(user));
+  if (!party) return;
+  const member = party.members.get(user);
+  if (member?.timer) clearTimeout(member.timer);
+  party.members.delete(user);
+  partyOf.delete(user);
+  const c = byUser.get(user);
+  if (c) send(c.ws, { t: "party", id: null });
+  if (party.members.size <= 1) {
+    for (const other of party.members.keys()) notice(other, "Your party ended.");
+    return disband(party);
+  }
+  if (party.leader === user) {
+    // The next member who is online leads.
+    const next = [...party.members.keys()].find((u) => byUser.get(u)?.authed) || party.members.keys().next().value;
+    party.leader = next;
+  }
+  const name = member?.name || "A player";
+  for (const other of party.members.keys()) notice(other, `${name} ${why === "removed" ? "was removed from" : "left"} the party.`);
+  sendParty(party);
+}
+
+function disband(party) {
+  for (const [user, m] of party.members) {
+    if (m.timer) clearTimeout(m.timer);
+    partyOf.delete(user);
+    const c = byUser.get(user);
+    if (c) send(c.ws, { t: "party", id: null });
+  }
+  parties.delete(party.id);
+}
+
+// A disconnect keeps the place for PARTY_GRACE_MS so a reconnect rejoins.
+function dropFromParty(user) {
+  const party = parties.get(partyOf.get(user));
+  if (!party) return;
+  party.invites.delete(user);
+  const member = party.members.get(user);
+  if (!member) return;
+  if (member.timer) clearTimeout(member.timer);
+  member.timer = setTimeout(() => { member.timer = null; leaveParty(user, "left"); }, PARTY_GRACE_MS);
+  if (party.leader === user) {
+    const next = [...party.members.keys()].find((u) => u !== user && byUser.get(u)?.authed);
+    if (next) party.leader = next;
+  }
+  sendParty(party);
+}
+
+function rejoinParty(client) {
+  const party = parties.get(partyOf.get(client.user));
+  if (!party) return;
+  const member = party.members.get(client.user);
+  if (member?.timer) { clearTimeout(member.timer); member.timer = null; }
+  if (member) member.name = client.name;
+  sendParty(party);
+}
+
+// Drop connections that stop answering pings, parties of one whose invites ran out
+// and player servers that stayed empty.
+setInterval(() => {
+  const now = Date.now();
+  for (const party of parties.values()) {
+    for (const [u, inv] of party.invites) if (inv.until < now) party.invites.delete(u);
+    if (party.members.size <= 1 && party.invites.size === 0) disband(party);
+  }
+  for (const world of [...servers.values()])
+    if (!world.official && world.players.size === 0 && world.emptySince && now - world.emptySince > EMPTY_MS) closeServer(world, "");
+  for (const ws of wss.clients) {
+    const client = ws.client;
+    if (!client.alive) { ws.terminate(); continue; }
+    client.alive = false;
+    ws.ping();
+  }
+}, 25_000);
+
+server.listen(PORT, () => console.log(`Listening on ${PORT}${ALLOW_GUESTS ? " (guests allowed)" : ""}`));
