@@ -108,6 +108,15 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   // either the piece's owner or inside a claim (shared bases).
   const mayEdit = (c, world, r) => override(c, world) || (authorized(world, r, c.user) && (r.owner === c.user || claimsAt(world, r).length > 0));
   const mayUse = (c, world, r) => override(c, world) || authorized(world, r, c.user);
+  // Create mode edit locks (placed.js): whoever may edit a piece may hold its lock,
+  // and nobody else removes, repairs or clears it while someone holds it.
+  placed.editable?.("build", mayEdit);
+  function busy(c, world, r) {
+    const l = placed.lockedFor?.(world, r.id, c);
+    if (!l) return false;
+    error(c, `${l.name || "Someone"} is editing this right now.`);
+    return true;
+  }
 
   function wire(r) {
     return { id: r.id, kind: r.kind, owner: r.owner || "", ownerName: r.ownerName || "", x: r.x, y: r.y, z: r.z, ry: r.ry, data: r.data || "", state: r.state || "" };
@@ -174,6 +183,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const r = placed.get(world, String(m.id || ""));
     if (!r || r.cat !== "build") return;
     if (!mayEdit(c, world, r)) return error(c, "Only players authorized here can remove this.");
+    if (busy(c, world, r)) return;
     if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
     if (KINDS[r.kind].box && (stateOf(r).items || []).length) return error(c, `Empty the ${r.kind.toLowerCase()} first.`);
     // A door comes out with its doorway.
@@ -187,6 +197,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const r = placed.get(world, String(m.id || ""));
     if (!r || r.cat !== "build") return;
     if (!mayEdit(c, world, r)) return error(c, "Only players authorized here can repair this.");
+    if (busy(c, world, r)) return;
     if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
     const s = stateOf(r), max = KINDS[r.kind].hp;
     if (s.hp >= max) return;
@@ -219,6 +230,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     while (names.length < ids.length) names.push("");
     if (m.clear === true) {
       if (!authorizedOn(r, c.user) && !override(c, world)) return error(c, "Only authorized players can clear the list.");
+      if (busy(c, world, r)) return;
       ids = []; names = [];
     } else {
       const at = ids.indexOf(c.user);
