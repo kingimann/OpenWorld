@@ -383,5 +383,11 @@ export function createPlay(ctx) {
     }
   }
 
-  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch };
+  // Staff mutes cover voice too (voice.js).
+  function isMuted(user) {
+    const until = mutes.get(user);
+    return !!until && until > Date.now();
+  }
+
+  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, isMuted };
 }

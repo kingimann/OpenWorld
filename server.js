@@ -26,6 +26,7 @@ import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
+import { createVoice } from "./voice.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
 
 const PORT = Number(process.env.PORT) || 10000;
@@ -267,6 +268,7 @@ const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), r
                              kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
 const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac });
+const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 
@@ -720,7 +722,7 @@ wss.on("connection", (ws) => {
   ws.on("pong", () => { client.alive = true; });
 
   ws.on("message", async (data, isBinary) => {
-    if (isBinary) return;
+    if (isBinary) { voice.handle(client, data); return; }   // voice frames have their own rate limit (voice.js)
     // Token bucket: 60 messages a second, bursts of 90.
     const now = Date.now();
     client.tokens = Math.min(90, client.tokens + ((now - client.last) / 1000) * 60);
@@ -762,7 +764,8 @@ wss.on("connection", (ws) => {
       byUser.set(user.id, client);
       console.log(`${client.name} signed in${client.guest ? " as a guest" : ""}`);
       send(ws, { t: "lobby", user: client.user, name: client.name, username: client.username, role: client.role, partyLimit: PARTY_LIMIT, limit: ROOM_LIMIT,
-                 protocol: PROTOCOL, community: community.hosting, guest: client.guest });
+                 protocol: PROTOCOL, community: community.hosting, guest: client.guest,
+                 voice: voice.enabled, voiceRange: voice.range });
       play.signedIn(client);   // loads saved progress
       rejoinParty(client);
       if (client.guest) sendPresence(client);   // guests have no friends or blocks
