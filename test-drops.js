@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import http from "node:http";
 import WebSocket from "ws";
 
 const procs = [];
@@ -128,6 +129,46 @@ assert(!worldFile.includes('"cat":"drop"') && !worldFile.includes('"cat": "drop"
 assert(!!(await kim2.next((m) => m.t === "item_gone", 9000)), "the items left on the ground now expire");
 st = await get("status");
 assert(st.settings.drops === "expire" && st.settings.dropMinutes === 1, "the dashboard shows the new setting");
+
+// ---- An official server on the main server (DROP_MODE=save, placed store in a stand-in Supabase) ----
+// Saved ground items come back after a restart there too, not only on player-made and player-hosted servers.
+const rows = new Map();   // stand-in placed_objects: world key -> Map id -> row
+const supa = http.createServer(async (req, res) => {
+  let raw = ""; for await (const chunk of req) raw += chunk;
+  const reply = (body) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+  const b = raw ? JSON.parse(raw) : {};
+  const world = rows.get(b.p_world) || new Map();
+  rows.set(b.p_world, world);
+  if (req.url === "/rest/v1/rpc/load_placed") return reply([...world.values()]);
+  if (req.url === "/rest/v1/rpc/save_placed") { for (const i of b.p_items) world.set(i.id, { ...i, owner_name: i.ownerName }); return reply(b.p_items.length); }
+  if (req.url === "/rest/v1/rpc/remove_placed") { for (const id of b.p_ids) world.delete(id); return reply(b.p_ids.length); }
+  reply(null);
+});
+await new Promise((ok) => supa.listen(0, "127.0.0.1", ok));
+const OFF = MAIN + 2000;
+const offEnv = { OFFICIAL_SERVERS: "Yard", DROP_MODE: "save", SUPABASE_URL: `http://127.0.0.1:${supa.address().port}`, SUPABASE_KEY: "k", SUPABASE_SECRET: "sk-test", SPAWN_POINTS: "0,0,0,0" };
+let off = await start(OFF, offEnv);
+const oli = guest("Oli", OFF);
+await oli.next((m) => m.t === "lobby");
+oli.say({ t: "join", server: "yard" });
+const ow = await oli.next((m) => m.t === "welcome");
+assert((await oli.next((m) => m.t === "world")).drops === "save", "DROP_MODE=save sets an official server's policy");
+const os0 = ow.spawn || { x: 0, y: 0, z: 0 };
+oli.say({ t: "drop", ref: 1, id: 4, a: 2, x: os0.x + 1, y: os0.y, z: os0.z });
+const oItem = (await oli.next((m) => m.t === "item")).item;
+await pause(600);   // written to the store (PLACED_FLUSH_MS)
+off.kill("SIGTERM");
+await off.exited;
+off = await start(OFF, offEnv);
+await pause(300);
+const oli2 = guest("Oli", OFF);
+await oli2.next((m) => m.t === "lobby");
+oli2.say({ t: "join", server: "yard" });
+await oli2.next((m) => m.t === "welcome");
+const oBack = await oli2.next((m) => m.t === "world");
+assert(oBack.items.some((i) => i.n === oItem.n && i.id === 4 && i.a === 2), "save: an official server's dropped items are still there after a restart");
+assert(oBack.seed === false, "save: an official server doesn't seed its starting items again on top of the restored ones");
+supa.close();
 
 for (const p of procs) p.kill("SIGKILL");
 fs.rmSync(tmp, { recursive: true, force: true });
