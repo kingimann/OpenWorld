@@ -8,6 +8,10 @@
 //   ledger. Idle players are moved to the list after AFK_MINUTES.
 // - World: items on the ground, chests, the dropped hatchet and health are
 //   shared by everyone in the same server. Optional PvP (set by the owner).
+// - Death and respawn: death bags (the dead player's pack, lootable by anyone,
+//   gone when empty or after BAG_MINUTES), one sleeping bag per player per
+//   server, respawn at a spawn point, the sleeping bag or a party member, and
+//   a few seconds of respawn protection.
 // - Saved progress: the game sends its inventory, vitals and position; the
 //   server keeps the latest and writes it to Supabase (save_player_state) when
 //   the player leaves, every few minutes, and before a restart.
@@ -22,6 +26,16 @@ const CHAT_KEEP = 20;             // messages shown to someone who joins
 const FILTER = (process.env.CHAT_FILTER || "").split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
 const HIT_DAMAGE = [8, 12, 25];   // punch, kick, hatchet
 const HIT_RANGE = [2.4, 2.6, 3.0];
+// Health the game may add on its own (regeneration, a bandage heals 40): a
+// budget that refills over time, so a hacked game can't undo PvP damage.
+const HEAL_PER_SECOND = 1;
+const HEAL_BUDGET = 50;
+const KILL_CREDIT_MS = 10_000;   // a fall or starvation soon after a hit still counts for the hitter
+const BAG_MS = (Number(process.env.BAG_MINUTES) || 10) * 60_000;   // death bags last this long
+const MAX_BAGS = 60;              // death bags lying around in one server
+const BAG_ITEMS = 80;             // stacks in one bag (8 x 10 grid)
+const SHIELD_MS = 8_000;          // respawn protection
+const DEAD_MS = 4_000;            // shortest time between a knockout and the respawn
 
 const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
 const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
@@ -53,10 +67,11 @@ export function createPlay(ctx) {
   const mutes = new Map();      // user -> until
   const reports = [];           // the latest reports, newest last (staff see them as they come in)
   let nextItem = 1;
+  let nextBag = 1;
 
   // Per-world state is kept on the world object itself.
   function stateOf(world) {
-    if (!world.play) world.play = { items: new Map(), chests: new Map(), chat: [], seeded: false, seedBy: null, seedUntil: 0, seedLeft: 0 };
+    if (!world.play) world.play = { items: new Map(), chests: new Map(), bags: new Map(), beds: new Map(), chat: [], seeded: false, seedBy: null, seedUntil: 0, seedLeft: 0 };
     return world.play;
   }
 
@@ -73,6 +88,9 @@ export function createPlay(ctx) {
       t: "world", pvp: !!world.pvp, seed: !w.seeded,
       items: [...w.items.values()],
       chests: [...w.chests.entries()].map(([c, v]) => ({ c, rev: v.rev, items: v.items })),
+      bags: [...w.bags.values()].map(bagNote),
+      bed: w.beds.get(client.user) || null,
+      shields: others.filter((c) => (c.shieldUntil || 0) > Date.now()).map((c) => ({ id: c.id, s: Math.ceil((c.shieldUntil - Date.now()) / 1000) })),
       gear: others.filter((c) => c.gear).map((c) => ({ id: c.id, ...c.gear })),
       health: others.map((c) => ({ id: c.id, hp: c.hp ?? 100 })),
       pings: others.map((c) => ({ id: c.id, ms: c.ms || 0 })),
@@ -104,6 +122,118 @@ export function createPlay(ctx) {
   // The server moved the player (spawn, respawn): the next reports may jump.
   function teleported(client) {
     ac.teleported(client);
+    if ((client.hp ?? 100) <= 0) {   // a respawn after a knockout starts at full health
+      client.hp = 100;
+      client.healAt = Date.now();
+      client.heal = HEAL_BUDGET;
+      const [world] = here(client);
+      if (world) broadcast(world, { t: "hp", id: client.id, hp: 100 }, client);
+    }
+  }
+
+  // ---------------- Death and respawn ----------------
+
+  const bagNote = (b) => ({ b: b.b, rev: b.rev, x: b.x, y: b.y, z: b.z, name: b.name, items: b.items });
+
+  // The game empties its pack into a bag where the player died. Every stack
+  // must be something the server saw them get; anything else is left out.
+  function bagDrop(client, m) {
+    const [world, w] = here(client);
+    if (!world || !Array.isArray(m.items)) return;
+    const pos = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
+    if (client.state && !ac.reach(client, "dropping a death bag", dist(pos, client.state), 6)) return;
+    const now = Date.now();
+    if (now - (client.bagAt || 0) < 3000) return ac.rate(client, "dropping death bags too fast");
+    client.bagAt = now;
+    const items = m.items.slice(0, BAG_ITEMS).map((i) => cleanItem(i)).filter(Boolean)
+      .filter((i) => ac.spend(client, i.id, i.a, "death bag") && (i.inner || []).every((j) => ac.spend(client, j.id, j.a, "death bag")));
+    const ref = int(m.ref, 0, 1e9, 0);
+    if (!items.length) return send(client.ws, { t: "bag", b: "", ref, refused: true });
+    const bag = { b: "b" + (nextBag++).toString(36), rev: 1, ...pos, name: `${client.name}'s bag`, owner: client.user, items, until: now + BAG_MS };
+    w.bags.set(bag.b, bag);
+    if (w.bags.size > MAX_BAGS) removeBag(world, w, w.bags.keys().next().value);
+    broadcast(world, { t: "bag", ...bagNote(bag), by: client.id, ref });
+  }
+
+  // Taking from or putting into a bag works like a chest (rev, item ledger).
+  function bagSet(client, m) {
+    const [world, w] = here(client);
+    if (!world || !Array.isArray(m.items)) return;
+    const bag = w.bags.get(String(m.b || ""));
+    if (!bag) return send(client.ws, { t: "bag_gone", b: String(m.b || "") });
+    const refuse = () => send(client.ws, { t: "bag", ...bagNote(bag), refused: true });
+    if (int(m.rev, 0, 1e9, -1) !== bag.rev) return refuse();
+    if (client.state && !ac.reach(client, "using a bag", dist(bag, client.state), 4)) return refuse();
+    const items = m.items.slice(0, BAG_ITEMS).map((i) => cleanItem(i)).filter(Boolean);
+    const delta = new Map();
+    const count = (list, sign) => { for (const i of list) { delta.set(i.id, (delta.get(i.id) || 0) + sign * i.a); for (const j of i.inner || []) delta.set(j.id, (delta.get(j.id) || 0) + sign * j.a); } };
+    count(items, 1); count(bag.items, -1);
+    for (const [id, n] of delta) if (n > 0 && !ac.spend(client, id, n, "store in a bag")) return refuse();
+    for (const [id, n] of delta) if (n < 0) ac.gained(client, id, -n);
+    touch(client);
+    if (!items.length) return removeBag(world, w, bag.b);
+    bag.items = items;
+    bag.rev++;
+    broadcast(world, { t: "bag", ...bagNote(bag), by: client.id });
+  }
+
+  function removeBag(world, w, b) {
+    if (!w.bags.delete(b)) return;
+    broadcast(world, { t: "bag_gone", b });
+  }
+
+  // One sleeping bag per player in each server; placing another moves it.
+  function bed(client, m) {
+    const [world, w] = here(client);
+    if (!world) return;
+    if (m.remove === true) { w.beds.delete(client.user); return send(client.ws, { t: "bed", bed: null }); }
+    const pos = { set: true, x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)), h: round(num(m.h, 360)) };
+    if (client.state && !ac.reach(client, "placing a sleeping bag", dist(pos, client.state), 4)) return send(client.ws, { t: "bed", bed: w.beds.get(client.user) || null });
+    w.beds.set(client.user, pos);
+    send(client.ws, { t: "bed", bed: pos });
+  }
+
+  // Where a respawn should put the player when they picked a place (server.js
+  // falls back to a spawn point when this returns null).
+  function respawnSpot(client, world, m) {
+    const w = stateOf(world);
+    if (m?.at === "bed") {
+      const b = w.beds.get(client.user);
+      if (b) return { x: b.x, y: b.y + 0.05, z: b.z, h: b.h, near: "bed" };
+      notice(client.user, "Your sleeping bag is gone. You woke at a spawn point.");
+    }
+    if (m?.at === "party") {
+      const party = parties.get(partyOf.get(client.user));
+      const mates = party ? [...party.members.keys()].map((u) => byUser.get(u))
+        .filter((c) => c && c !== client && c.room === world.id && c.state && (c.hp ?? 100) > 0) : [];
+      const mate = mates.find((c) => c.user === party.leader) || mates[0];
+      if (mate) {
+        const a = Math.random() * Math.PI * 2;
+        return { x: round(mate.state.x + Math.sin(a) * 1.5), y: mate.state.y, z: round(mate.state.z + Math.cos(a) * 1.5), h: mate.state.h, near: "party" };
+      }
+      notice(client.user, "No one from your party is up in this server. You woke at a spawn point.");
+    }
+    return null;
+  }
+
+  // Milliseconds until a knocked-out player may respawn (0: now).
+  function respawnWait(client) {
+    if ((client.hp ?? 100) > 0 || !client.downAt) return 0;
+    return Math.max(0, DEAD_MS - (Date.now() - client.downAt));
+  }
+
+  // After the respawn: a few seconds when no one can hurt them (ends early if they attack).
+  function respawned(client) {
+    const [world] = here(client);
+    client.downAt = 0;
+    client.shieldUntil = Date.now() + SHIELD_MS;
+    if (world) broadcast(world, { t: "shield", id: client.id, s: SHIELD_MS / 1000 });
+  }
+
+  function unshield(client, world) {
+    if (!client.shieldUntil) return;
+    client.shieldUntil = 0;
+    broadcast(world, { t: "shield", id: client.id, s: 0 });
   }
 
   function touch(client) {
@@ -271,28 +401,66 @@ export function createPlay(ctx) {
     broadcast(world, { t: "gear", id: client.id, ...(client.gear || { g: 0 }) }, client);
   }
 
+  // Health reports from the game (hunger, thirst, falls, food, bandages).
+  // The server keeps the real number: drops are taken as they come, rises
+  // only out of the heal budget. A report the server corrects is sent back.
   function health(client, m) {
     const hp = int(Math.round(Number(m.hp)), 0, 100, null);
-    if (hp === null || hp === client.hp) return;
-    client.hp = hp;
     const [world] = here(client);
-    if (world) broadcast(world, { t: "hp", id: client.id, hp }, client);
+    if (hp === null || hp === client.hp) return;
+    const now = Date.now();
+    const before = client.hp ?? 100;
+    if (before <= 0) return;   // down until the respawn resets it
+    let next = hp;
+    if (hp > before) {
+      client.heal = Math.min(HEAL_BUDGET, (client.heal ?? HEAL_BUDGET) + (now - (client.healAt || now)) / 1000 * HEAL_PER_SECOND);
+      client.healAt = now;
+      next = Math.min(hp, before + Math.floor(client.heal));
+      client.heal -= next - before;
+      if (next < hp) send(client.ws, { t: "hp_fix", hp: next });
+    }
+    if (next === before) return;
+    client.hp = next;
+    if (world) broadcast(world, { t: "hp", id: client.id, hp: next }, client);
+    if (next <= 0 && world) {
+      const credit = client.lastHitBy && now - (client.lastHitAt || 0) < KILL_CREDIT_MS ? world.players.get(client.lastHitBy) : null;
+      downed(world, client, credit);
+    }
   }
 
-  // PvP hits, only on servers whose owner turned PvP on. The server checks
-  // range and timing; the player who was hit applies the damage.
+  function downed(world, victim, by) {
+    victim.lastHitBy = null;
+    victim.downAt = Date.now();
+    victim.shieldUntil = 0;
+    broadcast(world, { t: "downed", id: victim.id, name: victim.name, by: by?.id || "", byName: by?.name || "" });
+    console.log(`${victim.name} was knocked out${by ? ` by ${by.name}` : ""} in ${world.name}`);
+  }
+
+  // PvP hits, only on servers whose owner turned PvP on. The game says what
+  // its blow reached; the server checks range and timing, applies the damage
+  // to the health it keeps, and tells the victim (hurt, with the new health),
+  // everyone else (hp) and, at zero, the whole server (downed).
   function hit(client, m) {
     const [world] = here(client);
     if (!world?.pvp) return;
     const target = world.players.get(String(m.id || ""));
     const k = int(m.k, 0, 2, 0);
-    if (!target || target === client || !client.state || !target.state || (target.hp ?? 100) <= 0) return;
+    if (!target || target === client || !client.state || !target.state) return;
+    if ((client.hp ?? 100) <= 0 || (target.hp ?? 100) <= 0) return;   // the downed can't hit or be hit
     const now = Date.now();
+    if ((target.shieldUntil || 0) > now) return send(client.ws, { t: "shield", id: target.id, s: Math.ceil((target.shieldUntil - now) / 1000) });
+    unshield(client, world);   // attacking ends your own protection
     if (now - (client.hitAt || 0) < 450) return ac.rate(client, "hitting faster than a swing");
     if (!ac.reach(client, "hitting a player", dist(client.state, target.state), HIT_RANGE[k] + 1)) return;
     client.hitAt = now;
     touch(client);
-    send(target.ws, { t: "hurt", by: client.id, name: client.name, dmg: HIT_DAMAGE[k], k });
+    const dmg = HIT_DAMAGE[k];
+    target.hp = Math.max(0, (target.hp ?? 100) - dmg);
+    target.lastHitBy = client.id;
+    target.lastHitAt = now;
+    send(target.ws, { t: "hurt", by: client.id, name: client.name, dmg, k, hp: target.hp });
+    broadcast(world, { t: "hp", id: target.id, hp: target.hp }, target);
+    if (target.hp <= 0) downed(world, target, client);
   }
 
   // ---------------- Ping ----------------
@@ -362,6 +530,8 @@ export function createPlay(ctx) {
         else if (idle > AFK_MS - 60_000 && !c.afkWarned) { c.afkWarned = true; notice(c.user, "You seem to be away. Move within a minute to stay in this server."); }
       }
       if (list.length > 1) broadcast(world, { t: "pings", list });
+      const w = world.play;
+      if (w) for (const bag of [...w.bags.values()]) if (bag.until < now) removeBag(world, w, bag.b);
     }
   }, 5000);
 
@@ -380,8 +550,11 @@ export function createPlay(ctx) {
       case "hp": return health(client, m);
       case "hit": return hit(client, m);
       case "save": return keep(client, m);
+      case "bag_drop": return bagDrop(client, m);
+      case "bag_set": return bagSet(client, m);
+      case "bed": return bed(client, m);
     }
   }
 
-  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch };
+  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned };
 }
