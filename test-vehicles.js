@@ -3,7 +3,8 @@
 // that only go down, seats freed on knock-down, respawn and disconnect,
 // veh_all on arrival, the per-server cap and the raised player speed limit
 // while seated. Then (v2) the horn, run-overs (veh_hit) and empty vehicles
-// pushed by players on foot.
+// pushed by players on foot. Round 3: van/police/bicycle seats, the siren
+// (sr), pushes by a driver, veh_fuel and veh_repair (veh_state).
 import { spawn } from "node:child_process";
 import WebSocket from "ws";
 
@@ -324,7 +325,7 @@ await report(jon, "u1", 4, 2, { k: 2, qy: 1, qw: 0 });
 const made = await ivy.next(isPush("u1", jon.id));
 assert(made.k === 2 && close(made.x, 4) && close(made.z, 2) && made.qy === 1 && made.hp === 100 && made.fu === 100,
        "pushing an unknown vehicle creates it from the report (with its kind)");
-await report(jon, "u2", 4, 2, { k: 5 });
+await report(jon, "u2", 4, 2, { k: 6 });
 await report(jon, "u3", 40, 0, { k: 0 });
 assert(await ivy.none((m) => m.t === "veh" && (m.id === "u2" || m.id === "u3"), 300), "an unknown vehicle with a bad kind or far from the pusher is not created");
 const kim = await joiner("Kim", arena);
@@ -339,6 +340,112 @@ await report(ivy, "u1", 4.5, 2);
 assert(!!(await hal.next(isPush("u1", ivy.id))), "a pusher who leaves the server frees the vehicle at once");
 
 for (const c of [hal, ivy, kim]) c.ws.close();
+
+// ==== Round 3: new kinds, siren, driver pushes, fuel, repairs ====
+const lea = await joiner("Lea", arena);
+const max = await joiner("Max", arena);
+const ned = await joiner("Ned", arena);
+const isState = (id, pid) => (m) => m.t === "veh_state" && m.id === id && (!pid || m.pid === pid);
+await place(lea, 100, 0);
+await place(max, 100, 6);
+await place(ned, 130, 0);
+
+// ---- New kinds and their seats ----
+lea.say({ t: "veh_enter", id: "bc1", k: 5, seat: 1, x: 101, y: 0, z: 0 });
+assert(/seat/.test((await lea.next(isVeh("veh_deny", "bc1"))).msg), "a bicycle (k 5) has no seat 1");
+lea.say({ t: "veh_enter", id: "vn1", k: 3, seat: 2, x: 100, y: 0, z: 4 });
+assert((await ned.next(isVeh("veh_enter", "vn1", lea.id))).seat === 2, "a van (k 3) has a seat 2");
+lea.say({ t: "veh_exit", id: "vn1" });
+await ned.next(isVeh("veh_exit", "vn1", lea.id));
+max.say({ t: "veh_enter", id: "pc1", k: 4, seat: 3, x: 102, y: 0, z: 0 });
+assert((await ned.next(isVeh("veh_enter", "pc1", max.id))).seat === 3, "a police car (k 4) has a seat 3");
+max.say({ t: "veh_exit", id: "pc1" });
+await ned.next(isVeh("veh_exit", "pc1", max.id));
+
+// ---- Siren ----
+lea.say({ t: "veh_enter", id: "pc1", k: 4, seat: 0, x: 0, y: 0, z: 0 });
+await ned.next(isVeh("veh_enter", "pc1", lea.id));
+await report(lea, "pc1", 102, 0, { sr: 1, e: 1, fu: 10 });
+const siren = await ned.next(isVeh("veh", "pc1"));
+assert(siren.sr === 1 && siren.fu === 10, "the driver's siren flag (sr) is relayed");
+await report(lea, "pc1", 102, 0, {});
+assert((await ned.next(isVeh("veh", "pc1"))).sr === 1, "a report without sr keeps the siren on");
+
+// ---- A driver pushes another empty vehicle ----
+await report(lea, "vn1", 100.5, 4, { vx: 1, hp: 5, fu: 5, sr: 1, e: 1 });
+const shove = await ned.next(isPush("vn1", lea.id));
+assert(close(shove.x, 100.5) && shove.k === 3 && shove.hp === 100 && shove.fu === 100 && shove.sr === 0 && shove.e === 0,
+       "a driver pushes a parked vehicle near their own: push 1, hp/fu/e/sr kept");
+await report(lea, "uk9", 104, 3, { k: 0 });
+assert((await ned.next(isPush("uk9", lea.id))).k === 0, "a driver's push can create an unknown vehicle from k");
+
+// ---- Fuel ----
+lea.say({ t: "veh_fuel", id: "pc1", fu: 100 });
+const fill = await ned.next(isState("pc1", lea.id));
+assert(close(fill.fu, 30) && fill.hp === 100 && close((await lea.next(isState("pc1"))).fu, 30),
+       "the first refuel adds at most 20, veh_state goes to everyone (sender too)");
+await pause(60);
+lea.say({ t: "veh_fuel", id: "pc1", fu: 100 });
+const fill2 = await ned.next(isState("pc1", lea.id));
+assert(fill2.fu > 30.5 && fill2.fu < 33, "fuel rises at most 20 per second (" + fill2.fu + ")");
+await pause(500);
+lea.say({ t: "veh_fuel", id: "pc1", fu: 100 });
+const fill3 = await ned.next(isState("pc1", lea.id));
+assert(fill3.fu - fill2.fu > 8 && fill3.fu - fill2.fu < 13, "half a second later about 10 more (" + (fill3.fu - fill2.fu).toFixed(2) + ")");
+lea.say({ t: "veh_fuel", id: "pc1", fu: 5 });
+assert(await ned.none(isState("pc1")), "a refuel never lowers fuel");
+max.say({ t: "veh_fuel", id: "pc1", fu: 100 });
+assert(await ned.none(isState("pc1")), "a player on foot more than 6 m away cannot refuel");
+await place(max, 102, 5);
+max.say({ t: "veh_fuel", id: "pc1", fu: 100 });
+assert((await ned.next(isState("pc1"))).pid === max.id, "a player on foot within 6 m refuels (pid)");
+await report(lea, "pc1", 102.3, 0, { vx: 5 });
+await ned.next(isVeh("veh", "pc1"));
+lea.say({ t: "veh_fuel", id: "pc1", fu: 100 });
+assert(await ned.none(isState("pc1")), "a moving vehicle (>= 1.5 m/s) cannot be refuelled");
+max.say({ t: "veh_enter", id: "bc1", k: 5, seat: 0, x: 103, y: 0, z: 5 });
+await ned.next(isVeh("veh_enter", "bc1", max.id));
+await report(max, "bc1", 103, 5, { fu: 50 });
+await ned.next(isVeh("veh", "bc1"));
+max.say({ t: "veh_fuel", id: "bc1", fu: 100 });
+assert(await ned.none(isState("bc1")), "bicycles ignore veh_fuel");
+max.say({ t: "veh_exit", id: "bc1" });
+await ned.next(isVeh("veh_exit", "bc1", max.id));
+
+// ---- Push range is measured from the driver's vehicle ----
+await pause(300);
+await report(lea, "pc1", 113, 0, { hp: 40 });
+await ned.next(isVeh("veh", "pc1"));
+await report(lea, "vn1", 101, 4);
+assert(await ned.none(isVeh("veh", "vn1")), "a driver more than 10 m (from their vehicle) away cannot push");
+
+// ---- Repairs ----
+lea.say({ t: "veh_repair", id: "pc1" });
+assert(await ned.none(isState("pc1")), "a seated player cannot repair");
+lea.say({ t: "veh_exit", id: "pc1" });
+await ned.next(isVeh("veh_exit", "pc1", lea.id));
+lea.clear();   // the refuels above
+ned.say({ t: "veh_repair", id: "pc1" });
+assert(await ned.none(isState("pc1")), "a player more than 5 m away cannot repair");
+await place(ned, 113, 3);
+ned.say({ t: "veh_repair", id: "pc1" });
+const fixed = await lea.next(isState("pc1", ned.id));
+assert(fixed.hp === 75 && close((await ned.next(isState("pc1"))).hp, 75), "a repair on foot adds 35 hp, veh_state to everyone");
+ned.say({ t: "veh_repair", id: "pc1" });
+assert(await lea.none(isState("pc1")), "one repair per 3 s per player");
+await place(max, 114, 2);
+max.say({ t: "veh_repair", id: "pc1" });
+assert((await lea.next(isState("pc1", max.id))).hp === 100, "another player can repair at once; hp stops at 100");
+ned.say({ t: "veh_repair", id: "nope1" });
+assert(await lea.none((m) => m.t === "veh_state"), "unknown ids are ignored");
+
+const oli = await joiner("Oli", arena);
+const pc1 = oli.all.list.find((v) => v.id === "pc1");
+const vn1 = oli.all.list.find((v) => v.id === "vn1");
+assert(pc1 && pc1.k === 4 && pc1.sr === 1 && pc1.seats.length === 4 && pc1.hp === 100 && pc1.fu > 50 && vn1 && vn1.seats.length === 3 && vn1.sr === 0,
+       "veh_all carries sr, the new kinds' seats and repaired/refuelled state");
+for (const c of [lea, max, ned, oli]) c.ws.close();
+
 for (const p of procs) p.kill("SIGKILL");
 console.log("All vehicle checks passed");
 process.exit(0);
