@@ -751,6 +751,11 @@ export function createPlay(ctx) {
     if (client.ws.readyState !== client.ws.OPEN) return;
     const saved = data && typeof data === "object" ? data : null;
     if (saved) { ac.loadedPack(client, packCounts(saved)); ctx.loaded?.(client, saved); }   // quests.js: rewards already paid
+    // The loaded save is the starting point until the game sends its own: the
+    // purse is the server's (cash drops, pickups, bank, shops), so a change to it
+    // is written even if the game never saves. Otherwise cash put in a bank or
+    // dropped for someone else came back with the old purse at the next sign-in.
+    if (!client.save) client.save = saved ? { ...saved } : {};
     shop.signedIn(client, saved);   // the coin purse (shop.js)
     needs.signedIn(client, saved);   // hunger and thirst (needs.js)
     send(client.ws, { t: "saved", data: saved });

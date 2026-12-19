@@ -291,6 +291,18 @@ sam.ws.close();
 await pause(400);
 assert(lastSave?.hp === 70 && lastSave.ids[0] === 5, "progress is written to Supabase when the player leaves");
 assert(lastSave?.amounts?.[0] === 3, "a save holding items the player never had is not kept");
+// The purse is the server's: a cash drop is written even when the game never sends a save
+// (otherwise the cash came back at the next sign-in while someone else kept it).
+lastSave = null;
+const moP = client({ t: "hello", token: "tok-mo", v: 2, room: "purse-yard" });
+const moWelcome = await moP.next((m) => m.t === "welcome");
+const moStart = (await moP.next((m) => m.t === "wallet")).coins;
+const ms = moWelcome.spawn;
+moP.say({ t: "drop", ref: 1, id: 45, a: 5, x: ms.x, y: ms.y, z: ms.z });
+await moP.next((m) => m.t === "item" && m.item.id === 45);
+moP.ws.close();
+await pause(400);
+assert(lastSave?.coins === moStart - 5 && !lastSave.ids, "a cash drop is saved without a save from the game (new account: only the purse is written)");
 
 // ---- Player-hosted servers ----
 const HOST = PORT + 1000;

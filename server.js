@@ -483,7 +483,7 @@ for (const name of OFFICIAL) {
   if (!title) continue;
   if (!HOSTING) {
     const world = newServer({ name: title, max: ROOM_LIMIT, official: true, map: cleanMap(OFFICIAL_MAPS.get(title) ?? OFFICIAL_MAPS.get(name)) });
-    placed.ready(world).catch(() => {}).then(() => settleSeed(world, null));
+    placed.ready(world).catch(() => {}).then(() => { settleSeed(world, null); play.restoreDrops(world); });   // the seed, then saved dropped items (DROP_MODE=save, drops.js)
     continue;
   }
   // A player-hosted server's one world keeps the id it got on its first start
