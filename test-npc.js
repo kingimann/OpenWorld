@@ -107,8 +107,10 @@ assert((await ann.next((m) => m.t === "npc_own" && m.id === "wild/deer")).owner 
 const up = await ben.next((m) => m.t === "npc_up", 5000);
 assert(up.id === "wild/deer", "a down NPC gets back up after NPC_RESPAWN_SECONDS");
 
-// ---- Weapons on NPCs (this server has no weapons.js: melee by the table only) ----
+// ---- Weapons on NPCs (weapons.js checks the drawn weapon, swing time and reach) ----
 await pause(500);
+ben.say({ t: "arm", w: "18d6904e45d13b94" });   // the machete, drawn
+await pause(100);
 ben.say({ t: "npc_hit", id: "wild/boar", k: 10, w: "18d6904e45d13b94", max: 100 });   // machete
 const mh = await ann.next((m) => m.t === "npc_hp" && m.id === "wild/boar");
 assert(mh.hp === 70 && mh.k === 10, "a machete takes 30 off an NPC");
@@ -116,7 +118,7 @@ ben.say({ t: "npc_hit", id: "wild/boar", k: 10, w: "18d6904e45d13b94" });
 assert(await ann.none((m) => m.t === "npc_hp" && m.id === "wild/boar"), "a second machete swing straight away is refused");
 await pause(900);
 ben.say({ t: "npc_hit", id: "wild/boar", k: 11, w: "4013a010fe11cbc5" });
-assert(await ann.none((m) => m.t === "npc_hp" && m.id === "wild/boar"), "without weapons.js shots can't be checked, so they deal nothing");
+assert(await ann.none((m) => m.t === "npc_hp" && m.id === "wild/boar"), "a shot with no shot message before it deals nothing");
 ben.say({ t: "npc_hit", id: "wild/boar", k: 10, w: "4013a010fe11cbc5" });
 assert(await ann.none((m) => m.t === "npc_hp" && m.id === "wild/boar"), "a pistol isn't a melee weapon");
 

@@ -140,6 +140,8 @@ sam.say({ t: "build_repair", id: wall.id });
 assert(/moments ago/.test((await err(sam)).msg), "a piece can't be repaired right after a hit");
 // Weapons from the weapon slots (weapon-table.js): melee by its pieces factor, shots never.
 await pause(500);
+sam.say({ t: "arm", w: "90b8b1764e0eb970" });   // weapons.js only takes hits from the drawn weapon
+await pause(100);
 sam.say({ t: "build_hit", id: wall.id, k: 10, w: "90b8b1764e0eb970" });   // crowbar: 24 x 1.5
 assert(JSON.parse((await ann.next((m) => m.t === "build_state" && m.id === wall.id)).state).hp === 339, "a crowbar pries 36 off a wall");
 await pause(900);

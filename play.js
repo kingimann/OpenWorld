@@ -84,7 +84,8 @@ export function createPlay(ctx) {
   const reports = [];           // the latest reports, newest last (staff see them as they come in)
   let nextItem = 1;
   const shop = createShop({ send, ac, here, touch });   // shops and the coin purse (shop.js)
-  const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE });
+  const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE,
+                            weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) });   // weapon hits on NPCs (weapons.js)
   const weapons = createWeapons({ send, broadcast, ac, here, touch });   // drawn weapons, shots and weapon hits (weapons.js)
   let nextBag = 1;
 
