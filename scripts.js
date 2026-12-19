@@ -42,10 +42,16 @@ export const NODE_TYPES = {
   SignText: [3, 1], Spawn: [3, 2], Destroy: [2, 1], Sound: [3, 1], Notify: [5, 1], Give: [4, 1], Send: [2, 1], Log: [2, 1],
   QuestProgress: [4, 1], StartQuest: [3, 1], QuestActive: [1, 1], QuestDone: [1, 1],
   OnUIButton: [2, 2], ShowUI: [4, 1], HideUI: [4, 1], SetUIText: [4, 1], SetUIValue: [4, 1], SetUIVisible: [4, 1], GetUIValue: [2, 1], GetUIText: [2, 1],
+  // Sounds and animations (Assets/Studio/Media/MediaNodes.cs, media.js)
+  PlayEmitter: [2, 1], StopEmitter: [3, 1], SetEmitterVolume: [4, 1], PlaySoundAt: [4, 1], EmitterPlaying: [1, 1],
+  PlayAnim: [3, 1], StopAnim: [3, 1], SetAnimSpeed: [3, 1], OnAnimEvent: [2, 2], AnimPlaying: [1, 1], AnimTime: [1, 1],
+  // Lights & FX (the game's Placeables/PlaceNodes.cs)
+  LightOn: [3, 1], LightColor: [3, 1], LightBrightness: [3, 1], LightIsOn: [1, 1], EmitterOn: [3, 1], EmitterRate: [3, 1], EmitterColor: [3, 1], EmitBurst: [3, 1],
+  OnUIChanged: [2, 3], OnUITimerDone: [2, 1], SetUIOptions: [4, 1], AddUIItem: [4, 1], SetUIColor: [4, 1], PlayUIAnim: [4, 1], StartUITimer: [4, 1], StopUITimer: [3, 1],
 };
 export const PROP_KINDS = ["Block", "Door", "Plate", "Lamp", "Crate", "Sign", "Pillar", "Ball"];
 export const GIVE_ITEMS = ["Water flask", "Apple", "Herb sprig", "Firewood", "Stone", "Bandage roll", "Lantern", "Compass", "Twine", "Wooden torch"];
-const EVENTS = { interact: "OnInteract", enter: "OnEnter", exit: "OnExit", hit: "OnHit", ui: "OnUIButton" };
+const EVENTS = { interact: "OnInteract", enter: "OnEnter", exit: "OnExit", hit: "OnHit", ui: "OnUIButton", anim: "OnAnimEvent" };
 
 const LIMITS = {
   json: 48 * 1024, nodes: 200, links: 400, notes: 40, vars: 32, values: 8, text: 200, name: 32,
@@ -304,7 +310,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     const t = s && s.things.get(m.id);
     if (!t || !Object.hasOwn(EVENTS, m.ev)) return;
     if (!allowed(c, "event", 10, 20)) return;
-    if (m.ev !== "ui" && c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > 80) return;   // far away: ignore (UI buttons work from anywhere)
+    if (m.ev !== "ui" && m.ev !== "anim" && c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > 80) return;   // far away: ignore (UI buttons and animation events work from anywhere)
     const listens = t.graph && (m.ev === "ui" ? /"OnUI(Button|Changed)"/.test(t.graph) : t.graph.includes(`"${EVENTS[m.ev]}"`));
     if (!listens) return;
     const amount = m.ev === "hit" ? Math.max(0, Math.min(50, Number(m.amount) || 0))

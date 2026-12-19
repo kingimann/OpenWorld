@@ -11,7 +11,10 @@
 // Checks:
 //   movement   speed, teleports and flying (staying high in the air)
 //   reach      grabbing items, using chests and hitting from too far away
-//   rate       hitting faster than the swing allows, message floods, bad messages
+//   rate       hitting faster than the swing allows, firing faster than the
+//              weapon allows (weapons.js), message floods, bad messages
+//   weapon     hits with a weapon that isn't drawn, with no shot before them
+//              or with more pellets than the shot had (weapons.js)
 //   items      a ledger per player: items dropped or stored must have been picked
 //              up, taken from a chest or part of the starting kit or saved pack
 //   integrity  light reports from the game itself (time scale, debugger)
@@ -37,7 +40,7 @@ const LOG_KEEP = 500;
 const STARTER = env("AC_STARTER_ALLOWANCE", 12);   // of each item, covers the starting pack
 
 // Points per kind of violation.
-const WEIGHT = { speed: 1, teleport: 4, fly: 2, reach: 2, rate: 1, flood: 1, malformed: 1, items: 5, integrity: 2 };
+const WEIGHT = { speed: 1, teleport: 4, fly: 2, reach: 2, rate: 1, flood: 1, malformed: 1, items: 5, integrity: 2, weapon: 3 };
 
 export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickOut, secretRpc }) {
   const log = [];

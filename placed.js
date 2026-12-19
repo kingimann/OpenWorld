@@ -116,10 +116,14 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     mark(world, id, false);
     return r;
   }
+  // Modules that keep data about other modules' objects (components.js) hear when one goes.
+  const dropHooks = [];
+  const onDrop = (fn) => { if (typeof fn === "function") dropHooks.push(fn); };
   function drop(world, id) {
     if (!mapOf(world).delete(id)) return false;
     world.placedLocks?.delete(id);
     mark(world, id, true);
+    for (const fn of dropHooks) { try { fn(world, id); } catch (e) { console.error(`onDrop: ${e.message}`); } }
     return true;
   }
   function meta(world, key, value) {
@@ -243,5 +247,5 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     return false;
   }
 
-  return { keyOf, ready, list, get, put, setState, drop, meta, snapshot, keeperOf, handle, flushAll, editable, lockedFor, sweep };
+  return { keyOf, ready, list, get, put, setState, drop, meta, snapshot, keeperOf, handle, flushAll, editable, lockedFor, sweep, onDrop };
 }

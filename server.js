@@ -31,8 +31,14 @@ import { createSky } from "./sky.js";
 import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
 import { createUI } from "./ui.js";
+import { createComponents } from "./components.js";
+import { createMedia } from "./media.js";
+import { createFX } from "./fx.js";
+import { createPrefabs } from "./prefabs.js";
 import { createBuild } from "./build.js";
 import { createModels } from "./models.js";
+import { createMaterials, checkMaterial, hasImage } from "./materials.js";
+import { createTerrain } from "./terrain.js";
 import { createAntiCheat } from "./anticheat.js";
 import { createVoice } from "./voice.js";
 import { createProgress, TAPPED } from "./progress.js";
@@ -311,12 +317,18 @@ async function secretCall(fn, body) {
   return res.status === 204 ? null : res.json();
 }
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
-const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui"] });
+const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui", "fx", "anim"] });
 const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items) });
 const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
-const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
+const components = createComponents({ servers, send, broadcast, rank, ac, placed });   // components, tags and layers on placed objects (components.js)
+const media = createMedia({ servers, send, broadcast, rank, placed });   // player-made sounds and animations (media.js)
+const fx = createFX({ servers, send, broadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
+const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
+const models = createModels({ servers, send, broadcast, rank, placed, checkMaterial, hasImage: (world, id) => hasImage(placed, world, id) });   // player-made 3D models (models.js)
+const materials = createMaterials({ servers, send, broadcast, rank, placed });   // player materials, paint and images (materials.js)
+const terrain = createTerrain({ servers, send, broadcast, rank, placed });   // player-shaped ground (terrain.js)
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
 const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
@@ -958,7 +970,13 @@ wss.on("connection", (ws) => {
         if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
         if (client.room && build.handle(client, m)) return;   // base building (build.js)
         if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
+        if (client.room && components.handle(client, m)) return;   // components, tags, layers, shared physics (components.js)
+        if (client.room && media.handle(client, m)) return;   // player-made sounds and animations (media.js)
+        if (client.room && fx.handle(client, m)) return;   // lights, emitters and empties (fx.js)
+        if (client.room && prefabs.handle(client, m)) return;   // prefab instances (prefabs.js)
         if (client.room && models.handle(client, m)) return;   // player-made 3D models (models.js)
+        if (client.room && materials.handle(client, m)) return;   // player materials, paint and images (materials.js)
+        if (client.room && terrain.handle(client, m)) return;   // player-shaped ground (terrain.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         if (vehicles.handle(client, m)) return;   // veh_enter, veh_exit, veh (vehicles.js)
         if (sky.handle(client, m)) return;   // sky_set, sky_get (sky.js)
