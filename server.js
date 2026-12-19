@@ -24,6 +24,7 @@ import crypto from "node:crypto";
 import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
+import { createQuests } from "./quests.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
@@ -266,7 +267,10 @@ async function secretRpc(fn, body) {
 const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), rank, leaveServer: (c, why, reason) => leaveServer(c, why, reason),
                              kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
 const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
-                          leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac });
+                          leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac,
+                          loaded: (c, saved) => quests.loaded(c, saved) });
+// Quest rewards (paid once, into the anti-cheat ledger) and party quest progress (quests.js).
+const quests = createQuests({ byUser, parties, partyOf, send, ac });
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 
@@ -823,6 +827,7 @@ wss.on("connection", (ws) => {
       case "party_kick": return kick(client, m.to);
       case "party_lead": return promote(client, m.to);
       default:
+        if (quests.handle(client, m)) return;   // quest rewards, party quests; stamps saves (quests.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         return play.handle(client, m);   // chat, ping, world items, chests, health, saves (play.js)
       case "party_cancel": return cancelInvite(client, m.to);

@@ -25,3 +25,13 @@ The server runs the server list and every server (world) in memory: players sign
 - **Anti-cheat (`anticheat.js`).** The server checks movement speed, teleports and flying, reach for pickups, chests and hits, attack and drop rates, message floods and unreadable messages, and keeps an item ledger so nobody can drop, store or save items they never had. Each finding adds points that decay over time; at `AC_WARN` (10) the player is warned, at `AC_KICK` (25) removed from the server, at `AC_BAN` (50) or after `AC_KICKS_TO_BAN` (3) kicks in 10 minutes banned for `AC_BAN_MINUTES` (60). Staff online get `ac_alert`; `ac_log` and `ac_pardon` are staff messages. Bans and the log go to Supabase via `system_ban` / `log_violation` when `SUPABASE_SECRET` is set. Tuning: `AC_ENABLED` (1), `AC_SPEED` (9 m/s), `AC_CLIMB` (7), `AC_FLY_HEIGHT` (6 m), `AC_FLY_SECONDS` (2.5), `AC_DECAY_SECONDS` (10), `AC_EXEMPT_RANK` (2 = admins and the owner are not checked), `AC_STARTER_ALLOWANCE` (12 of each item for the starting pack).
 - **Player-hosted servers (`community.js`).** Anyone can run this server on their own machine with `host-server.bat` (or `MASTER_URL=https://<main server> PUBLIC_URL=wss://<their address>/ws HOST_NAME=... npm start`). It announces itself to the main server every 30 seconds and shows in the list as "Player-hosted"; the game connects to it directly. `HOST_OWNER` (username) owns it, `HOST_PASSWORD`, `HOST_PVP=1` and `HOST_REGION` are optional. The main server only lists hosts whose address answers `/health` with the matching key, refuses private addresses (unless `COMMUNITY_ALLOW_LOCAL=1`), caps them at `COMMUNITY_LIMIT` (200) and 3 per address, and drops them 90 seconds after the last announce.
 - Saved progress and anti-cheat records need `Supabase/gameplay.sql` (run after `friends.sql`).
+
+## Quests
+
+`quests.js` checks quest rewards and relays party quest progress. It reads `quests.json`, which must stay in step with the game's `Assets/Studio/Resources/StudioQuests.json`.
+
+- `quest_claim {q}`: the game asks for a finished quest's reward. The server pays each quest once per account (repeatable quests after their cooldown), at most 6 claims a minute, adds the reward to the anti-cheat item ledger so the items can be dropped and saved, and replies `quest_reward {q, ok, why}`.
+- Paid quests are stamped into every saved player state (`data.quests`), so a reward can't be claimed again in a later session.
+- `quest_progress {q, o, n}` (party quests only) and `quest_share {q}` are relayed to party members in the same server, skipping blocked players.
+
+`npm test` runs `test-quests.js` too.
