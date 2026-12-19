@@ -30,6 +30,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { SETTINGS, settings, saveSettings, logsAfter, DATA_DIR } from "./dedicated.js";
 import { STYLES, LOADING_LIMITS, pictureBytes } from "./loading.js";
+import { DROP_MODES, MIN_MINUTES, MAX_MINUTES, defaultDrops, dropsText } from "./drops.js";
 
 const COOKIE = "ow_admin";
 const FAIL_LIMIT = 10, FAIL_MS = 10 * 60_000;
@@ -117,6 +118,7 @@ export function createAdmin(ctx) {
         afkMinutes: Number(process.env.AFK_MINUTES) || 0,
         map: MAPS.includes(process.env.HOST_MAP) ? process.env.HOST_MAP : "city", mapNow: w?.map || "city",
         seed: process.env.HOST_SEED || "", seedNow: w?.seed || 0,
+        drops: (w?.drops || defaultDrops()).mode, dropMinutes: (w?.drops || defaultDrops()).minutes,   // dropped items (drops.js)
       } : null,
       restart, weathers: WEATHERS, sky: w ? sky.stateOf(w) : null,
     };
@@ -233,6 +235,15 @@ export function createAdmin(ctx) {
       if (t && !(/^\d{1,10}$/.test(t) && n >= 1 && n <= 2147483647)) problems.push("The world seed is a whole number from 1 to 2147483647 (empty = the default world, 1931).");
       else patch.HOST_SEED = t;
     }
+    // Dropped items: saved, gone after some minutes, or destroyed (drops.js). Live.
+    if (m.drops !== undefined || m.dropMinutes !== undefined) {
+      const now = play.drops(world);
+      const mode = m.drops === undefined ? now.mode : m.drops;
+      const minutes = m.dropMinutes === undefined ? now.minutes : Number(m.dropMinutes);
+      if (!DROP_MODES.includes(mode)) problems.push("Dropped items are saved, expire or destroy.");
+      else if (!Number.isInteger(minutes) || minutes < MIN_MINUTES || minutes > MAX_MINUTES) problems.push(`Dropped items last ${MIN_MINUTES}–${MAX_MINUTES} minutes.`);
+      else { patch.HOST_DROPS = mode; patch.HOST_DROP_MINUTES = String(minutes); }
+    }
     if (typeof m.createForAll === "boolean") patch.SCRIPTS_OFFICIAL = m.createForAll ? "all" : "staff";
     if (typeof m.buildForAll === "boolean") patch.BUILD_OFFICIAL = m.buildForAll ? "all" : "staff";
     if (m.afkMinutes !== undefined) {
@@ -241,6 +252,10 @@ export function createAdmin(ctx) {
       else patch.AFK_MINUTES = String(n);
     }
     if (problems.length) return { ok: false, error: problems.join(" ") };
+    if (patch.HOST_DROPS) {
+      const next = { mode: patch.HOST_DROPS, minutes: Number(patch.HOST_DROP_MINUTES) };
+      if (play.setDrops(world, next)) { console.log(`Dashboard: ${dropsText(next)}`); announced = true; }
+    }
     saveSettings(patch);
     if (announced) broadcast(world, { t: "server", server: info(world) });
     community.refresh();
@@ -502,6 +517,8 @@ label{display:block;margin:0 0 12px}label span{display:block;color:var(--dim);fo
     <label><span>Most players</span><input name="max" type="number" min="2"></label>
     <label class="check"><input type="checkbox" name="pvp"> PvP (players can hurt each other)</label>
     <label class="check"><input type="checkbox" name="listed"> Show in the in-game server list</label>
+    <label><span>Items players drop on the ground</span><select name="drops"><option value="expire">Disappear after a while</option><option value="save">Saved (kept, even across restarts)</option><option value="destroy">Destroyed straight away</option></select></label>
+    <label id="dropMinutesRow"><span>Minutes before dropped items disappear</span><input name="dropMinutes" type="number" min="1" max="1440"></label>
     <label><span>Message of the day (shown when a player joins)</span><textarea name="motd" maxlength="200" rows="2"></textarea></label>
   </div>
   <div class="card">
@@ -597,14 +614,14 @@ function render(){
       unlisted:'<span class="tag">Hidden</span> Not in the server list (turn it on in Settings)',
       starting:'<span class="tag warn">Starting</span> Announcing to the server list…',
       error:'<span class="tag bad">Problem</span> '+esc(L.error)}[L.state]||esc(L.state))+'<div class="sub" style="margin-top:6px">'+esc(L.url||"No public address set")+(L.detected?' (detected)':'')+' → '+esc(L.master)+(L.at?' · checked '+ago(L.at)+' ago':'')+'</div>';
-  const MAPN={city:"City",flat:"Green flats",voxel:"Voxel land"};$("#worlds").innerHTML='<table><tr><th>World</th><th>Map</th><th>Seed</th><th>Players</th><th>Access</th><th>PvP</th><th>Owner</th></tr>'+S.worlds.map(x=>'<tr><td>'+esc(x.name)+'<span class="tag">'+esc(x.id)+'</span>'+(x.locked?'<span class="tag warn">password</span>':'')+'</td><td>'+esc(MAPN[x.map]||"City")+'</td><td>'+(x.seed||1931)+'</td><td>'+x.players+' / '+x.max+'</td><td>'+esc(x.access)+'</td><td>'+(x.pvp?"On":"Off")+'</td><td>'+esc(x.ownerName||"—")+'</td></tr>').join("")+'</table>';
+  const MAPN={city:"City",flat:"Green flats",voxel:"Voxel land"};$("#worlds").innerHTML='<table><tr><th>World</th><th>Map</th><th>Seed</th><th>Players</th><th>Access</th><th>PvP</th><th>Dropped items</th><th>Owner</th></tr>'+S.worlds.map(x=>'<tr><td>'+esc(x.name)+'<span class="tag">'+esc(x.id)+'</span>'+(x.locked?'<span class="tag warn">password</span>':'')+'</td><td>'+esc(MAPN[x.map]||"City")+'</td><td>'+(x.seed||1931)+'</td><td>'+x.players+' / '+x.max+'</td><td>'+esc(x.access)+'</td><td>'+(x.pvp?"On":"Off")+'</td><td>'+(x.drops==="save"?"Saved":x.drops==="destroy"?"Destroyed":"Gone after "+(x.dropMinutes||30)+" min")+'</td><td>'+esc(x.ownerName||"—")+'</td></tr>').join("")+'</table>';
   if(S.restart.length)$("#setNote").innerHTML='<span class="tag warn">Restart needed</span> for '+S.restart.map(esc).join(", ");else $("#setNote").textContent="";
   const sk=S.sky;if(sk){const h=Math.floor(sk.base/3600)||0;$("#skyNow").textContent="Weather: "+sk.weather+(sk.locked?" (locked)":"")}
   $("#storeNote").textContent={files:"Builds, world edits and bans are saved to "+S.dataDir+"/worlds every few seconds.",supabase:"Saved to Supabase.",memory:"Saved in memory only: they are lost when the server stops."}[S.store];
   $("#restore").disabled=S.store!=="files";
   if(!settingsLoaded&&S.settings){settingsLoaded=true;const f=$("#setForm"),s=S.settings;
     f.name.value=s.name;f.max.value=s.max;f.max.max=s.roomLimit;f.pvp.checked=s.pvp;f.listed.checked=s.listed;f.motd.value=s.motd;f.owner.value=s.owner;f.region.value=s.region;
-    f.publicUrl.value=s.publicUrl;f.createForAll.checked=s.createForAll;f.buildForAll.checked=s.buildForAll;f.afkMinutes.value=s.afkMinutes;f.map.value=s.map;f.seed.value=s.seed;$("#seedNow").textContent=s.seedNow?"Running now: "+s.seedNow+".":"";
+    f.publicUrl.value=s.publicUrl;f.createForAll.checked=s.createForAll;f.buildForAll.checked=s.buildForAll;f.afkMinutes.value=s.afkMinutes;f.map.value=s.map;f.seed.value=s.seed;$("#seedNow").textContent=s.seedNow?"Running now: "+s.seedNow+".":"";f.drops.value=s.drops;f.dropMinutes.value=s.dropMinutes;dropRow();
     f.password.placeholder=s.hasPassword?"Leave empty to keep it":"No password";}
   if(!S.settings)$('[data-t="settings"]').style.display="none";
   const sel=$("#skyForm").weather;if(sel.options.length<2)for(const x of S.weathers)sel.add(new Option(x,x));
@@ -637,8 +654,11 @@ $("#setForm").onsubmit=async e=>{e.preventDefault();const f=e.target,s=S.setting
   const put=(k,v,old)=>{if(v!==old)b[k]=v};put("name",f.name.value.trim(),s.name);put("max",Number(f.max.value),s.max);put("pvp",f.pvp.checked,s.pvp);put("listed",f.listed.checked,s.listed);
   put("motd",f.motd.value.trim(),s.motd);put("owner",f.owner.value.trim(),s.owner);put("region",f.region.value.trim(),s.region);put("publicUrl",f.publicUrl.value.trim(),s.publicUrl);
   put("createForAll",f.createForAll.checked,s.createForAll);put("buildForAll",f.buildForAll.checked,s.buildForAll);put("afkMinutes",Number(f.afkMinutes.value),s.afkMinutes);put("map",f.map.value,s.map);put("seed",f.seed.value.trim(),s.seed);
+  put("drops",f.drops.value,s.drops);if(f.drops.value!=="save")put("dropMinutes",Number(f.dropMinutes.value),s.dropMinutes);
   if(f.clearPassword.checked)b.clearPassword=true;else if(f.password.value)b.password=f.password.value;
   if(!Object.keys(b).length)return toast("Nothing changed.");if(await act("settings",b)){f.password.value="";f.clearPassword.checked=false;settingsLoaded=false}};
+function dropRow(){const f=$("#setForm");$("#dropMinutesRow").style.display=f.drops.value==="save"?"none":""}
+$("#setForm").drops.onchange=dropRow;
 $("#skyForm").onsubmit=e=>{e.preventDefault();const f=e.target,b={lock:f.lock.checked};if(f.time.value!=="")b.time=Number(f.time.value);if(f.weather.value)b.weather=f.weather.value;if(f.dayMinutes.value!=="")b.dayMinutes=Number(f.dayMinutes.value);act("sky",b)};
 $("#saveNow").onclick=$("#saveNow2").onclick=()=>act("save",{});
 $("#restart").onclick=async()=>{if(!confirm("Restart the server? Players are reconnected after a few seconds."))return;await act("restart",{});const wait=setInterval(async()=>{try{await call("api/status");clearInterval(wait);toast("The server is back.");settingsLoaded=false;refresh()}catch{}},2000)};

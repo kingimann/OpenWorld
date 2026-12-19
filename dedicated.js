@@ -29,6 +29,8 @@ export const SETTINGS = {
   HOST_PASSWORD:    { live: true, secret: true },
   HOST_MAX:         { live: true },
   HOST_PVP:         { live: true },
+  HOST_DROPS:       { live: true },    // dropped items: save, expire or destroy (drops.js)
+  HOST_DROP_MINUTES:{ live: true },    // minutes before dropped items disappear (expire, and starting items/animal loot when destroy)
   HOST_LISTED:      { live: true },
   HOST_REGION:      { live: true },
   HOST_OWNER:       { live: true },

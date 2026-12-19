@@ -59,6 +59,7 @@ import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
 import { createUpdates, outdatedMessage } from "./updates.js";
 import { createAdmin } from "./admin.js";
 import * as odhash from "./odhash.js";
+import { cleanDrops, defaultDrops } from "./drops.js";   // what happens to dropped items, per server
 
 const PORT = Number(process.env.PORT) || 10000;
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
@@ -378,11 +379,11 @@ function fail(ws, msg) {
 
 const cleanAccess = (m) => (ACCESS.includes(m?.access) ? m.access : m?.listed === false ? "private" : "public");
 
-function newServer({ name, max, official = false, owner = null, ownerName = "", password = "", access = "public", pvp = false, map = "city", seed = null, id = null }) {
+function newServer({ name, max, official = false, owner = null, ownerName = "", password = "", access = "public", pvp = false, map = "city", seed = null, id = null, drops = null }) {
   let key = id || (official ? slug(name) : crypto.randomBytes(3).toString("hex"));
   while (servers.has(key)) key = (official ? slug(name) + "-" : "") + crypto.randomBytes(3).toString("hex");
   const world = { id: key, name, max: Math.max(2, Math.min(ROOM_LIMIT, max || ROOM_LIMIT)), official, owner, ownerName, creator: owner,
-                  secret: password ? hash(password) : null, listed: access === "public", access, pvp: !!pvp, map: cleanMap(map), seed: cleanSeed(seed) ?? DEFAULT_SEED, invited: new Map(), created: Date.now(), emptySince: Date.now(),
+                  secret: password ? hash(password) : null, listed: access === "public", access, pvp: !!pvp, map: cleanMap(map), seed: cleanSeed(seed) ?? DEFAULT_SEED, drops: drops || defaultDrops(), invited: new Map(), created: Date.now(), emptySince: Date.now(),
                   players: new Map(), banned: new Set(),
                   nextNet: 1,             // network ids, never reused while the server runs
                   ghosts: new Map(),      // user -> entity kept after a drop, for REJOIN_GRACE_MS
@@ -406,7 +407,8 @@ const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, no
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac,
                           loaded: (c, saved) => quests.loaded(c, saved),
                           skyOf: (world) => sky.stateOf(world),   // fishing rolls by time of day and weather (fishing.js)
-                          mayOpenDoor: (c, w, id) => apartments.mayOpenDoor(c, w, id), homeSpot: (c, w) => apartments.homeSpot(c, w) });   // rented flats (apartments.js)
+                          mayOpenDoor: (c, w, id) => apartments.mayOpenDoor(c, w, id), homeSpot: (c, w) => apartments.homeSpot(c, w),   // rented flats (apartments.js)
+                          placed: () => placed });   // saved dropped items (drops.js)
 // Quest rewards (paid once, into the anti-cheat ledger) and party quest progress (quests.js).
 const quests = createQuests({ byUser, parties, partyOf, send, ac });
 // Player-made visual scripts: placed objects, graph checks, events, rewards (scripts.js).
@@ -422,7 +424,7 @@ async function secretCall(fn, body) {
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
 // A player-hosted server without the secret key saves to files in DATA_DIR instead (dedicated.js).
 const localStore = HOSTING && !(SUPABASE_URL && SUPABASE_SECRET) ? createLocalStore() : null;
-const placed = createPlaced({ secretCall: localStore ? localStore.call : secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt", "voxel", ...LOADING_CATS] });   // rented flats stay private; voxel digging goes out as vox_world; loading pictures download before joining (loading.js)
+const placed = createPlaced({ secretCall: localStore ? localStore.call : secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt", "voxel", "drop", ...LOADING_CATS] });   // rented flats stay private; voxel digging goes out as vox_world; saved ground items go out with play's world message; loading pictures download before joining (loading.js)
 // Private editing in Create mode (drafts.js): a player's own copy of the placed
 // objects until they publish. The Create mode modules below get editServers and
 // editBroadcast so their messages land in the draft and live edits stay out of it.
@@ -482,7 +484,7 @@ for (const name of OFFICIAL) {
   const world = newServer({ name: title, max: Number(process.env.HOST_MAX) || ROOM_LIMIT, official: true, password: process.env.HOST_PASSWORD || "",
                             pvp: process.env.HOST_PVP === "1", id: savedId, map: cleanMap(process.env.HOST_MAP), seed: process.env.HOST_SEED });
   if (!savedId) { try { saveSettings({ HOST_WORLD_ID: world.id }); } catch (e) { console.warn(`Could not save settings: ${e.message}`); } }
-  placed.ready(world).catch(() => {}).then(() => settleSeed(world, cleanSeed(process.env.HOST_SEED), true));
+  placed.ready(world).catch(() => {}).then(() => { settleSeed(world, cleanSeed(process.env.HOST_SEED), true); play.restoreDrops(world); });   // the seed, then saved dropped items (drops.js)
 }
 
 // The dashboard acts as this built-in account (owner rank) when it kicks, bans
@@ -518,6 +520,7 @@ function info(world, viewer) {
   if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
   return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
            owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, map: world.map || "city", seed: world.seed || DEFAULT_SEED, friends, friendNames,
+           drops: (world.drops || defaultDrops()).mode, dropMinutes: (world.drops || defaultDrops()).minutes,   // dropped items (drops.js)
            template: world.template || "", templateName: world.templateName || "",
            key: placed.keyOf(world) };   // what subscriptions remember (content.js)
 }
@@ -785,7 +788,7 @@ function createServer(client, m) {
   for (const w of servers.values()) if (!w.official && w.owner === client.user && w.players.size === 0) closeServer(w, "");
   client.createdAt = now;
   const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
-                            password, access: cleanAccess(m), pvp: m.pvp === true, map: cleanMap(m.map), seed: m.seed });
+                            password, access: cleanAccess(m), pvp: m.pvp === true, map: cleanMap(m.map), seed: m.seed, drops: cleanDrops(m) });
   const chosen = cleanSeed(m.seed);
   // Made from a published server template (hub.js): the list shows which one. The owner's game builds it.
   if (typeof m.template === "string" && /^c[0-9a-f]{12}$/.test(m.template)) {
@@ -796,6 +799,7 @@ function createServer(client, m) {
   // under this name load first, so the owner arrives in the right world.
   placed.ready(world).catch(() => {}).then(() => {
     settleSeed(world, chosen);
+    play.restoreDrops(world);   // saved dropped items (drops.js)
     if (chosen && chosen !== world.seed) notice(client.user, `This world already has seed ${world.seed}, so it keeps it (its saves belong to that city). Use a new name for a new seed.`);
     if (!servers.has(world.id) || client.ws.readyState !== 1) return;
     const problem = enter(client, world, m, { skipChecks: true });
@@ -892,7 +896,7 @@ function serverInvite(client, to) {
   notice(client.user, `Invited ${target.name} to ${world.name}.`);
 }
 
-// The owner changes who can join, the password, the size, the name or PvP.
+// The owner changes who can join, the password, the size, the name, PvP or what happens to dropped items.
 function serverSettings(client, m) {
   const world = servers.get(client.room);
   if (!world || (world.owner !== client.user && world.creator !== client.user && rank(client) < 2) || world.official) return;
@@ -902,6 +906,7 @@ function serverSettings(client, m) {
   const title = m.name === undefined ? null : cleanTitle(m.name);
   if (title) world.name = title;
   if (typeof m.pvp === "boolean" && m.pvp !== world.pvp) { world.pvp = m.pvp; broadcast(world, { t: "pvp", pvp: world.pvp }); }   // combat (play.js)
+  if (m.drops !== undefined || m.dropMinutes !== undefined) play.setDrops(world, cleanDrops(m, play.drops(world)));   // dropped items (drops.js)
   broadcast(world, { t: "server", server: info(world) });
   listChanged();
 }
