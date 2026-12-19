@@ -30,6 +30,7 @@ import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
 import { createUI } from "./ui.js";
 import { createPrefabs } from "./prefabs.js";
+import { createImports } from "./imports.js";
 import { createBuild } from "./build.js";
 import { createVehicles } from "./vehicles.js";
 import { createModels } from "./models.js";
@@ -395,6 +396,7 @@ const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag
                             weaponHit: (c, m, metres, what) => play.weaponHit(c, m, metres, what) });   // weapon damage on pieces (weapons.js)
 const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
 const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
+const imports = createImports({ servers, send, broadcast, rank, placed });   // imported sounds (imports.js)
 const models = createModels({ servers, send, broadcast, rank, placed, checkMaterial, hasImage: (world, id) => hasImage(placed, world, id) });   // player-made 3D models (models.js)
 const materials = createMaterials({ servers, send, broadcast, rank, placed });   // player materials, paint and images (materials.js)
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
@@ -1049,6 +1051,7 @@ wss.on("connection", (ws) => {
         if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
         if (client.room && build.handle(client, m)) return;   // base building (build.js)
         if (client.room && prefabs.handle(client, m)) return;   // prefab instances (prefabs.js)
+        if (client.room && imports.handle(client, m)) return;   // imported sounds (imports.js)
         if (client.room && models.handle(client, m)) return;   // player-made 3D models (models.js)
         if (client.room && fx.handle(client, m)) return;   // lights, emitters and empties (fx.js)
         if (client.room && materials.handle(client, m)) return;   // player materials, paint and images (materials.js)
