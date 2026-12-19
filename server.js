@@ -28,6 +28,8 @@ import { createQuests } from "./quests.js";
 import { createHub, supabaseRpc } from "./hub.js";
 import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
+import { createPerms, allows } from "./perms.js";
+import { createWorldEdit } from "./worldedit.js";
 import { createUI } from "./ui.js";
 import { createPrefabs } from "./prefabs.js";
 import { createImports } from "./imports.js";
@@ -350,7 +352,7 @@ const cleanAccess = (m) => (ACCESS.includes(m?.access) ? m.access : m?.listed ==
 function newServer({ name, max, official = false, owner = null, ownerName = "", password = "", access = "public", pvp = false, id = null }) {
   let key = id || (official ? slug(name) : crypto.randomBytes(3).toString("hex"));
   while (servers.has(key)) key = (official ? slug(name) + "-" : "") + crypto.randomBytes(3).toString("hex");
-  const world = { id: key, name, max: Math.max(2, Math.min(ROOM_LIMIT, max || ROOM_LIMIT)), official, owner, ownerName,
+  const world = { id: key, name, max: Math.max(2, Math.min(ROOM_LIMIT, max || ROOM_LIMIT)), official, owner, ownerName, creator: owner,
                   secret: password ? hash(password) : null, listed: access === "public", access, pvp: !!pvp, invited: new Map(), created: Date.now(), emptySince: Date.now(),
                   players: new Map(), banned: new Set(),
                   nextNet: 1,             // network ids, never reused while the server runs
@@ -388,6 +390,11 @@ async function secretCall(fn, body) {
 }
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
 const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui", "fx", "anim"] });
+// Who may build, edit, edit the generated world, import, kick and manage on each server (perms.js).
+const perms = createPerms({ placed, send, broadcast, rank, outranks, notice: (u, msg) => notice(u, msg), servers,
+                            leaveServer: (c, why, reason) => leaveServer(c, why, reason) });
+// Owners' changes to the generated city: moved, deleted and added objects (worldedit.js), in the placed store.
+const worldEdit = createWorldEdit({ servers, send, broadcast, placed, allows });
 const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
@@ -539,6 +546,7 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
   if (client.room === world.id) return null;
   if (!skipChecks) {
     if (world.banned.has(client.user)) return "You were removed from that server.";
+    if (perms.banned(world, client.user) && world.owner !== client.user && rank(client) < 1) return "You are banned from that server.";
     if (world.players.size >= world.max) return "That server is full.";
     const until = world.invited.get(client.user);
     const invited = client.pass === world.id || (until && until > Date.now());   // following the party leader, or invited
@@ -575,6 +583,8 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
   sky.entered(client, world);    // time of day and weather (sky.js)
+  perms.entered(client, world);  // what this player may do here (perms.js)
+  perms.roster(world);           // managers see who's online
   sendFaces(client, world);
   client.emote = "";   // a new world: standing
   sendEmotes(client, world);
@@ -611,6 +621,7 @@ function leaveServer(client, why, reason = why === null ? "disconnected" : "left
       broadcast(world, { t: "leave", id: client.id });   // older games
     }
     console.log(`${client.name} left ${world.name} (${world.players.size})`);
+    perms.roster(world);
     if (world.players.size === 0) world.emptySince = Date.now();
     else if (world.owner === client.user) {
       // The longest-staying player looks after the server now.
@@ -661,6 +672,7 @@ function createServer(client, m) {
     world.template = m.template;
     world.templateName = cleanTitle(m.templateName) || "";
   }
+  placed.ready(world);   // saved objects, world edits and permissions of a server made before under this name
   const problem = enter(client, world, m, { skipChecks: true });
   if (problem) notice(client.user, problem);
 }
@@ -757,7 +769,7 @@ function serverInvite(client, to) {
 // The owner changes who can join, the password, the size, the name or PvP.
 function serverSettings(client, m) {
   const world = servers.get(client.room);
-  if (!world || (world.owner !== client.user && rank(client) < 2) || world.official) return;
+  if (!world || (world.owner !== client.user && world.creator !== client.user && rank(client) < 2) || world.official) return;
   if (ACCESS.includes(m.access)) { world.access = m.access; world.listed = m.access === "public"; }
   if (typeof m.password === "string") world.secret = m.password ? hash(m.password.slice(0, 64)) : null;
   if (Number.isInteger(m.max)) world.max = Math.max(world.players.size, 2, Math.min(ROOM_LIMIT, m.max));
@@ -775,7 +787,7 @@ function kickPlayer(client, targetId) {
   if (!world) return;
   const target = world.players.get(String(targetId || ""));
   if (!target || target === client) return;
-  const owner = world.owner === client.user && !outranks(target, client);
+  const owner = (world.owner === client.user || perms.has(client, world, "kick")) && !outranks(target, client) && target.user !== world.owner && target.user !== world.creator;
   const staff = rank(client) >= 1 && outranks(client, target);
   if (!owner && !staff) return notice(client.user, `You cannot remove ${target.name}.`);
   world.banned.add(target.user);
@@ -1047,6 +1059,8 @@ wss.on("connection", (ws) => {
         if (progress.handle(client, m)) return;   // progress_get, perk_buy, perk_reset (progress.js)
         if (quests.handle(client, m)) return;   // quest rewards, party quests; stamps saves (quests.js)
         if (client.room && servers.has(client.room) && placed.handle(client, servers.get(client.room), m)) return;   // placed_hello, placed_state (placed.js)
+        if (client.room && servers.has(client.room) && perms.handle(client, servers.get(client.room), m)) return;   // permissions, kick and ban (perms.js)
+        if (client.room && worldEdit.handle(client, m)) return;   // moved, deleted and added city objects (worldedit.js)
         if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
         if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
         if (client.room && build.handle(client, m)) return;   // base building (build.js)

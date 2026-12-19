@@ -25,6 +25,7 @@
 // down (hp 0). While seated, and for VEHICLE_GRACE_MS after, anticheat.js uses
 // the vehicle speed limit for the player's own movement (client.vehicle,
 // client.vehicleUntil).
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 const VEH_LIMIT = Math.max(1, Number(process.env.VEH_LIMIT) || 200);   // vehicles kept per server
 const ENTER_RANGE = 7;           // metres from the player to the vehicle
@@ -101,7 +102,7 @@ export function createVehicles(ctx) {
     if (rank(c) >= 1) return true;
     if (world.official) return OFFICIAL_BUILD === "all";
     if (!placed) return true;
-    return world.owner === c.user || placed.meta(world, "scripts.everyone") !== false;
+    return allows(world, c, "build", placed);
   }
   // A locked placed vehicle: its owner, their party, the server owner and staff may get in.
   function mayRide(c, world, v) {
@@ -110,7 +111,7 @@ export function createVehicles(ctx) {
     const mine = c.user && partyOf?.get(c.user);
     return !!mine && mine === partyOf.get(v.placedBy);
   }
-  const canEdit = (c, world, v) => !c.guest && (v.placedBy === ownerOf(c) || (world.owner && world.owner === c.user) || rank(c) >= 1);
+  const canEdit = (c, world, v) => !c.guest && (v.placedBy === ownerOf(c) || rank(c) >= 1 || allows(world, c, "edit", placed));
   placed?.editable?.(CAT, (c, world, r) => canEdit(c, world, { placedBy: r.owner }));
   function busy(c, world, id) {
     const l = placed?.lockedFor?.(world, id, c);

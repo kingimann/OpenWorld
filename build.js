@@ -75,6 +75,7 @@ function cleanItem(raw, depth = 0) {
 
 import { K_MELEE, K_SHOT, weaponById, plainMelee } from "./weapon-table.js";
 import * as odhash from "./odhash.js";
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag, weaponHit }) {
   let seq = 0;
@@ -88,7 +89,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   const flat = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
   const centre = (r) => ({ x: r.x, y: r.y + (KINDS[r.kind]?.slot === "free" ? 0.5 : 1.4), z: r.z });
-  const override = (c, world) => !c.guest && (world.owner === c.user || rank(c) >= 1);
+  const override = (c, world) => !c.guest && (rank(c) >= 1 || allows(world, c, "edit", placed));
 
   function allowed(c, kind, perSecond, burst) {
     const now = Date.now();
@@ -104,7 +105,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (c.guest) return false;
     if (rank(c) >= 1 || world.owner === c.user) return true;
     if (world.official) return OFFICIAL_BUILD === "all";
-    return everyone(world);
+    return allows(world, c, "build", placed);
   }
 
   function claimsAt(world, at) {

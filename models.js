@@ -19,6 +19,7 @@
 // While another player holds a copy's edit lock (placed.js), changes are refused.
 
 import { createHash } from "node:crypto";
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 export const MODEL_LIMITS = {
   chars: 60_000, bytes: 45_000, verts: 4000, faces: 4000, parts: 16, mats: 16, sides: 16, name: 32, partName: 24,
@@ -135,9 +136,9 @@ export function createModels({ servers, send, broadcast, rank, placed, checkMate
     if (c.guest) return false;
     if (rank(c) >= 1) return true;
     if (world.official) return OFFICIAL_BUILD === "all";
-    return world.owner === c.user || placed.meta(world, "scripts.everyone") !== false;
+    return allows(world, c, "build", placed);
   }
-  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || world.owner === c.user || rank(c) >= 1);
+  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || rank(c) >= 1 || allows(world, c, "edit", placed));
   placed.editable?.(CAT, canEdit);   // who may hold the edit lock (placed.js)
   // Another player has it selected or open in the modeler: refuse, and put this player's copy back.
   function busy(c, world, r) {

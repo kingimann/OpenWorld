@@ -130,6 +130,21 @@ Messages:
 | `SCRIPTS_OFFICIAL` | `staff` | `all` lets every account build on official servers |
 | `PLACED_FLUSH_MS` | 5000 | How often changed placed objects are written to Supabase |
 
+## Server permissions and world editing
+
+`perms.js` decides who may do what on a player's server. The player who made the server (and whoever owns it now) may do everything; staff may do everything everywhere; guests get nothing; on official servers only staff (and a community host) get anything from here, and each module keeps its own official-server rule.
+
+- **Flags:** `build` (place new objects), `edit` (change or delete other players' objects), `world` (edit the generated city), `terrain` (shape ground without a claim), `scripts` (write visual scripts), `import.model`, `import.texture`, `import.sound` (`import` = all three), `kick` (remove, ban and unban players), `manage` (change other players' permissions; only the owner hands out `manage`).
+- **Roles** are presets: player (nothing extra), builder, moderator, admin. **Everyone** defaults per flag (build and scripts on, the rest off; `build` for everyone is the old scripts switch).
+- **Kick and ban:** `perm_kick` removes a player now; with `ban` (minutes, 0 = for good) they can't come back. Bans are kept with the server. Nobody removes the owner or the player who made the server.
+- Kept per server in the placed store (meta `perms`), nothing new to run in Supabase. Modules ask with `allows(world, c, flag)`.
+
+`worldedit.js` keeps the owner's changes to the generated city: every moved, turned, resized, deleted or added building, tree, lamp, bench, fountain, planter, sign, parked vehicle, fuel pump or loot spot, and the Courtyard's own objects, as one record per object in the placed store (`cat: "wedit"`, ids `w:<cx>_<cz>/<kind><n>`). The city is still generated from the seed; joining players get the changes in `placed_world` and the game applies them. Needs the `world` flag; Create mode holds an edit lock on the selected object.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WORLD_EDITS_PER_SERVER` | 6000 | Changed city objects one server may keep |
+
 ## Base building
 
 `build.js` keeps the bases players build (foundations, walls, doorways, doors, windows, floors, stairs, roofs, storage boxes, claim posts) in the same placed-object store as scripts (`cat: "build"`), so they persist the same way (`Supabase/placed.sql`, nothing new to run). The game side is `Assets/Studio/Base`.

@@ -23,6 +23,7 @@
 // also arrive in placed_world and anim state in placed_state.
 
 import { randomBytes } from "node:crypto";
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 export const MEDIA_CATS = ["audio", "anim"];
 // Keep in step with MediaSounds.GameEvents and MediaSynth.PresetNames.
@@ -179,9 +180,9 @@ export function createMedia({ servers, send, broadcast, rank, placed, now = () =
     if (c.guest) return false;
     if (rank(c) >= 1) return true;
     if (world.official) return OFFICIAL_BUILD === "all";
-    return world.owner === c.user || everyone(world);
+    return allows(world, c, "build", placed);
   }
-  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || world.owner === c.user || rank(c) >= 1);
+  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || rank(c) >= 1 || allows(world, c, "edit", placed));
   for (const cat of MEDIA_CATS) placed.editable?.(cat, canEdit);   // who may hold the Create mode edit lock (placed.js)
   const busy = (c, world, r) => {
     const l = placed.lockedFor?.(world, r.id, c);
