@@ -16,8 +16,15 @@
 // Record: { id, cat, kind, owner, ownerName, label, x, y, z, rx, ry, rz, sx, sy, sz, data, state }
 // data and state are JSON text that each module reads itself.
 //
-// Messages: game -> server placed_hello, placed_state {id, state};
-// server -> game placed_world {items, keeper}, placed_state {id, state}.
+// Messages: game -> server placed_hello, placed_state {id, state}, placed_lock {id, on};
+// server -> game placed_world {items, keeper, locks}, placed_state {id, state},
+// placed_locked {id, user, name} (empty user = free again).
+//
+// Edit locks: while a player has an object selected in Create mode (or open in
+// an editor) their game holds a lock on it, refreshed every few seconds. Other
+// players see who is editing it and modules refuse their changes
+// (lockedFor(world, id, c)). Locks end when released, after LOCK_MS without a
+// refresh, or when the holder leaves. Who may lock a cat: editable(cat, fn).
 // Live state from the game is accepted only from the world's keeper (the
 // player who has been in the server longest) and only for cats that allow it
 // (scripts: every game runs the same script, one of them reports the result).
@@ -25,12 +32,15 @@
 const FLUSH_MS = Number(process.env.PLACED_FLUSH_MS) || 5000;
 const STATE_MAX = 4096;
 const META = "meta";
+const LOCK_MS = Number(process.env.PLACED_LOCK_MS) || 20000;
 const text = (v, max) => String(v ?? "").slice(0, max);
 const num = (v) => (Number.isFinite(v) ? Math.round(v * 1000) / 1000 : 0);
 
 export function createPlaced({ secretCall, send, broadcast, gameState = ["script"] }) {
   const dirty = new Map();     // world key -> { world, put: Set ids, gone: Set ids }
   const loading = new Map();   // world key -> Promise
+  const editors = new Map();   // cat -> (c, world, rec) => may edit
+  const lockWorlds = new Set();   // worlds holding locks (swept for expired ones)
 
   function keyOf(world) {
     if (!world.placedKey) {
@@ -108,6 +118,7 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
   }
   function drop(world, id) {
     if (!mapOf(world).delete(id)) return false;
+    world.placedLocks?.delete(id);
     mark(world, id, true);
     return true;
   }
@@ -127,8 +138,64 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
 
   function snapshot(c, world) {
     const k = keeperOf(world);
-    send(c.ws, { t: "placed_world", items: list(world), keeper: k ? String(k.id) : "" });
+    const locks = [];
+    for (const id of [...(world.placedLocks?.keys() || [])]) {
+      const l = lockOf(world, id);
+      if (l) locks.push({ id, user: l.user, name: l.name });
+    }
+    send(c.ws, { t: "placed_world", items: list(world), keeper: k ? String(k.id) : "", locks });
   }
+
+  // ---- Edit locks ----
+  const editable = (cat, fn) => editors.set(cat, fn);
+  const present = (world, c) => { for (const p of world.players.values()) if (p === c) return true; return false; };
+  function lockOf(world, id) {
+    const l = world.placedLocks?.get(id);
+    if (!l) return null;
+    if (l.until < Date.now() || !present(world, l.client)) { world.placedLocks.delete(id); return null; }
+    return l;
+  }
+  // The lock another player holds on this object, or null.
+  function lockedFor(world, id, c) {
+    const l = lockOf(world, id);
+    return l && l.client !== c ? l : null;
+  }
+  function lock(c, world, m) {
+    const id = text(m.id, 40);
+    const r = get(world, id);
+    if (!r || !c.user) return;
+    const held = lockOf(world, id);
+    if (m.on === false) {
+      if (held && held.client === c) { world.placedLocks.delete(id); broadcast(world, { t: "placed_locked", id, user: "", name: "" }); }
+      return;
+    }
+    if (held && held.client !== c) { send(c.ws, { t: "placed_locked", id, user: held.user, name: held.name }); return; }
+    const may = editors.get(r.cat);
+    if (!may || !may(c, world, r)) return;
+    const b = (c.lockRate ||= { tokens: 20, at: Date.now() });
+    const now = Date.now();
+    b.tokens = Math.min(20, b.tokens + ((now - b.at) / 1000) * 4);
+    b.at = now;
+    if (b.tokens < 1) return;
+    b.tokens -= 1;
+    (world.placedLocks ||= new Map()).set(id, { client: c, user: String(c.user), name: c.name || "", until: now + LOCK_MS });
+    lockWorlds.add(world);
+    if (!held) broadcast(world, { t: "placed_locked", id, user: String(c.user), name: c.name || "" });
+  }
+  // Ends expired locks and those of players who left, and tells everyone.
+  function sweep() {
+    for (const world of [...lockWorlds]) {
+      const locks = world.placedLocks;
+      if (!locks || locks.size === 0) { lockWorlds.delete(world); continue; }
+      for (const [id, l] of [...locks]) {
+        if (l.until >= Date.now() && present(world, l.client)) continue;
+        locks.delete(id);
+        if (world.players.size) broadcast(world, { t: "placed_locked", id, user: "", name: "" });
+      }
+    }
+  }
+  const sweeper = setInterval(sweep, 2000);
+  sweeper.unref?.();
 
   // Live state sent by a game. Only the keeper, only allowed cats, small JSON.
   function report(c, world, m) {
@@ -171,9 +238,10 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     switch (m.t) {
       case "placed_hello": ready(world).then(() => { if (c.room === world.id) snapshot(c, world); }); return true;
       case "placed_state": report(c, world, m); return true;
+      case "placed_lock": lock(c, world, m); return true;
     }
     return false;
   }
 
-  return { keyOf, ready, list, get, put, setState, drop, meta, snapshot, keeperOf, handle, flushAll };
+  return { keyOf, ready, list, get, put, setState, drop, meta, snapshot, keeperOf, handle, flushAll, editable, lockedFor, sweep };
 }

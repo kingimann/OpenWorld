@@ -54,6 +54,7 @@ const LIMITS = {
   give: 5, givesPerMinute: 20, giveCooldownMs: 2000,
   reach: Number(process.env.SCRIPT_REACH) || 30,   // metres from the player that objects may be placed or moved
 };
+const CLAIM_RADIUS = Number(process.env.CLAIM_RADIUS) || 25;   // same as build.js
 const OFFICIAL_BUILD = (process.env.SCRIPTS_OFFICIAL || "staff").toLowerCase();   // "staff" or "all"
 
 const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
@@ -154,8 +155,9 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
   const newId = () => "t" + randomBytes(4).toString("hex");
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "script_error", msg });
-  const wire = (t) => ({ id: t.id, kind: t.kind, label: t.label, owner: t.owner, ownerName: t.ownerName, x: t.x, y: t.y, z: t.z,
-                         rx: t.rx, ry: t.ry, rz: t.rz, sx: t.sx, sy: t.sy, sz: t.sz, graph: t.graph, state: t.state || "" });
+  const wire = (t, world) => ({ id: t.id, kind: t.kind, label: t.label, owner: t.owner, ownerName: t.ownerName, x: t.x, y: t.y, z: t.z,
+                                rx: t.rx, ry: t.ry, rz: t.rz, sx: t.sx, sy: t.sy, sz: t.sz, graph: t.graph, state: t.state || "",
+                                rev: world ? revOf(world, t.id) : 0 });
   // The game picks the id (so its undo can find the object again); a fresh one when it's taken or malformed.
   const idFor = (world, id) => (typeof id === "string" && /^t[0-9a-f]{8}$/.test(id) && !placed.get(world, id) ? id : newId());
 
@@ -177,6 +179,36 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     return world.owner === c.user || everyone(world);
   }
   const canEdit = (c, world, t) => !c.guest && (t.owner === c.user || world.owner === c.user || rank(c) >= 1);
+  placed.editable?.(CAT, canEdit);   // who may hold the edit lock (placed.js)
+  const override = (c, world) => !c.guest && (world.owner === c.user || rank(c) >= 1);
+
+  // Base building claim posts (cat "build", build.js): inside someone else's
+  // claim only players authorized at that post (or staff / the server owner) build.
+  function claimed(c, world, x, z) {
+    if (override(c, world)) return false;
+    for (const r of placed.list(world, "build")) {
+      if (r.kind !== "Claim post" || Math.hypot(r.x - x, r.z - z) > CLAIM_RADIUS) continue;
+      let auth = [];
+      try { auth = JSON.parse(r.data || "{}").auth || []; } catch { auth = []; }
+      if (r.owner !== c.user && !auth.includes(c.user)) return true;
+    }
+    return false;
+  }
+
+  // Revisions: each change bumps an object's rev. A script saved from an older
+  // rev by someone other than the last editor is a conflict and is refused.
+  const revs = (world) => (world.scriptRevs ||= new Map());
+  const revOf = (world, id) => revs(world).get(id)?.rev || 0;
+  const bump = (world, id, c) => revs(world).set(id, { rev: revOf(world, id) + 1, by: c.user });
+  // Puts one player's copy back to what the server has (after a refused change).
+  const resync = (c, world, t) => t && send(c.ws, { t: "script_thing", thing: wire(t, world) });
+  function busy(c, world, t) {
+    const l = placed.lockedFor?.(world, t.id, c);
+    if (!l) return false;
+    resync(c, world, t);
+    error(c, `${l.name || "Someone"} is editing this right now.`);
+    return true;
+  }
 
   // The player must be near where they place or move something.
   function near(c, x, y, z, limit = LIMITS.reach) {
@@ -206,38 +238,50 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     if (mine >= LIMITS.perPlayer && rank(c) < 1) return error(c, `You have placed the most objects allowed (${LIMITS.perPlayer}).`);
     const x = num(m.x, 5000), y = num(m.y, 5000), z = num(m.z, 5000);
     if (!near(c, x, y, z)) return error(c, "Place objects close to you.");
+    if (claimed(c, world, x, z)) return error(c, "That's inside someone else's claim.");
     const checked = checkGraph(typeof m.graph === "string" ? m.graph : "");
     if (checked.error) return error(c, checked.error);
     const t = { id: idFor(world, m.id), kind, label: text(m.label, LIMITS.name) || kind, owner: c.user, ownerName: c.name || "",
                 x: round(x), y: round(y), z: round(z), rx: angle(m.rx), ry: angle(m.ry), rz: angle(m.rz), sx: size(m.sx), sy: size(m.sy), sz: size(m.sz),
                 graph: typeof m.graph === "string" ? checked.graph : starter(kind) };
     store(world, t);
-    broadcast(world, { t: "script_thing", thing: wire(t) });
+    revs(world).delete(t.id);
+    bump(world, t.id, c);
+    broadcast(world, { t: "script_thing", thing: wire(t, world) });
   }
 
   function update(c, m) {
     const world = worldOf(c);
     const t = world && stateOf(world).things.get(m.id);
     if (!t) return error(c, "That object is gone.");
-    if (!canEdit(c, world, t)) return error(c, "Only the owner, the server owner or staff can change this.");
-    if (!allowed(c, "update", 4, 10)) return error(c, "Slow down a little.");
+    if (!canEdit(c, world, t)) { resync(c, world, t); return error(c, "Only the owner, the server owner or staff can change this."); }
+    if (busy(c, world, t)) return;
+    if (!allowed(c, "update", 4, 10)) { resync(c, world, t); return error(c, "Slow down a little."); }
     let graph = t.graph;
-    if (typeof m.graph === "string" && m.graph !== t.graph) {
+    const newGraph = typeof m.graph === "string" && m.graph !== t.graph;
+    if (newGraph) {
+      const r = revs(world).get(t.id);
+      if (Number.isInteger(m.base) && m.base > 0 && r && m.base !== r.rev && r.by !== c.user) {
+        resync(c, world, t);
+        return error(c, "Someone else changed this script first. Their version is loaded, so make your change again.");
+      }
       const checked = checkGraph(m.graph);
       if (checked.error) return error(c, checked.error);
       graph = checked.graph;
     }
     const x = num(m.x, 5000), y = num(m.y, 5000), z = num(m.z, 5000);
     const moved = Math.hypot(x - t.x, y - t.y, z - t.z) > 0.001;
-    if (moved && !near(c, x, y, z)) return error(c, "Move objects close to you.");
+    if (moved && !near(c, x, y, z)) { resync(c, world, t); return error(c, "Move objects close to you."); }
+    if (moved && claimed(c, world, x, z)) { resync(c, world, t); return error(c, "That's inside someone else's claim."); }
     if (moved) { t.x = round(x); t.y = round(y); t.z = round(z); }
     for (const k of ["rx", "ry", "rz"]) if (Number.isFinite(m[k])) t[k] = angle(m[k]);
     for (const k of ["sx", "sy", "sz"]) if (Number.isFinite(m[k])) t[k] = size(m[k]);
     if (typeof m.label === "string") t.label = text(m.label, LIMITS.name) || t.kind;
     t.graph = graph;
-    t.state = "";   // edited: start fresh
+    if (newGraph) t.state = "";   // new script: start fresh (moving keeps doors open, lights on...)
     store(world, t);
-    broadcast(world, { t: "script_thing", thing: wire(t) });
+    bump(world, t.id, c);
+    broadcast(world, { t: "script_thing", thing: wire(t, world) });
   }
 
   function remove(c, m) {
@@ -245,8 +289,10 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     const s = world && stateOf(world);
     const t = s && s.things.get(m.id);
     if (!t) return;
-    if (!canEdit(c, world, t)) return error(c, "Only the owner, the server owner or staff can remove this.");
+    if (!canEdit(c, world, t)) { resync(c, world, t); return error(c, "Only the owner, the server owner or staff can remove this."); }
+    if (!override(c, world) && busy(c, world, t)) return;   // staff and the server owner can still remove it
     placed.drop(world, t.id);
+    revs(world).delete(t.id);
     broadcast(world, { t: "script_gone", id: t.id });
   }
 
@@ -259,9 +305,10 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     if (!t || !Object.hasOwn(EVENTS, m.ev)) return;
     if (!allowed(c, "event", 10, 20)) return;
     if (m.ev !== "ui" && c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > 80) return;   // far away: ignore (UI buttons work from anywhere)
-    const listens = t.graph && t.graph.includes(`"${EVENTS[m.ev]}"`);
+    const listens = t.graph && (m.ev === "ui" ? /"OnUI(Button|Changed)"/.test(t.graph) : t.graph.includes(`"${EVENTS[m.ev]}"`));
     if (!listens) return;
-    const amount = m.ev === "hit" ? Math.max(0, Math.min(50, Number(m.amount) || 0)) : 0;
+    const amount = m.ev === "hit" ? Math.max(0, Math.min(50, Number(m.amount) || 0))
+                 : m.ev === "ui" ? Math.max(-1e6, Math.min(1e6, Number(m.amount) || 0)) : 0;   // slider / toggle value
     broadcast(world, { t: "script_fire", id: t.id, ev: m.ev, node: int(m.node, 0, 1_000_000, 0), by: c.id, seq: ++s.seq, amount });
   }
 
