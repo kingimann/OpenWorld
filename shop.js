@@ -16,6 +16,8 @@
 //       ledger (the player really got it). Bought items go into the ledger.
 //   Answer: {t:"shop_result", r, ok, why, coins}. The game changes the pack
 //   only on ok, then saves.
+// - charge(client, coins): other modules take coins from the purse (or pay back
+//   with a negative amount), e.g. flat rent and furniture (apartments.js).
 // shops.json is a copy of the game's Resources/StudioShops.json: keep the two
 // in step.
 
@@ -161,6 +163,18 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     answer(true);
   }
 
+  // Takes coins from the purse (negative: pays back). False when the purse
+  // hasn't loaded or can't cover it. Saved with progress, the game hears a wallet.
+  function charge(client, coins) {
+    if (!Number.isInteger(client.coins) || !Number.isInteger(coins)) return false;
+    const after = client.coins - coins;
+    if (after < 0) return false;
+    client.coins = Math.min(MAX_COINS, after);
+    if (client.save && typeof client.save === "object") { client.save.coins = client.coins; client.saveDirty = true; }
+    send(client.ws, { t: "wallet", coins: client.coins });
+    return true;
+  }
+
   // Returns true when the message was a shop message.
   function handle(client, m) {
     if (m.t !== "shop_trade") return false;
@@ -168,5 +182,5 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     return true;
   }
 
-  return { handle, signedIn, stamp, shopOf, table };
+  return { handle, signedIn, stamp, shopOf, charge, table };
 }

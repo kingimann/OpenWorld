@@ -147,6 +147,28 @@ Messages:
 | `BUILD_OFFICIAL` | `all` | `staff` limits building on official servers to staff |
 | `BUILD_FREE` | off | `1` makes building free by default |
 
+## Apartments
+
+`apartments.js` lets players rent the flats in the city's apartment buildings (the game's `Assets/Studio/Apartments`). The full message list is in the shared protocol (`apt_hello`, `apt_rent`, `apt_leave`, `apt_share`, `apt_open`, `apt_box`, `apt_furn`, `apt_furn_del`, `respawn {at:"home"}`; replies `apts`, `apt`, `apt_result {r, ok, why, coins}`, `apt_box`, `wallet`).
+
+- **Renting.** Accounts only (guests are told to make one), one flat per player per server, paid from the shop purse (`shop.js`). Renting again extends by `APT_DAYS`, never more than `APT_MAX_DAYS` ahead. The player stands within 6 m of the flat's door; the respawn spot, furniture and the player when furnishing or using the locker are within 16 m across and 5 m up or down from it.
+- **Keys.** The tenant, and their party when the tenant shares the flat (`apt_share`). A rented flat's door (`<unit id>/door`) stays shut for everyone else (`play.js` door). Moving out (`apt_leave`) needs an empty locker and sells the furniture back at half price.
+- **Locker.** 48 stacks, like a storage box: a revision number and the anti-cheat item ledger; refused changes get the contents back, other key-holders see changes.
+- **Furniture.** Bed 60, Sofa 45, Armchair 25, Table 20, Chair 8, Desk 30, Bookshelf 35, Wardrobe 40, Rug 15, Lamp 12, Plant 10, TV 70 coins; at most 40 pieces; removing refunds half (rounded down). `respawn {at:"home"}` wakes the tenant on their bed, else at the spot sent when renting.
+- **Expiry.** After its time the flat is free for anyone. The tenant gets the locker and furniture back if they rent it again within `APT_KEEP_DAYS`; another tenant gets it empty. Records are removed after the keep period.
+- Flats are kept in the placed-object store (`cat: "apt"`, id `apt:` + FNV-1a of the unit id; nothing new to run in Supabase) and are private: `placed_world` never includes them.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `APT_PRICE` | 120 | Coins for one rental period |
+| `APT_DAYS` | 7 | Real days one payment lasts |
+| `APT_MAX_DAYS` | 28 | Most days a flat can be paid ahead |
+| `APT_KEEP_DAYS` | 7 | Days an expired flat's locker and furniture wait for the same tenant |
+| `APT_PER_PLAYER` | 1 | Flats one player may rent in a server |
+| `APT_SWEEP_MS` | 30000 | How often expired flats are announced and old records removed |
+
+`npm test` runs `test-apartments.js` too.
+
 ## Progression
 
 `progress.js` keeps each player's XP, level, skills, perks, lifetime stats and achievements. It never takes the game's word for anything: `send()` and `broadcast()` in `server.js` pass the messages listed in `TAPPED` to it, so XP follows what the server already accepted.
