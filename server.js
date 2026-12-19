@@ -25,6 +25,7 @@ import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
 import { createCommunity } from "./community.js";
+import { createAntiCheat } from "./anticheat.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
 
 const PORT = Number(process.env.PORT) || 10000;
@@ -81,6 +82,11 @@ const partyOf = new Map();   // user id -> party id, kept while a dropped member
 const server = http.createServer((req, res) => {
   if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
   if (community.route(req, res)) return;   // /community/announce: player-hosted servers join the list
+  if (req.url === "/version") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ protocol: PROTOCOL, minClient: MIN_CLIENT }));
+    return;
+  }
   if (req.url === "/health") {
     let players = 0;
     for (const s of servers.values()) players += s.players.size;
@@ -249,8 +255,18 @@ function newServer({ name, max, official = false, owner = null, ownerName = "", 
   return world;
 }
 
+// Anti-cheat (anticheat.js). Bans also go to Supabase when SUPABASE_SECRET is set (Supabase/gameplay.sql).
+async function secretRpc(fn, body) {
+  if (!SUPABASE_URL || !SUPABASE_SECRET) return null;
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+    method: "POST", headers: { apikey: SUPABASE_SECRET, authorization: `Bearer ${SUPABASE_SECRET}`, "content-type": "application/json" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+  return res.ok;
+}
+const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), rank, leaveServer: (c, why, reason) => leaveServer(c, why, reason),
+                             kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
 const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
-                          leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME });
+                          leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac });
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 
@@ -709,20 +725,26 @@ wss.on("connection", (ws) => {
     const now = Date.now();
     client.tokens = Math.min(90, client.tokens + ((now - client.last) / 1000) * 60);
     client.last = now;
-    if (client.tokens < 1) return;
+    if (client.tokens < 1) { if (client.authed) ac.flood(client); return; }
     client.tokens -= 1;
 
     let m;
-    try { m = JSON.parse(data.toString()); } catch { return; }
+    try { m = JSON.parse(data.toString()); } catch { if (client.authed) ac.malformed(client, "unreadable message"); return; }
     if (!m || typeof m !== "object") return;
 
     if (!client.authed) {
       if (m.t !== "hello" || client.joining) return;
       client.joining = true;
-      if ((Number.isInteger(m.v) ? m.v : 0) < MIN_CLIENT) return fail(ws, "This game is out of date. Download the latest version to play online.");
+      if ((Number.isInteger(m.v) ? m.v : 0) < MIN_CLIENT) {
+        // The game can open its updater from this (update: true).
+        send(ws, { t: "error", msg: "This game is out of date. Update it to play online.", update: true, latest: MIN_CLIENT });
+        return ws.close(4002, "Update required");
+      }
       const user = await verify(m.token);
       if (ws.readyState !== ws.OPEN) return;
       if (!user) return fail(ws, "Your sign-in was not accepted. Sign in again.");
+      const acBan = ac.banned(user.id);
+      if (acBan) return fail(ws, banText(acBan.reason, acBan.until));
       if (user.guest && !byUser.has(user.id) && guestsFull(byUser)) return fail(ws, GUEST_TEXT.full);
       const ban = await rest(m.token, "rpc/my_ban", {});
       if (ws.readyState !== ws.OPEN) return;
@@ -800,7 +822,9 @@ wss.on("connection", (ws) => {
       case "party_leave": return leaveParty(client.user, "left");
       case "party_kick": return kick(client, m.to);
       case "party_lead": return promote(client, m.to);
-      default: return play.handle(client, m);   // chat, ping, world items, chests, health, saves (play.js)
+      default:
+        if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
+        return play.handle(client, m);   // chat, ping, world items, chests, health, saves (play.js)
       case "party_cancel": return cancelInvite(client, m.to);
     }
   });
