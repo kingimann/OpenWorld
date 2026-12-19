@@ -73,6 +73,11 @@ const angle = (v) => round((((Number.isFinite(v) ? v : 0) % 360) + 360) % 360);
 const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(10, Math.max(0.1, v))) : 1);
 const varName = (s) => typeof s === "string" && /^[A-Za-z0-9 _]{1,24}$/.test(s);
 
+// Wire bend points (reroutes) and comment kinds/colours from the script editor.
+const MAX_VIA = 8, NOTE_COLORS = 8;
+const viaOf = (via) => (Array.isArray(via) ? via : []).filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+  .slice(0, MAX_VIA).map((p) => ({ x: round(num(p.x, 20000)), y: round(num(p.y, 20000)) }));
+
 // Checks a graph and returns { graph } with a cleaned copy, or { error }.
 export function checkGraph(raw) {
   if (raw === "" || raw == null) return { graph: "" };
@@ -121,12 +126,13 @@ export function checkGraph(raw) {
     const key = `${l.a}:${ap}>${l.b}:${bp}`;
     if (taken.has(key)) continue;
     taken.add(key);
-    outLinks.push({ a: a.id, ap, b: b.id, bp });
+    outLinks.push({ a: a.id, ap, b: b.id, bp, via: viaOf(l.via) });
   }
   const outNotes = notes.map((c) => ({
     x: round(num(c?.x, 20000)), y: round(num(c?.y, 20000)),
     w: Math.max(120, Math.min(4000, Number.isFinite(c?.w) ? c.w : 320)), h: Math.max(60, Math.min(4000, Number.isFinite(c?.h) ? c.h : 200)),
     text: text(c?.text, LIMITS.text),
+    kind: c?.kind === 1 ? 1 : 0, color: int(c?.color, 0, NOTE_COLORS - 1, 0),
   }));
   const names = new Set();
   const outVars = [];

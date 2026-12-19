@@ -21,6 +21,14 @@ const giveGraph = (count = 2, item = "Apple") => JSON.stringify({
 let r = checkGraph(giveGraph());
 assert(r.graph && JSON.parse(r.graph).nodes.length === 2, "a small graph passes the check");
 assert(!JSON.parse(r.graph).notes[0].text.includes("<"), "rich text brackets are stripped from comments");
+{
+  const g = JSON.parse(giveGraph());
+  g.links[0].via = [{ x: 10, y: 20 }, { x: "bad", y: 1 }, ...Array.from({ length: 12 }, (_, i) => ({ x: i, y: 1e9 }))];
+  g.notes.push({ x: 5, y: 5, w: 200, h: 100, text: "Sticky", kind: 1, color: 42 });
+  const out = JSON.parse(checkGraph(JSON.stringify(g)).graph);
+  assert(out.links[0].via.length === 8 && out.links[0].via[0].x === 10 && out.links[0].via[1].y === 20000, "reroute points are kept, cleaned and capped at 8 per link");
+  assert(out.notes[0].kind === 0 && out.notes[1].kind === 1 && out.notes[1].color === 0, "note kind and colour are kept and clamped");
+}
 assert(/Unknown node/.test(checkGraph(JSON.stringify({ nodes: [node(1, "RunCSharp")] })).error), "an unknown node type is refused");
 assert(/at most 5/.test(checkGraph(giveGraph(50)).error), "Give item can't hand out more than 5");
 assert(/plain supplies/.test(checkGraph(giveGraph(1, "Hiking pack")).error), "Give item can't hand out bags, clothing or the hatchet");
