@@ -30,6 +30,7 @@
 // The protocol is shared with the game: Apartments/PROTOCOL.md.
 
 import * as odhash from "./odhash.js";
+import { CASH, CASH_STACK } from "./weapon-table.js";   // cash (item 45) stacks up to $10,000
 
 const days = (name, fallback) => { const v = Number(process.env[name]); return (Number.isFinite(v) && v > 0 ? v : fallback) * 86_400_000; };
 export const RULES = {
@@ -69,7 +70,7 @@ function cleanItem(raw, depth = 0) {
   const id = odhash.itemId(raw);
   if (!id) return null;
   const h = odhash.wireOf(id);
-  const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, id === CASH ? CASH_STACK : 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
   if (depth === 0 && Array.isArray(raw.inner) && raw.inner.length) item.inner = raw.inner.slice(0, 40).map((i) => cleanItem(i, 1)).filter(Boolean);
   return item;
 }
