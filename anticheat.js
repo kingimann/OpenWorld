@@ -200,6 +200,12 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     gained(c, id, -amount);
     return true;
   }
+  // Whether the server saw the player get at least `amount` of an item (fishing.js:
+  // the rod). Strict: the starting allowance doesn't count. Never flags.
+  function holds(c, id, amount = 1) {
+    if (exempt(c)) return true;
+    return (ledger(c).get(id) || 0) >= amount;
+  }
   // Saved progress raises the allowance by what the saved pack holds.
   function loadedPack(c, counts) {
     for (const [id, n] of Object.entries(counts || {})) if (Number.isInteger(+id) && Number.isInteger(n) && n > 0 && n < 1000) gained(c, +id, n);
@@ -249,6 +255,6 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     return false;
   }
 
-  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, loadedPack, allowsPack, flag, banned: bannedNow, handle, enabled: ENABLED,
+  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, holds, loadedPack, allowsPack, flag, banned: bannedNow, handle, enabled: ENABLED,
            exempt, vehicleSpeed: VEHICLE_SPEED };
 }

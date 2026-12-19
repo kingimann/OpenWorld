@@ -16,6 +16,8 @@
 //       ledger (the player really got it). Bought items go into the ledger.
 //   Answer: {t:"shop_result", r, ok, why, coins}. The game changes the pack
 //   only on ok, then saves.
+// - charge(client, coins): other modules take coins from the purse (or pay back
+//   with a negative amount), e.g. flat rent and furniture (apartments.js).
 // shops.json is a copy of the game's Resources/StudioShops.json: keep the two
 // in step.
 
@@ -30,7 +32,7 @@ const MAX_LINES = 12;
 const MOST_OF_ONE = 20;
 const TRADES_PER_MINUTE = 30;
 const GAP_MS = 250;
-// Items 1-33 can be traded (ammo 17-20, weapons 21-27, food and drink 28-33 too); the hatchet (16) never (weapon-table.js isItem).
+// Items 1-44 can be traded (ammo 17-20, weapons 21-27, food and drink 28-33, fish 34-39, rod 40, bait 41, meat and hide 42-44 too); the hatchet (16) never (weapon-table.js isItem).
 const KEEPER = /^(-?\d{1,6})_(-?\d{1,6})\/k(\d{1,2})$/;
 
 export function loadShops(path = new URL("./shops.json", import.meta.url)) {
@@ -161,6 +163,18 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     answer(true);
   }
 
+  // Takes coins from the purse (negative: pays back). False when the purse
+  // hasn't loaded or can't cover it. Saved with progress, the game hears a wallet.
+  function charge(client, coins) {
+    if (!Number.isInteger(client.coins) || !Number.isInteger(coins)) return false;
+    const after = client.coins - coins;
+    if (after < 0) return false;
+    client.coins = Math.min(MAX_COINS, after);
+    if (client.save && typeof client.save === "object") { client.save.coins = client.coins; client.saveDirty = true; }
+    send(client.ws, { t: "wallet", coins: client.coins });
+    return true;
+  }
+
   // Returns true when the message was a shop message.
   function handle(client, m) {
     if (m.t !== "shop_trade") return false;
@@ -168,5 +182,5 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     return true;
   }
 
-  return { handle, signedIn, stamp, shopOf, table };
+  return { handle, signedIn, stamp, shopOf, charge, table };
 }

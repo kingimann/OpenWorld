@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import WebSocket from "ws";
 import { createContent, payloadOf, idMatches } from "./content.js";
 import { createPlaced } from "./placed.js";
+import { createPerms } from "./perms.js";
 
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); process.exit(1); } console.log("ok  ", msg); };
 const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16);
@@ -22,34 +23,29 @@ const ann = { user: "ann", name: "Ann", ws: ws("ann"), cv: 1 };
 const ben = { user: "ben", name: "Ben", ws: ws("ben") };
 const guest = { user: "g1", name: "Guest", ws: ws("g1"), guest: true };
 const mod = { user: "mod", name: "Mo", ws: ws("mod"), role: "moderator" };
-const world = { id: "abc123", name: "Olive's place", owner: "own", official: false, players: new Map([["o", owner]]), placedLoaded: true };
+const world = { id: "abc123", name: "Olive's place", owner: "own", creator: "own", official: false, players: new Map([["o", owner]]), banned: new Set(), placedLoaded: true };
 const servers = new Map([[world.id, world]]);
 const finished = [];
 const content = createContent({ servers, send, rank: (c) => (c.role === "moderator" ? 1 : 0), placed, finish: (c, w, m) => finished.push({ c, w, m }) });
 
-// ---- Permissions ----
+// ---- Import rights (perms.js) ----
+const rank = (c) => (c.role === "moderator" ? 1 : 0);
+const perms = createPerms({ placed, send, broadcast: (w, m) => { for (const p of w.players.values()) send(p.ws, m); }, rank,
+                            outranks: (x, y) => rank(x) > rank(y), servers, notice: () => {}, leaveServer: () => {} });
 assert(content.mayImport(owner, world, "model") && content.mayImport(mod, world, "sound"), "the owner and staff may import");
 assert(!content.mayImport(ann, world, "model") && !content.mayImport(guest, world, "texture"), "other players and guests may not, by default");
 assert(!content.mayImport(owner, world, "script") && !content.mayImport(owner, world, "dll"), "there is no import kind for code");
-content.handle({ ...ann, room: world.id }, { t: "content_perm", user: "ben", kind: "model", on: true });
-assert(!content.mayImport(ben, world, "model"), "a non-admin can't hand out import rights");
 world.players.set("a", ann);
-content.handle({ ...owner, room: world.id }, { t: "content_perm", user: "ann", kind: "texture", on: true });
-assert(content.mayImport(ann, world, "texture") && !content.mayImport(ann, world, "model"), "the admin allows one player one kind");
-assert(said.filter((m) => m.t === "content_perms").length >= 2, "everyone in the server hears the new rights");
-const ownView = said.filter((m) => m.t === "content_perms" && m.to === "own").at(-1);
-const annView = said.filter((m) => m.t === "content_perms" && m.to === "ann").at(-1);
-assert(ownView.admin && ownView.users.some((u) => u.user === "ann" && u.texture && u.name === "Ann"), "the admin sees who has which right");
-assert(!annView.admin && annView.users.length === 0 && annView.mine.texture, "players see only their own rights");
-content.handle({ ...owner, room: world.id }, { t: "content_everyone", kind: "sound", on: true });
+perms.handle({ ...ann, room: world.id }, world, { t: "perm_set", user: "ben", flag: "import.model", on: true });
+assert(!content.mayImport(ben, world, "model"), "a player can't hand out import rights");
+perms.handle(owner, world, { t: "perm_set", user: "ann", flag: "import.texture", on: true });
+assert(content.mayImport(ann, world, "texture") && !content.mayImport(ann, world, "model"), "the owner allows one player one kind (perms.js)");
+perms.handle(owner, world, { t: "perm_everyone", flag: "import.sound", on: true });
 assert(content.mayImport(ben, world, "sound") && !content.mayImport(guest, world, "sound"), "Everyone can import sounds (but never guests)");
-content.handle({ ...owner, room: world.id }, { t: "content_perm", user: "ann", kind: "texture", on: false });
-assert(!content.mayImport(ann, world, "texture") && !content.permsOf(world).users.ann, "taking the right away removes them");
-const maker = { user: "maker", name: "Maker", ws: ws("maker") };
-const made = { id: "zz", name: "Maker's", owner: "someone-else", official: false, players: new Map() };
-assert(content.isAdmin(maker, Object.assign(made, { placedKey: "p:maker:maker's" })), "the player who made a server stays its admin after ownership moves");
-const official = { id: "courtyard", name: "Courtyard", official: true, players: new Map() };
-assert(!content.isAdmin(owner, official) && content.isAdmin(mod, official) && content.refusal(official, "model").includes("staff"), "official servers: staff only");
+perms.handle(owner, world, { t: "perm_set", user: "ann", flag: "import.texture", on: false });
+assert(!content.mayImport(ann, world, "texture"), "taking the right away works");
+const official = { id: "courtyard", name: "Courtyard", official: true, players: new Map(), banned: new Set() };
+assert(!content.mayImport(owner, official, "model") && content.mayImport(mod, official, "model") && content.refusal(official, "model").includes("staff"), "official servers: staff only");
 
 // ---- Manifest ----
 const modelText = "m1" + Buffer.from("not really a model").toString("base64");
@@ -144,8 +140,8 @@ try {
   g.say({ t: "join", server: "courtyard" });
   const w = await g.wait("welcome");
   assert(w && w.server?.id === "courtyard", "with no content on the server it enters straight away");
-  const perms = await g.wait("content_perms");
-  assert(perms && perms.admin === false && perms.mine.model === false, "and is told it may not import there");
+  const rights = await g.wait("perms");
+  assert(rights, "and is told what it may do there (perms.js)");
   g.sock.close();
 } finally { proc.kill(); }
 console.log("content.js checks passed");

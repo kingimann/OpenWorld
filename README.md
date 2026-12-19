@@ -51,6 +51,7 @@ The server runs the server list and every server (world) in memory: players sign
   - `wild_claim {id, s, max, x, y, z, h}` asks to drive a scared animal (same rules as `npc_claim`); grants go to everyone as `wild_own {id, owner}`. Health comes from the species (dog 40, cat 20, deer 60); a flock's health is its bird count (`max`, at most 12 pigeons or 8 sparrows).
   - `wild_state {id, x, y, z, h, m}` from the owner only (about 14 a second per player; no faster than the species can move) is relayed. `wild_release {id}` hands it back to its path (also sent for an owner's animals when they leave).
   - `wild_hit {id, s, k, max}` (`k` 0 punch, 1 kick, 2 hatchet, 3 melee weapon, 4 shot; reach checked when the position is recent) costs 8/12/25/25/15, or one bird from a flock: everyone gets `wild_hp {id, hp, max, by}`, and at zero `wild_down {id, by, byName}`. After `WILD_RESPAWN_SECONDS` (default 240): `wild_up {id}`.
+  - Loot: right after `wild_down` the server drops the animal's loot (`LOOT` in `wildlife.js`) as ordinary ground items where it was last seen (where the killer stands when the server never saw it): `item {item:{n, id, h, a, x, y, z, ry}, by}` with `by` the killer's client id and no `ref`. Deer: one stack of 3 raw meat (42) and 1 animal hide (44); a pigeon flock: 1 raw meat; sparrows, dogs and cats: nothing. Games don't make loot themselves while online. See "Campfires and cooking".
   - `wild_bite {id, target}` from a dog's owner: within 3.6 m of the dog's last report, a second apart, it deals 6 (PvP or not). The player gets `wild_hurt {id, name, dmg, hp}`, the others `hp`.
 - **Player-hosted servers (`community.js`).** Anyone can run this server on their own machine with `host-server.bat` (or `MASTER_URL=https://<main server> PUBLIC_URL=wss://<their address>/ws HOST_NAME=... npm start`). It announces itself to the main server every 30 seconds and shows in the list as "Player-hosted"; the game connects to it directly. `HOST_OWNER` (username) owns it, `HOST_PASSWORD`, `HOST_PVP=1` and `HOST_REGION` are optional. The main server only lists hosts whose address answers `/health` with the matching key, refuses private addresses (unless `COMMUNITY_ALLOW_LOCAL=1`), caps them at `COMMUNITY_LIMIT` (200) and 3 per address, and drops them 90 seconds after the last announce.
 - Saved progress and anti-cheat records need `Supabase/gameplay.sql` (run after `friends.sql`).
@@ -112,6 +113,53 @@ Messages:
 
 `npm test` runs `test-needs.js` too.
 
+## Fishing
+
+`fishing.js` (wired in through `play.js`) checks catches from the game's fishing rod (`Assets/Studio/Fishing`). The game shows the cast and the reeling minigame; the server decides what bites and whether a catch counts.
+
+- `fish_cast {n, x, y, z, bait}`: cast number `n` landed at x/y/z. The player must be in a world and up, hold a fishing rod (id 40, `tool/fishing_rod`) in the anti-cheat item ledger, cast within 22 m and no sooner than 1.2 s after the last cast. With `bait` one bait (41, `item/bait_worms`) is consumed from the ledger. The server rolls the fish from the world's sky (time of day and weather, see `fish-table.js`, kept in step with the game's `StudioFish.cs`) and answers `fish_bite {n, s, f}`: the bite comes after `s` seconds and the fish fights with strength `f`.
+- `fish_reel {n, ok, s}`: the minigame ended. A catch must match the cast, come at least 1.5 s + 3 s x fight after the bite (sooner flags anti-cheat `fishing` and loses the fish), within 90 s, with the player still within 7 m of where they stood, and under `FISH_PER_10_MIN`. The fish enters the item ledger and the player gets `fish_caught {n, id, h, kg}` (old id, ODHash id, weight). Anything refused gets `fish_lost {n, why}`.
+- `fish_cancel {n}` drops the cast.
+- Fish (ids 34-39: `fish/bluegill`, `fish/carp`, `fish/perch`, `fish/catfish`, `fish/trout`, `fish/golden_koi`) are food in `food-table.js` (`eat`), and fish, rod and bait are ordinary ground items, chest contents, shop stock and saved items. Koi are rare and favour storms and bait, catfish bite best at night and in rain, trout at dawn and in rain or fog.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FISHING` | on | `off` ignores fishing messages (the game then fishes offline-style only when not in a server) |
+| `FISH_PER_10_MIN` | 40 | Most catches a player may land in ten minutes |
+
+`npm test` runs `test-fishing.js` too.
+
+## Campfires and cooking
+
+`camp.js` (wired in through `play.js`) keeps the campfires of each server and times cooking. Animals drop meat and hide (see Wildlife above).
+
+| Item | Id | ODHash name | Use |
+| --- | --- | --- | --- |
+| Raw meat | 42 | `food/raw_meat` | `eat`: hunger +15, thirst 0; cooks into cooked meat. Shops buy it for 1 |
+| Cooked meat | 43 | `food/cooked_meat` | `eat`: hunger +45, thirst -5. Shops buy it for 2 |
+| Animal hide | 44 | `item/animal_hide` | Material, not edible. Shops buy it for 4 |
+
+| Animal | Loot |
+| --- | --- |
+| Deer | 3 raw meat (one stack) + 1 animal hide |
+| Pigeons (flock) | 1 raw meat |
+| Sparrows, dog, cat | nothing |
+
+- `fire_build {ref, x, y, z}`: within 6 m of the player, at most one every 500 ms, and it costs 3 firewood (item 4) from the anti-cheat item ledger. At most `CAMP_LIMIT` fires per server and 3 per player: past either, the oldest (of the server, or of that player's) goes out first. Everyone, the builder too, gets `fire {fire:{id, x, y, z, left}, ref, by}` (`id` like `f1a`, `left` the seconds it still burns, `by` the builder's client id). Refused: `fire_denied {ref, why}` to the builder.
+- `cook {fire}` puts one raw meat (42, from the ledger) on a server fire within 5 m, or on one of the fixed park camp sites (`c<x>_<z>`, which the server can't see and accepts). At most 4 pieces cook at once per player. Refused: `cook_denied {fire, why}`.
+- `cooked {fire}` takes one cooked meat off: it needs a piece put on at least 0.8 x `CAMP_COOK_SECONDS` ago, and cooked meat (43) goes into the ledger (so it can be eaten, dropped or sold). Too early: an anti-cheat `rate` flag and nothing else.
+- `fire_out {id}` from the builder (or staff) puts a fire out: everyone gets `fire_out {id}`. Fires that burn down after `CAMP_FIRE_SECONDS`, or are replaced by the limits, send the same message.
+- Entering a server: `fires {list:[{id, x, y, z, left}]}`.
+- Camp messages: at most 6 a second per player (floods are dropped and counted).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `CAMP_LIMIT` | 40 | Campfires per server (the oldest goes out first) |
+| `CAMP_FIRE_SECONDS` | 600 | How long a campfire burns |
+| `CAMP_COOK_SECONDS` | 8 | Cooking time of one raw meat (the server accepts 80% of it) |
+
+Raw meat, cooked meat and the hide are ordinary ground items, chest contents and saved items (`ITEM_MAX` 44; fishing owns 34-41). They joined `odregistry.json` by hand (content version 6) with the same ids the game computes; the registry `hash` is stale until the next Unity registry rebuild, so games report a different hash and are accepted as "compatible". `npm test` runs `test-camp.js` too.
+
 ## Player-made scripts
 
 `scripts.js` keeps the objects players place in each server (logic blocks, doors, plates, lamps, crates, signs, pillars, balls) and the node graphs attached to them. The game builds the graphs in its in-game editor (`Assets/Studio/Scripting`).
@@ -162,6 +210,28 @@ Messages:
 | `BUILD_OFFICIAL` | `all` | `staff` limits building on official servers to staff |
 | `BUILD_FREE` | off | `1` makes building free by default |
 
+## Apartments
+
+`apartments.js` lets players rent the flats in the city's apartment buildings (the game's `Assets/Studio/Apartments`). The full message list is in the shared protocol (`apt_hello`, `apt_rent`, `apt_leave`, `apt_share`, `apt_open`, `apt_box`, `apt_furn`, `apt_furn_del`, `respawn {at:"home"}`; replies `apts`, `apt`, `apt_result {r, ok, why, coins}`, `apt_box`, `wallet`).
+
+- **Renting.** Accounts only (guests are told to make one), one flat per player per server, paid from the shop purse (`shop.js`). Renting again extends by `APT_DAYS`, never more than `APT_MAX_DAYS` ahead. The player stands within 6 m of the flat's door; the respawn spot, furniture and the player when furnishing or using the locker are within 16 m across and 5 m up or down from it.
+- **Keys.** The tenant, and their party when the tenant shares the flat (`apt_share`). A rented flat's door (`<unit id>/door`) stays shut for everyone else (`play.js` door). Moving out (`apt_leave`) needs an empty locker and sells the furniture back at half price.
+- **Locker.** 48 stacks, like a storage box: a revision number and the anti-cheat item ledger; refused changes get the contents back, other key-holders see changes.
+- **Furniture.** Bed 60, Sofa 45, Armchair 25, Table 20, Chair 8, Desk 30, Bookshelf 35, Wardrobe 40, Rug 15, Lamp 12, Plant 10, TV 70 coins; at most 40 pieces; removing refunds half (rounded down). `respawn {at:"home"}` wakes the tenant on their bed, else at the spot sent when renting.
+- **Expiry.** After its time the flat is free for anyone. The tenant gets the locker and furniture back if they rent it again within `APT_KEEP_DAYS`; another tenant gets it empty. Records are removed after the keep period.
+- Flats are kept in the placed-object store (`cat: "apt"`, id `apt:` + FNV-1a of the unit id; nothing new to run in Supabase) and are private: `placed_world` never includes them.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `APT_PRICE` | 120 | Coins for one rental period |
+| `APT_DAYS` | 7 | Real days one payment lasts |
+| `APT_MAX_DAYS` | 28 | Most days a flat can be paid ahead |
+| `APT_KEEP_DAYS` | 7 | Days an expired flat's locker and furniture wait for the same tenant |
+| `APT_PER_PLAYER` | 1 | Flats one player may rent in a server |
+| `APT_SWEEP_MS` | 30000 | How often expired flats are announced and old records removed |
+
+`npm test` runs `test-apartments.js` too.
+
 ## Progression
 
 `progress.js` keeps each player's XP, level, skills, perks, lifetime stats and achievements. It never takes the game's word for anything: `send()` and `broadcast()` in `server.js` pass the messages listed in `TAPPED` to it, so XP follows what the server already accepted.
@@ -208,7 +278,7 @@ Like Garry's Mod: a game that joins a server first downloads the custom content 
 - The game sends `cv: 1` in its hello. When it joins (join, create, match, party follow, or a player-hosted server's hello) and passes every check, the server answers `content_manifest {server, name, items, bytes, path, token}` instead of `welcome`.
 - The game downloads what it doesn't have over HTTP: `GET /content/<server>/<id>?t=<token>` (raw bytes, Range supported, token valid 30 minutes for that player and server). Ids are the SHA-256 of the bytes, so the game checks every file and caches it on disk across sessions and servers. Then it sends `content_ready {server}` and enters (`welcome`). `content_cancel` gives up.
 - `placed_world` leaves out the bytes of everything in that manifest; the game fills them from its cache. Content added while playing still arrives live. Games without `cv` join as before.
-- Import rights: the server's admin (owner, the player who made it, a player-hosted server's host, or staff) decides who may add new models, textures and sounds, per player (`content_perm {user, kind, on}`) or for everyone (`content_everyone {kind, on}`). Nobody else can by default; guests never. Kinds: `model`, `texture`, `sound`. The server sends `content_perms {admin, mine, everyone, users}` on entering and on every change. Kept in the placed store (meta `content.perms`).
+- Import rights come from server permissions (perms.js): flags `import.model`, `import.texture`, `import.sound` (or `import` for all three), given by the owner per player, role or everyone with `perm_set` / `perm_role` / `perm_everyone`. Off by default; guests never; official servers staff only (unless `SCRIPTS_OFFICIAL=all`). models.js, materials.js and imports.js check them when new content is created.
 - Only those three data formats exist, each checked byte by byte by models.js, materials.js and imports.js. There is no way to upload code, DLLs or script files; player scripts are node graphs from the whitelisted node list (scripts.js).
 - Env: `CONTENT_PENDING_MS` (how long a join waits for the download, default 15 minutes).
 

@@ -11,7 +11,8 @@
 //   drop(world, id)       remove a record (onDrop(fn) hears it: fn(world, id))
 //   meta(world, key, v?)  small per-world settings (stored as cat "meta")
 //   virtual(prefix, cat)  ids with this prefix may be locked before they have a record
-//   snapshot(c, world)    send placed_world to one player
+//   snapshot(c, world)    send placed_world to one player (never the cats in
+//                         `hidden`, private records such as rented flats, cat "apt")
 //   flushAll()            write everything now (shutdown)
 //
 // Record: { id, cat, kind, owner, ownerName, label, x, y, z, rx, ry, rz, sx, sy, sz, data, state }
@@ -37,7 +38,7 @@ const LOCK_MS = Number(process.env.PLACED_LOCK_MS) || 20000;
 const text = (v, max) => String(v ?? "").slice(0, max);
 const num = (v) => (Number.isFinite(v) ? Math.round(v * 1000) / 1000 : 0);
 
-export function createPlaced({ secretCall, send, broadcast, gameState = ["script"] }) {
+export function createPlaced({ secretCall, send, broadcast, gameState = ["script"], hidden = [] }) {
   const dirty = new Map();     // world key -> { world, put: Set ids, gone: Set ids }
   const loading = new Map();   // world key -> Promise
   const editors = new Map();   // cat -> (c, world, rec) => may edit
@@ -94,6 +95,7 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
   }
 
   function mark(world, id, gone) {
+    if (world.draft) return;   // a private draft (drafts.js) lives in memory only
     const key = keyOf(world);
     const d = dirty.get(key) || { world, put: new Set(), gone: new Set() };
     d.world = world;
@@ -140,7 +142,11 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
   }
 
   // The player who has been in the server longest reports live state.
-  const keeperOf = (world) => world.players.values().next().value || null;
+  // Players editing a private draft (drafts.js) don't run the live world's scripts.
+  const keeperOf = (world) => {
+    for (const p of world.players.values()) if (world.draft || !p.draft) return p;
+    return null;
+  };
 
   function snapshot(c, world) {
     const k = keeperOf(world);
@@ -151,7 +157,8 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     }
     // Content the game downloaded before joining (content.js) goes without its bytes; the game fills them from its cache.
     const have = c.contentHave;
-    const items = have && have.size ? list(world).map((r) => (have.has(r.id) ? { ...r, data: "" } : r)) : list(world);
+    const shown = list(world).filter((r) => !hidden.includes(r.cat));   // never private records such as rented flats
+    const items = have && have.size ? shown.map((r) => (have.has(r.id) ? { ...r, data: "" } : r)) : shown;
     send(c.ws, { t: "placed_world", items, keeper: k ? String(k.id) : "", locks });
   }
 

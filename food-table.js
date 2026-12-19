@@ -15,6 +15,15 @@ export const FOOD = {
   31: { name: "drink/soda_can",        hu: 5,  th: 25 },
   32: { name: "drink/water_bottle",    hu: 0,  th: 45 },
   33: { name: "drink/coffee_thermos",  hu: 0,  th: 15 },
+  // Raw fish (fish-table.js has the rest of their numbers).
+  34: { name: "fish/bluegill",         hu: 15, th: 0 },
+  35: { name: "fish/carp",             hu: 30, th: 0 },
+  36: { name: "fish/perch",            hu: 20, th: 0 },
+  37: { name: "fish/catfish",          hu: 38, th: 0 },
+  38: { name: "fish/trout",            hu: 25, th: 0 },
+  39: { name: "fish/golden_koi",       hu: 12, th: 0 },
+  42: { name: "food/raw_meat",         hu: 15, th: 0 },    // from animals (wildlife.js loot)
+  43: { name: "food/cooked_meat",      hu: 45, th: -5 },   // raw meat cooked on a campfire (camp.js)
 };
 
 /** The food entry for an InventoryModel id, or null. */
