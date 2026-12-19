@@ -1,0 +1,23 @@
+# OpenWorld dedicated server: docker compose up -d
+# Then open http://<your server>:10000/admin. The key is in the logs:
+#   docker compose logs openworld | grep "Dashboard key"
+# Settings changed in the dashboard are kept in the data volume and win over these.
+services:
+  openworld:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "10000:10000"
+    volumes:
+      - openworld-data:/data
+    environment:
+      HOST_NAME: "My OpenWorld server"
+      HOST_OWNER: ""                     # your OpenWorld username
+      PUBLIC_URL: ""                     # ws://<your server's public IP>:10000/ws
+      HOST_PASSWORD: ""
+      HOST_REGION: ""
+      MASTER_URL: https://character-multiplayer.onrender.com
+      SUPABASE_URL: https://xvrcbtnnmjgdauldnqiq.supabase.co
+      SUPABASE_KEY: sb_publishable_FY_psQ1rvUyylul5ukgfBA_CCBpw3-O
+volumes:
+  openworld-data:
