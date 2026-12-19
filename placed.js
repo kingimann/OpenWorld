@@ -95,6 +95,7 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
   }
 
   function mark(world, id, gone) {
+    if (world.draft) return;   // a private draft (drafts.js) lives in memory only
     const key = keyOf(world);
     const d = dirty.get(key) || { world, put: new Set(), gone: new Set() };
     d.world = world;
@@ -141,7 +142,11 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
   }
 
   // The player who has been in the server longest reports live state.
-  const keeperOf = (world) => world.players.values().next().value || null;
+  // Players editing a private draft (drafts.js) don't run the live world's scripts.
+  const keeperOf = (world) => {
+    for (const p of world.players.values()) if (world.draft || !p.draft) return p;
+    return null;
+  };
 
   function snapshot(c, world) {
     const k = keeperOf(world);
