@@ -418,7 +418,8 @@ const apartments = createApartments({ servers, placed, send, ac, partyOf, notice
 const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
 const prefabs = createPrefabs({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // prefab instances (prefabs.js)
 // Custom content (models, pictures, sounds): downloaded before joining, and who may import it (content.js).
-const content = createContent({ servers, send, rank, placed, finish: (c, w, m) => finishJoin(c, w, m) });
+const content = createContent({ servers, send, rank, placed, finish: (c, w, m) => finishJoin(c, w, m),
+                                mayView: (c, w) => mayFollow(c, w) });
 const importRules = { mayImport: content.mayImport, importRefusal: content.refusal };
 const imports = createImports({ servers: editServers, send, broadcast: editBroadcast, rank, placed, ...importRules });   // imported sounds (imports.js)
 const models = createModels({ servers: editServers, send, broadcast: editBroadcast, rank, placed, checkMaterial, hasImage: (world, id) => hasImage(placed, world, id), ...importRules });   // player-made 3D models (models.js)
@@ -443,6 +444,16 @@ for (const name of OFFICIAL) {
                          pvp: process.env.HOST_PVP === "1" });
 }
 
+// May this player download a server's content without joining (subscriptions,
+// content.js)? The same people who could walk in: not banned, and the server is
+// open, or they own it, run it or are staff. Password and invite-only servers
+// stay closed to everyone else.
+function mayFollow(c, world) {
+  if (world.banned.has(c.user) || (perms.banned(world, c.user) && world.owner !== c.user && rank(c) < 1)) return false;
+  if (rank(c) >= 1 || world.owner === c.user || perms.isOwner(c, world)) return true;
+  return world.access !== "invite" && !world.secret;
+}
+
 // What the list shows. `friends` counts the viewer's friends inside.
 function info(world, viewer) {
   let friends = 0;
@@ -450,7 +461,8 @@ function info(world, viewer) {
   if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
   return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
            owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames,
-           template: world.template || "", templateName: world.templateName || "" };
+           template: world.template || "", templateName: world.templateName || "",
+           key: placed.keyOf(world) };   // what subscriptions remember (content.js)
 }
 
 function hasFriendIn(world, client) {

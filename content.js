@@ -28,8 +28,11 @@
 // way to send code, DLLs or scripts. Player scripts are node graphs made from
 // the whitelisted node list (scripts.js), never imported files.
 //
-// Messages (game -> server): content_ready {server}, content_cancel.
-// (server -> game): content_manifest.
+// Subscriptions: players follow servers and the game downloads their content at
+// launch, before ever joining (see subscriptions() below).
+//
+// Messages (game -> server): content_ready {server}, content_cancel, content_subs {keys}.
+// (server -> game): content_manifest, content_subs {items: [{key, server, name, online, allowed, items, bytes, path, token}], again?}.
 
 import crypto from "node:crypto";
 import { allows } from "./perms.js";   // who may do what on each server (server permissions)
@@ -38,6 +41,8 @@ export const CONTENT_CATS = { mdef: "model", tdef: "texture", sdef: "sound" };
 export const KINDS = ["model", "texture", "sound"];
 const KIND_WORD = { model: "3D models", texture: "pictures and textures", sound: "sounds" };
 const TOKEN_MS = 30 * 60_000;
+const SUBS_MAX = 30;                                                   // most servers one player can follow
+const SUBS_GAP_MS = Number(process.env.CONTENT_SUBS_GAP_MS) || 20_000;   // one subscriptions ask per player this often
 const PENDING_MS = Number(process.env.CONTENT_PENDING_MS) || 15 * 60_000;   // how long a join waits for the download
 const OFFICIAL_IMPORT = (process.env.SCRIPTS_OFFICIAL || "staff").toLowerCase();   // same switch as scripts.js
 
@@ -54,7 +59,7 @@ export function payloadOf(rec) {
 // The id every content kind uses: a letter and 16 hex of the SHA-256 of its bytes.
 export const idMatches = (rec, buf) => !!buf && rec.id.slice(1) === crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16);
 
-export function createContent({ servers, send, rank, placed, finish, secret = crypto.randomBytes(32) }) {
+export function createContent({ servers, send, rank, placed, finish, mayView = null, secret = crypto.randomBytes(32) }) {
   const worldOf = (id) => (typeof id === "string" ? servers.get(id) : null) || null;
 
   // ---- Import rights: perms.js (flags import.model / import.texture / import.sound) ----
@@ -157,11 +162,42 @@ export function createContent({ servers, send, rank, placed, finish, secret = cr
 
   function left(c) { c.contentPending = null; c.contentHave = null; }
 
+  // ---- Subscriptions: content of servers a player follows, without joining ----
+  // The game keeps the list (server keys: "o:<id>" official, "p:<owner>:<name>"
+  // player servers, the same key the placed store uses, so it survives the server
+  // closing and being made again). At launch, and when the server list
+  // refreshes, it sends content_subs {keys}; each running server it may see
+  // answers with its manifest and a download token, and the game downloads what
+  // it hasn't got in the background. A server that isn't running says so
+  // (online false) and is tried again next time.
+  const subAsked = new WeakMap();   // client -> last ask time
+  function subscriptions(c, m) {
+    if (!Array.isArray(m.keys)) return;
+    const now = Date.now();
+    if (now - (subAsked.get(c) || 0) < SUBS_GAP_MS) return send(c.ws, { t: "content_subs", items: [], again: SUBS_GAP_MS });
+    subAsked.set(c, now);
+    const keys = [...new Set(m.keys.filter((k) => typeof k === "string" && k.length > 2 && k.length <= 120))].slice(0, SUBS_MAX);
+    const byKey = new Map();
+    for (const w of servers.values()) byKey.set(placed.keyOf(w), w);
+    const waits = keys.map(async (key) => {
+      const world = byKey.get(key);
+      if (!world) return { key, online: false };
+      if (mayView && !mayView(c, world)) return { key, server: world.id, name: world.name, online: true, allowed: false };
+      await placed.ready(world);
+      const { items, bytes } = manifest(world);
+      return { key, server: world.id, name: world.name, online: true, allowed: true, items, bytes,
+               path: `/content/${encodeURIComponent(world.id)}/`, token: items.length ? tokenFor(c, world) : "" };
+    });
+    Promise.all(waits).then((items) => { if (c.ws.readyState === c.ws.OPEN) send(c.ws, { t: "content_subs", items }); },
+                           (e) => console.error(`content subs: ${e?.message || e}`));
+  }
+
   function handle(c, m) {
     if (typeof m.t !== "string" || !m.t.startsWith("content_")) return false;
     switch (m.t) {
       case "content_ready": ready(c, m); return true;
       case "content_cancel": c.contentPending = null; return true;
+      case "content_subs": subscriptions(c, m); return true;
     }
     return true;
   }
