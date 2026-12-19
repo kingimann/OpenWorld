@@ -19,6 +19,7 @@
 //
 // Messages (game -> server): fx_place {items}, fx_update {items}, fx_remove {ids}.
 // (server -> game): fx_put {items}, fx_gone {ids}, fx_error {msg}; objects also arrive in placed_world.
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 const env = (name, fallback) => Number(process.env[name]) || fallback;
 export const FX_LIMITS = {
@@ -106,9 +107,9 @@ export function createFX({ servers, send, broadcast, rank, placed }) {
     if (c.guest) return false;
     if (rank(c) >= 1) return true;
     if (world.official) return OFFICIAL_BUILD === "all";
-    return world.owner === c.user || everyone(world);
+    return allows(world, c, "build", placed);
   }
-  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || world.owner === c.user || rank(c) >= 1);
+  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || rank(c) >= 1 || allows(world, c, "edit", placed));
   placed.editable?.(CAT, canEdit);   // who may hold the edit lock while selecting it in Create mode (placed.js)
   const busy = (c, world, r) => {
     const l = placed.lockedFor?.(world, r.id, c);

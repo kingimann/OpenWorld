@@ -20,6 +20,7 @@
 
 import { randomBytes } from "node:crypto";
 import { checkTexture, hasImage } from "./materials.js";
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 // Keep in step with UIDoc.cs.
 export const UI_KINDS = ["Text", "Button", "Icon", "Image", "Divider", "Panel", "Card", "Row", "Column", "Grid", "Scroll",
@@ -148,9 +149,9 @@ export function createUI({ servers, send, broadcast, rank, placed }) {
     if (c.guest) return false;
     if (rank(c) >= 1) return true;
     if (world.official) return OFFICIAL_BUILD === "all";
-    return world.owner === c.user || everyone(world);
+    return allows(world, c, "build", placed);
   }
-  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || world.owner === c.user || rank(c) >= 1);
+  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || rank(c) >= 1 || allows(world, c, "edit", placed));
   placed.editable?.(CAT, canEdit);   // who may hold the edit lock (placed.js)
   function busy(c, world, r) {
     const l = placed.lockedFor?.(world, r.id, c);

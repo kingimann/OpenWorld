@@ -10,6 +10,7 @@
 //   setState(world, id, s) replace only the live state text
 //   drop(world, id)       remove a record (onDrop(fn) hears it: fn(world, id))
 //   meta(world, key, v?)  small per-world settings (stored as cat "meta")
+//   virtual(prefix, cat)  ids with this prefix may be locked before they have a record
 //   snapshot(c, world)    send placed_world to one player (never the cats in
 //                         `hidden`, private records such as rented flats, cat "apt")
 //   flushAll()            write everything now (shutdown)
@@ -42,6 +43,7 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
   const loading = new Map();   // world key -> Promise
   const editors = new Map();   // cat -> (c, world, rec) => may edit
   const lockWorlds = new Set();   // worlds holding locks (swept for expired ones)
+  const virtuals = [];            // [prefix, cat]: ids that may be locked before they have a record (worldedit.js "w:")
 
   function keyOf(world) {
     if (!world.placedKey) {
@@ -157,6 +159,8 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
 
   // ---- Edit locks ----
   const editable = (cat, fn) => editors.set(cat, fn);
+  // Ids starting with prefix can be locked as cat even before a record exists (generated city objects).
+  const virtual = (prefix, cat) => { if (prefix && cat && !virtuals.some(([p]) => p === prefix)) virtuals.push([prefix, cat]); };
   const present = (world, c) => { for (const p of world.players.values()) if (p === c) return true; return false; };
   function lockOf(world, id) {
     const l = world.placedLocks?.get(id);
@@ -171,7 +175,8 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
   }
   function lock(c, world, m) {
     const id = text(m.id, 40);
-    const r = get(world, id);
+    let r = get(world, id);
+    if (!r) { const v = virtuals.find(([prefix]) => id.startsWith(prefix)); if (v) r = { id, cat: v[1] }; }
     if (!r || !c.user) return;
     const held = lockOf(world, id);
     if (m.on === false) {
@@ -252,5 +257,5 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     return false;
   }
 
-  return { keyOf, ready, list, get, put, setState, drop, meta, snapshot, keeperOf, handle, flushAll, editable, lockedFor, sweep, onDrop };
+  return { keyOf, ready, list, get, put, setState, drop, meta, snapshot, keeperOf, handle, flushAll, editable, virtual, lockedFor, sweep, onDrop };
 }

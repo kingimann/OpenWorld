@@ -24,6 +24,7 @@
 // (server -> game): look {target, data}, look_gone {target}, img_def {id, data, name, owner}, look_error {msg}.
 
 import { createHash } from "node:crypto";
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 export const MATERIAL_LIMITS = {
   name: 24, params: 6, slots: 16, lookChars: 12000, strokes: 64, points: 1500, paintSlot: 15,
@@ -237,12 +238,12 @@ export function createMaterials({ servers, send, broadcast, rank, placed, mayImp
     return true;
   }
 
-  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || world.owner === c.user || rank(c) >= 1);
+  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || rank(c) >= 1 || allows(world, c, "edit", placed));
   function canBuild(c, world) {
     if (c.guest) return false;
     if (rank(c) >= 1) return true;
     if (world.official) return OFFICIAL_BUILD === "all";
-    return world.owner === c.user || placed.meta(world, "scripts.everyone") !== false;
+    return allows(world, c, "build", placed);
   }
 
   // The object a look belongs to (any placed cat but looks, images, shapes and settings).
