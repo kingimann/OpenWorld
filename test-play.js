@@ -186,6 +186,22 @@ gus.say({ t: "party_invite", to: ivy.lobby.user });
 const pinv = await ivy.next((m) => m.t === "invite");
 ivy.say({ t: "party_accept", party: pinv.party });
 await gus.next((m) => m.t === "party" && m.members?.length === 2);
+
+// ---- Party waypoint (map) ----
+gus.say({ t: "waypoint", x: 120.5, z: -40 });
+const wp = await ivy.next((m) => m.t === "waypoint");
+assert(wp.from === gus.lobby.user && Math.abs(wp.x - 120.5) < .01 && wp.z === -40 && !wp.clear, "a waypoint reaches party members in the same server");
+assert(await gus.none((m) => m.t === "waypoint"), "the one who set it doesn't get it back");
+ivy.say({ t: "waypoint", clear: true });
+assert((await gus.next((m) => m.t === "waypoint")).clear === true, "any member can clear it for the party");
+gus.say({ t: "waypoint", x: 7, z: 9 });
+await ivy.next((m) => m.t === "waypoint" && m.x === 7);
+ivy.say({ t: "leave_server" });
+await ivy.next((m) => m.t === "left");
+ivy.say({ t: "join", server: found.server });
+await ivy.next((m) => m.t === "welcome");
+const kept = await ivy.next((m) => m.t === "waypoint");
+assert(kept.x === 7 && kept.z === 9, "a member who joins later gets the party's waypoint");
 ivy.say({ t: "match" });
 assert(!!(await ivy.next((m) => m.t === "notice" && /party leader/.test(m.msg))), "only the party leader can search");
 gus.say({ t: "leave_server" });
