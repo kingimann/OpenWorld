@@ -739,5 +739,6 @@ export function createPlay(ctx) {
     return !!until && until > Date.now();
   }
 
-  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, isMuted, damage };
+  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, isMuted, damage,
+           weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) };   // build.js and npc.js weapon hits
 }

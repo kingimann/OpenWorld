@@ -315,7 +315,8 @@ async function secretCall(fn, body) {
 const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui"] });
 const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
-const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items) });
+const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items),
+                            weaponHit: (c, m, metres, what) => play.weaponHit(c, m, metres, what) });   // weapon damage on pieces (weapons.js)
 const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
 const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
 const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
