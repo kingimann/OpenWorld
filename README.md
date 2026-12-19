@@ -63,6 +63,20 @@ Messages:
 | `SCRIPTS_OFFICIAL` | `staff` | `all` lets every account build on official servers |
 | `PLACED_FLUSH_MS` | 5000 | How often changed placed objects are written to Supabase |
 
+## Progression
+
+`progress.js` keeps each player's XP, level, skills, perks, lifetime stats and achievements. It never takes the game's word for anything: `send()` and `broadcast()` in `server.js` pass the messages listed in `TAPPED` to it, so XP follows what the server already accepted.
+
+| Source | Message | XP |
+| --- | --- | --- |
+| Quests | `quest_reward` with `ok` (`quests.js`) | 75 + 25 per objective (up to 8), repeatable quests 40 |
+| Combat | `hurt` (PvP blow), `downed` (PvP knockout), `npc_hp`, `npc_down` | 2, 40 (the same victim once per 10 min), 1, 20 (the same NPC once per 2 min) |
+| Looting | `took` (not your own drop), `chest` (once per chest per server), `bag` (not your own, once per bag) | 1, 8, 6 |
+| Driving | `veh` as the driver | 1 per 100 m |
+| Building | `build_piece` for a new piece | 4 |
+
+Each source has an hourly budget (quests 4000, combat 1500, looting 600, driving 600, building 800); stats keep counting past it. Levels need 100 XP, then 50 more for each level after (cap 60), and each level gives a perk point. The game asks with `progress_get`, `perk_buy {id}` and `perk_reset` (once an hour); the server sends `progress_defs` once, then `progress`, `xp`, `level_up`, `achievement` and `perk_refused`. Records are read and written with `SUPABASE_SECRET` through `progress_load` / `progress_save` (`Supabase/progression.sql`, run once): on sign-in, every 3 minutes, on leaving and before a restart. A player who reconnects within 10 minutes gets the copy in memory. Guests are never saved; without the secret key progress lasts until the player disconnects.
+
 ## Game content ids (ODHash)
 
 The game names its content (items, clothing, scenes, world cells and more) with ODHash ids: 64-bit xxHash64 values of a normalized name, sent as 16 lowercase hex characters in `h` fields. `odhash.js` computes the same hashes as the game and reads `odregistry.json`, which the Unity editor writes (Studio > ODHash > Rebuild Registry, or `ODHashBatch.Rebuild` in batch mode) with every networked entry, its aliases and its old integer id.

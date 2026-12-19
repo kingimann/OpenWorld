@@ -34,6 +34,7 @@ import { createBuild } from "./build.js";
 import { createModels } from "./models.js";
 import { createAntiCheat } from "./anticheat.js";
 import { createVoice } from "./voice.js";
+import { createProgress, TAPPED } from "./progress.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
 import { createUpdates, outdatedMessage } from "./updates.js";
 import * as odhash from "./odhash.js";
@@ -155,6 +156,7 @@ function cleanState(m, prev = {}) {
 
 function send(ws, obj) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
+  if (TAPPED.has(obj.t)) progress.sent(ws.client, obj);   // XP for what the server accepted (progress.js)
 }
 
 // A client that stops reading (stalled connection) would otherwise buffer every
@@ -166,6 +168,7 @@ function broadcast(world, obj, except) {
   if (!world) return;
   const text = JSON.stringify(obj);
   const state = obj.t === "s";
+  if (TAPPED.has(obj.t)) progress.seen(world, obj);   // XP for what the server accepted (progress.js)
   for (const c of world.players.values()) {
     if (c === except || c.ws.readyState !== c.ws.OPEN) continue;
     if (state && c.ws.bufferedAmount > STATE_BACKLOG) continue;
@@ -312,6 +315,8 @@ const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items) });
 const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
 const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
+// XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
+const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
 const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
@@ -876,6 +881,7 @@ wss.on("connection", (ws) => {
                  protocol: PROTOCOL, community: community.hosting, guest: client.guest,
                  voice: voice.enabled, voiceRange: voice.range });
       play.signedIn(client);   // loads saved progress
+      progress.signedIn(client);   // XP, level, perks, stats, achievements (progress.js)
       rejoinParty(client);
       if (client.guest) sendPresence(client);   // guests have no friends or blocks
       else await Promise.all([loadFriends(client), loadBlocks(client)]);
@@ -936,6 +942,7 @@ wss.on("connection", (ws) => {
       case "party_kick": return kick(client, m.to);
       case "party_lead": return promote(client, m.to);
       default:
+        if (progress.handle(client, m)) return;   // progress_get, perk_buy, perk_reset (progress.js)
         if (client.room && servers.has(client.room) && placed.handle(client, servers.get(client.room), m)) return;   // placed_hello, placed_state (placed.js)
         if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
         if (client.room && build.handle(client, m)) return;   // base building (build.js)
@@ -958,6 +965,7 @@ function goOffline(client) {
   leaveServer(client, null, client.replaced ? "replaced" : client.timedOut ? "timeout" : "disconnected");
   matchQueue.delete(client.user);
   play.offline(client);   // saves progress
+  progress.offline(client);   // saves XP and stats (progress.js)
   client.authed = false;
   if (byUser.get(client.user) === client) {
     byUser.delete(client.user);
@@ -1279,6 +1287,7 @@ async function shutdown() {
   console.log("Shutting down");
   sendAll(byUser.values(), { t: "restart", seconds: 5, msg: "The server is restarting. You will be reconnected in a moment." }, (c) => c.authed);
   await play.saveAll().catch(() => {});
+  await progress.saveAll().catch(() => {});
   await placed.flushAll().catch(() => {});
   community.stop();
   sky.stop();
