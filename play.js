@@ -736,5 +736,18 @@ export function createPlay(ctx) {
     return !!until && until > Date.now();
   }
 
-  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, isMuted, damage };
+  // A bag left by the server itself, e.g. the contents of a destroyed storage box (build.js).
+  function spawnBag(world, at, name, items) {
+    const w = stateOf(world);
+    const list = (items || []).slice(0, BAG_ITEMS).map((i) => cleanItem(i)).filter(Boolean);
+    if (!list.length) return null;
+    const bag = { b: "b" + (nextBag++).toString(36), rev: 1, x: round(num(at.x, 5000)), y: round(num(at.y, 5000)), z: round(num(at.z, 5000)),
+                  name: String(name || "Bag").slice(0, 40), owner: null, items: list, until: Date.now() + BAG_MS };
+    w.bags.set(bag.b, bag);
+    if (w.bags.size > MAX_BAGS) removeBag(world, w, w.bags.keys().next().value);
+    broadcast(world, { t: "bag", ...bagNote(bag) });
+    return bag.b;
+  }
+
+  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, isMuted, damage };
 }

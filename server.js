@@ -366,7 +366,7 @@ const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script",
 const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
-// spawnBag comes with death bags (play.js, PR 5); without it a destroyed box's contents are lost.
+// A destroyed box leaves its contents in a bag (play.js spawnBag, with the death bags of PR 5).
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag?.(w, at, name, items) });
 const vehicles = createVehicles({ servers, send, broadcast, ac, damage: (...a) => play.damage(...a) });   // vehicle seats, driving and run-overs; damage through play.js (vehicles.js)
 const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
