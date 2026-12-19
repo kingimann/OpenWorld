@@ -26,3 +26,19 @@ The server runs the server list and every server (world) in memory: players sign
 - **Anti-cheat (`anticheat.js`).** The server checks movement speed, teleports and flying, reach for pickups, chests and hits, attack and drop rates, message floods and unreadable messages, and keeps an item ledger so nobody can drop, store or save items they never had. Each finding adds points that decay over time; at `AC_WARN` (10) the player is warned, at `AC_KICK` (25) removed from the server, at `AC_BAN` (50) or after `AC_KICKS_TO_BAN` (3) kicks in 10 minutes banned for `AC_BAN_MINUTES` (60). Staff online get `ac_alert`; `ac_log` and `ac_pardon` are staff messages. Bans and the log go to Supabase via `system_ban` / `log_violation` when `SUPABASE_SECRET` is set. Tuning: `AC_ENABLED` (1), `AC_SPEED` (9 m/s), `AC_CLIMB` (7), `AC_FLY_HEIGHT` (6 m), `AC_FLY_SECONDS` (2.5), `AC_DECAY_SECONDS` (10), `AC_EXEMPT_RANK` (2 = admins and the owner are not checked), `AC_STARTER_ALLOWANCE` (12 of each item for the starting pack).
 - **Player-hosted servers (`community.js`).** Anyone can run this server on their own machine with `host-server.bat` (or `MASTER_URL=https://<main server> PUBLIC_URL=wss://<their address>/ws HOST_NAME=... npm start`). It announces itself to the main server every 30 seconds and shows in the list as "Player-hosted"; the game connects to it directly. `HOST_OWNER` (username) owns it, `HOST_PASSWORD`, `HOST_PVP=1` and `HOST_REGION` are optional. The main server only lists hosts whose address answers `/health` with the matching key, refuses private addresses (unless `COMMUNITY_ALLOW_LOCAL=1`), caps them at `COMMUNITY_LIMIT` (200) and 3 per address, and drops them 90 seconds after the last announce.
 - Saved progress and anti-cheat records need `Supabase/gameplay.sql` (run after `friends.sql`).
+
+## Day, night and weather
+
+Each server has its own clock and weather (`sky.js`), shared by everyone inside it. Nothing runs for empty servers; a server that fills again carries on where it was.
+
+- `DAY_MINUTES` (default 48) real minutes make one game day (speed 30 game seconds per second).
+- `START_HOUR` (default 9) is the hour official servers start at; player servers start at a random hour between 7 and 17.
+- `START_WEATHER` (default `clear`): one of `clear`, `cloudy`, `rain`, `storm`, `fog`.
+- `WEATHER_MIN` / `WEATHER_MAX` (default 8 / 20) real minutes between automatic weather changes, which follow a weighted table. Fog only starts between 3:00 and 10:00. `LIGHTNING_MIN` / `LIGHTNING_MAX` (default 6 / 22) seconds between strikes during a storm (for tests).
+
+Messages:
+
+- `{t:"sky", time, speed, weather, blend, locked, at}` goes to a player on joining, to the server on every change, and every 2 minutes as a drift correction. `time` is game seconds (0–86400) at the server's `at` (ms); `speed` is game seconds per real second (0 = frozen); the game blends to the new weather over `blend` seconds (45 for automatic changes, 8 for staff changes, 0 otherwise).
+- `{t:"sky_flash", seed, dist}`: a lightning strike everyone in the server sees; `dist` 0.2 (close) to 1 (far).
+- `{t:"sky_get"}` asks for the current `sky`.
+- `{t:"sky_set", time?, speed?, dayMinutes?, weather?, lock?, server?}`: `time` in hours 0–24, `speed` 0–720, `dayMinutes` 1–1440 (`speed` wins), `lock: true` stops automatic weather changes. Staff (moderator and up) can set any server, by `server` id or the one they are in; a server's owner can set their own. Invalid fields are ignored; one change a second.
