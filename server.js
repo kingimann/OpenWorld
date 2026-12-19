@@ -42,6 +42,7 @@ import { createModels } from "./models.js";
 import { createFX } from "./fx.js";
 import { createMaterials, checkMaterial, hasImage } from "./materials.js";
 import { createTerrain } from "./terrain.js";
+import { createVoxel } from "./voxel.js";
 import { createComponents } from "./components.js";
 import { createMedia } from "./media.js";
 import { createCommunity } from "./community.js";
@@ -395,7 +396,7 @@ async function secretCall(fn, body) {
   return res.status === 204 ? null : res.json();
 }
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
-const placed = createPlaced({ secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt"] });   // rented flats stay private
+const placed = createPlaced({ secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt", "voxel"] });   // rented flats stay private; voxel digging goes out as vox_world
 // Private editing in Create mode (drafts.js): a player's own copy of the placed
 // objects until they publish. The Create mode modules below get editServers and
 // editBroadcast so their messages land in the draft and live edits stay out of it.
@@ -429,6 +430,7 @@ const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_UR
 const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
 const fx = createFX({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
 const terrain = createTerrain({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-shaped ground (terrain.js)
+const voxel = createVoxel({ servers, send, broadcast, placed });   // Voxel land digging (voxel.js)
 const components = createComponents({ servers: editServers, send, broadcast: editBroadcast, rank, ac, placed });   // components, tags and layers on placed objects (components.js)
 const media = createMedia({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-made sounds and animations (media.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
@@ -1120,6 +1122,7 @@ wss.on("connection", (ws) => {
         if (client.room && drafts.run(client, () => fx.handle(client, m))) return;   // lights, emitters and empties (fx.js)
         if (client.room && drafts.run(client, () => materials.handle(client, m))) return;   // player materials, paint and images (materials.js)
         if (client.room && drafts.run(client, () => terrain.handle(client, m))) return;   // player-shaped ground (terrain.js)
+        if (voxel.handle(client, m)) return;   // vox_* Voxel land digging (voxel.js)
         if (client.room && drafts.run(client, () => components.handle(client, m))) return;   // components, tags, layers, shared physics (components.js)
         if (client.room && drafts.run(client, () => media.handle(client, m))) return;   // player-made sounds and animations (media.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
