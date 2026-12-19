@@ -1,0 +1,228 @@
+// NPCs (people walking about the world), wired in through play.js.
+//
+// Every game walks its NPCs along the same routes from the world seed and a
+// shared clock ({t:"npc_clock"}), so the server only keeps the NPCs something
+// happened to: hit, knocked down, or driven by one player's game because they
+// reacted (aggro, flee). That player is the owner: its game simulates the NPC
+// and reports where it is (npc_state); everyone else shows those reports. A
+// released NPC goes back to its route at phase `ph` (seconds).
+//
+// The server keeps health (npc_hit, npc_down, and npc_up after
+// NPC_RESPAWN_SECONDS) and checks the owner's reports: speed, and range and
+// timing of the NPC's blows on players (npc_strike, applied like PvP hits but
+// whether or not the server has PvP on).
+
+const NPC_LIMIT = Number(process.env.NPC_LIMIT) || 400;                 // records per world
+const RESPAWN_MS = (Number(process.env.NPC_RESPAWN_SECONDS) || 180) * 1000;
+const NPC_DAMAGE = [6, 9, 18];      // an NPC's punch, kick, hatchet
+const NPC_SPEED = 14;               // m/s an owner may move its NPC
+const OWNER_SILENT_MS = 3000;       // an owner this quiet can be replaced
+const SEEN_MS = 5000;               // a position this recent is used for reach checks
+const IDLE_MS = 10 * 60_000;        // untouched, healthy, free records are forgotten
+const STRIKE_MS = 600;
+const STATES_PER_SECOND = 12;       // npc_state reports per client, all NPCs together
+
+const ID = /^[\w\-/.:]+$/;
+const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
+const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
+const round = (v) => Math.round(v * 1000) / 1000;
+const text = (raw, max) => String(raw ?? "").replace(/[\u0000-\u001f\u007f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+const npcId = (raw) => (typeof raw === "string" && raw.length <= 48 && ID.test(raw) ? raw : null);
+const pos = (m) => ({ x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)), h: round(num(m.h, 100000)) });
+
+export function createNpcs(ctx) {
+  const { servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE } = ctx;
+
+  // Per-world records: id -> {id, hp, max, down, downAt, upAt, owner, ph, x, y, z, h, seenAt, strikeAt}
+  // (plus ownedAt and touchAt, kept for ownership and clean-up).
+  function npcsOf(world) {
+    if (!world.npcs) world.npcs = new Map();
+    return world.npcs;
+  }
+
+  function find(client, m) {
+    const [world] = here(client);
+    const id = npcId(m.id);
+    return world && id ? [world, npcsOf(world), id] : [null, null, null];
+  }
+
+  // A new record at full health. Past NPC_LIMIT the longest-untouched free
+  // record makes room; null when every record is busy.
+  function create(npcs, id, max) {
+    if (npcs.size >= NPC_LIMIT) {
+      let oldest = null;
+      for (const r of npcs.values()) if (!r.owner && !r.down && (!oldest || r.touchAt < oldest.touchAt)) oldest = r;
+      if (!oldest) return null;
+      npcs.delete(oldest.id);
+    }
+    const top = Math.max(20, Math.min(300, Math.round(Number(max)) || 100));
+    const now = Date.now();
+    const rec = { id, hp: top, max: top, down: false, downAt: 0, upAt: 0, owner: null, ph: 0, x: 0, y: 0, z: 0, h: 0,
+                  seenAt: 0, strikeAt: 0, ownedAt: 0, touchAt: now };
+    npcs.set(id, rec);
+    return rec;
+  }
+
+  function setOwner(world, rec, client) {
+    rec.owner = client.id;
+    rec.ownedAt = Date.now();
+    broadcast(world, { t: "npc_own", id: rec.id, owner: client.id });
+  }
+
+  // ---------------- Joining and leaving ----------------
+
+  function entered(client, world) {
+    const list = [...npcsOf(world).values()].map((r) => ({ id: r.id, hp: r.hp, max: r.max, down: r.down, owner: r.owner, ph: r.ph, x: r.x, y: r.y, z: r.z, h: r.h }));
+    send(client.ws, { t: "npcs", now: Date.now(), list });
+  }
+
+  // The owner's NPCs go back to their routes.
+  function left(client, world) {
+    if (!world.npcs) return;
+    for (const r of world.npcs.values()) if (r.owner === client.id) {
+      r.owner = null;
+      broadcast(world, { t: "npc_release", id: r.id, ph: r.ph }, client);
+    }
+  }
+
+  function closed(world) {
+    world.npcs = null;
+  }
+
+  // ---------------- Owning ----------------
+
+  // Asks to drive an NPC. Granted when it's free, its owner is gone or quiet,
+  // or the asker already has it; never while it's down.
+  function claim(client, m) {
+    const [world, npcs, id] = find(client, m);
+    if (!world) return;
+    const now = Date.now();
+    let rec = npcs.get(id);
+    const owner = rec?.owner ? world.players.get(rec.owner) : null;
+    const free = !rec || !rec.owner || !owner || rec.owner === client.id || now - Math.max(rec.seenAt, rec.ownedAt) > OWNER_SILENT_MS;
+    if (rec?.down || !free) return send(client.ws, { t: "npc_own", id, owner: rec?.owner ?? null });
+    rec = rec || create(npcs, id, m.max);
+    if (!rec) return send(client.ws, { t: "npc_own", id, owner: null });
+    rec.touchAt = now;
+    if (Number.isFinite(m.x) && Number.isFinite(m.y) && Number.isFinite(m.z)) { Object.assign(rec, pos(m)); rec.seenAt = now; }
+    setOwner(world, rec, client);
+  }
+
+  // The owner's report of where its NPC is. Others' reports, floods and
+  // impossible speeds are dropped.
+  function state(client, m) {
+    const [world, npcs, id] = find(client, m);
+    const rec = world && npcs.get(id);
+    if (!rec || rec.owner !== client.id || rec.down) return;
+    const now = Date.now();
+    client.npcTokens = Math.min(STATES_PER_SECOND, (client.npcTokens ?? STATES_PER_SECOND) + (now - (client.npcAt || now)) / 1000 * STATES_PER_SECOND);
+    client.npcAt = now;
+    if (client.npcTokens < 1) return;
+    client.npcTokens -= 1;
+    const next = pos(m);
+    if (rec.seenAt && dist(rec, next) > NPC_SPEED * (now - rec.seenAt) / 1000 + 1.5) return;
+    Object.assign(rec, next);
+    rec.seenAt = now;
+    rec.touchAt = now;
+    broadcast(world, { t: "npc_state", id, ...next, mx: round(num(m.mx, 1.5)), my: round(num(m.my, 1.5)), yw: round(num(m.yw, 100000)),
+                       f: int(m.f, 0, 0xffff, 0), r: int(m.r, -1, 255, -1), s: int(m.s, 0, 15, 0) }, client);
+  }
+
+  // The owner gives the NPC back to its route, at phase ph.
+  function release(client, m) {
+    const [world, npcs, id] = find(client, m);
+    const rec = world && npcs.get(id);
+    if (!rec || rec.owner !== client.id) return;
+    rec.owner = null;
+    rec.touchAt = Date.now();
+    if (Number.isFinite(m.ph)) rec.ph = round(num(m.ph, 1e6));
+    broadcast(world, { t: "npc_release", id, ph: rec.ph });
+  }
+
+  // ---------------- Fighting ----------------
+
+  // A player's blow reached an NPC (PvP setting or not). Range is checked when
+  // the server knows where the NPC is; the first hitter of a free NPC drives it.
+  function hit(client, m) {
+    const [world, npcs, id] = find(client, m);
+    if (!world || (client.hp ?? 100) <= 0) return;
+    const k = int(m.k, 0, 2, 0);
+    let rec = npcs.get(id);
+    if (rec?.down) return;
+    const now = Date.now();
+    if (now - (client.hitAt || 0) < 450) return ac.rate(client, "hitting faster than a swing");
+    if (rec && client.state && now - rec.seenAt < SEEN_MS && !ac.reach(client, "hitting an npc", dist(client.state, rec), HIT_RANGE[k] + 1.5)) return;
+    rec = rec || create(npcs, id, m.max);
+    if (!rec) return;
+    client.hitAt = now;
+    touch(client);
+    rec.touchAt = now;
+    rec.hp = Math.max(0, rec.hp - HIT_DAMAGE[k]);
+    broadcast(world, { t: "npc_hp", id, hp: rec.hp, max: rec.max, by: client.id, k });
+    if (rec.hp <= 0) {
+      rec.down = true;
+      rec.owner = null;
+      rec.downAt = now;
+      rec.upAt = now + RESPAWN_MS;
+      broadcast(world, { t: "npc_down", id, by: client.id, byName: client.name });
+    } else if (!rec.owner) setOwner(world, rec, client);
+  }
+
+  // The owner's NPC hit a player. Range from the NPC's last report and timing
+  // are checked; the damage is applied like a PvP hit (play.js).
+  function strike(client, m) {
+    const [world, npcs, id] = find(client, m);
+    const rec = world && npcs.get(id);
+    if (!rec || rec.owner !== client.id || rec.down || !rec.seenAt) return;
+    const target = world.players.get(String(m.target || ""));
+    const k = int(m.k, 0, 2, 0);
+    if (!target?.state || (target.hp ?? 100) <= 0) return;
+    if (dist(rec, target.state) > HIT_RANGE[k] + 1.5) return;
+    const now = Date.now();
+    if (now - rec.strikeAt < STRIKE_MS) return;
+    rec.strikeAt = now;
+    rec.touchAt = now;
+    const name = text(m.name, 32) || "Someone";
+    const dmg = NPC_DAMAGE[k];
+    target.hp = Math.max(0, (target.hp ?? 100) - dmg);
+    target.lastHitBy = null;
+    send(target.ws, { t: "npc_hurt", id, name, dmg, k, hp: target.hp });
+    broadcast(world, { t: "hp", id: target.id, hp: target.hp }, target);
+    if (target.hp <= 0) downed(world, target, null, name);
+  }
+
+  function clock(client, m) {
+    send(client.ws, { t: "npc_clock", c: Number.isFinite(m.c) ? m.c : 0, now: Date.now() });
+  }
+
+  // ---------------- Timers ----------------
+
+  // Knocked-down NPCs get up (and go back to their routes); idle records are forgotten.
+  setInterval(() => {
+    const now = Date.now();
+    for (const world of servers.values()) {
+      if (!world.npcs || world.players.size === 0) continue;
+      for (const r of [...world.npcs.values()]) {
+        if (r.down && now >= r.upAt) {
+          world.npcs.delete(r.id);
+          broadcast(world, { t: "npc_up", id: r.id });
+        } else if (!r.down && !r.owner && r.hp >= r.max && now - r.touchAt > IDLE_MS) world.npcs.delete(r.id);
+      }
+    }
+  }, 2000);
+
+  function handle(client, m) {
+    switch (m.t) {
+      case "npc_claim": claim(client, m); return true;
+      case "npc_state": state(client, m); return true;
+      case "npc_hit": hit(client, m); return true;
+      case "npc_strike": strike(client, m); return true;
+      case "npc_release": release(client, m); return true;
+      case "npc_clock": clock(client, m); return true;
+    }
+    return false;
+  }
+
+  return { handle, entered, left, closed };
+}

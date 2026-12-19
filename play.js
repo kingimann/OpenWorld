@@ -8,6 +8,8 @@
 //   ledger. Idle players are moved to the list after AFK_MINUTES.
 // - World: items on the ground, chests, the dropped hatchet and health are
 //   shared by everyone in the same server. Optional PvP (set by the owner).
+// - NPCs (npc.js): records of the NPCs players fought or that one player's
+//   game drives, their health, and NPC blows on players.
 // - Death and respawn: death bags (the dead player's pack, lootable by anyone,
 //   gone when empty or after BAG_MINUTES), one sleeping bag per player per
 //   server, respawn at a spawn point, the sleeping bag or a party member, and
@@ -18,6 +20,8 @@
 //
 // The game still runs its own inventory: the server checks shapes, ranges and
 // distances, and decides who gets an item when two players grab it at once.
+
+import { createNpcs } from "./npc.js";
 
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
@@ -67,6 +71,7 @@ export function createPlay(ctx) {
   const mutes = new Map();      // user -> until
   const reports = [];           // the latest reports, newest last (staff see them as they come in)
   let nextItem = 1;
+  const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE });
   let nextBag = 1;
 
   // Per-world state is kept on the world object itself.
@@ -99,15 +104,18 @@ export function createPlay(ctx) {
     w.seeded = true;   // the first player in uploads the starting items (seed: true), once
     if (w.chat.length) send(client.ws, { t: "chat_history", messages: w.chat });
     if (client.hp !== 100) broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
+    npcs.entered(client, world);
   }
 
   function left(client, world) {
     client.gear = null;
     client.suspect = null;
+    npcs.left(client, world);
   }
 
   function closed(world) {
     world.play = null;
+    npcs.closed(world);
   }
 
   // ---------------- Movement checks ----------------
@@ -428,12 +436,13 @@ export function createPlay(ctx) {
     }
   }
 
-  function downed(world, victim, by) {
+  // `byName` without `by`: knocked out by an NPC (npc.js).
+  function downed(world, victim, by, byName = by?.name || "") {
     victim.lastHitBy = null;
     victim.downAt = Date.now();
     victim.shieldUntil = 0;
-    broadcast(world, { t: "downed", id: victim.id, name: victim.name, by: by?.id || "", byName: by?.name || "" });
-    console.log(`${victim.name} was knocked out${by ? ` by ${by.name}` : ""} in ${world.name}`);
+    broadcast(world, { t: "downed", id: victim.id, name: victim.name, by: by?.id || "", byName });
+    console.log(`${victim.name} was knocked out${byName ? ` by ${byName}` : ""} in ${world.name}`);
   }
 
   // PvP hits, only on servers whose owner turned PvP on. The game says what
@@ -466,7 +475,7 @@ export function createPlay(ctx) {
   // ---------------- Ping ----------------
 
   function ping(client, m) {
-    send(client.ws, { t: "pong", c: Number.isFinite(m.c) ? m.c : 0 });
+    send(client.ws, { t: "pong", c: Number.isFinite(m.c) ? m.c : 0, now: Date.now() });
     if (Number.isInteger(m.ms) && m.ms >= 0 && m.ms < 10_000) client.ms = m.ms;
   }
 
@@ -538,6 +547,7 @@ export function createPlay(ctx) {
   setInterval(() => { saveAll().catch(() => {}); }, SAVE_MS);
 
   function handle(client, m) {
+    if (npcs.handle(client, m)) return;   // npc_* messages (npc.js)
     switch (m.t) {
       case "chat": return chat(client, m);
       case "mute": return mute(client, m);
