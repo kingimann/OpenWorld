@@ -42,6 +42,7 @@ const mock = http.createServer(async (req, res) => {
   const auth = (req.headers.authorization || "").replace("Bearer ", "");
   if (auth === "sk-test") {
     const b = raw ? JSON.parse(raw) : {};
+    if (req.url.startsWith("/rest/v1/rpc/progress_")) return reply(200, null);   // progress.js saves (not placed objects)
     const rows = saved.get(b.p_world) || new Map();
     saved.set(b.p_world, rows);
     if (req.url === "/rest/v1/rpc/load_placed") return reply(200, [...rows.values()]);
@@ -193,6 +194,35 @@ const lateWorld = await late.next((m) => m.t === "script_world");
 const lateItems = (await late.next((m) => m.t === "placed_world")).items;
 const lateLamp = lateItems.find((t) => t.id === lamp.id);
 assert(lateItems.length === 2 && lateLamp && JSON.parse(lateLamp.state).l === 0 && lateWorld.everyone === false, "a player who joins later gets the objects, their current state and the rules");
+
+// Edit locks: while Mo has the lamp selected nobody else changes it.
+mo.say({ t: "placed_lock", id: lamp.id, on: true });
+const locked = await sam.next((m) => m.t === "placed_locked" && m.id === lamp.id);
+assert(locked.name === "Mo" && locked.user, "selecting an object locks it and everyone sees who is editing it");
+sam.say({ t: "script_update", id: lamp.id, x: lamp.x + 1, y: lamp.y, z: lamp.z, ry: 0 });
+assert(/Mo is editing/.test((await sam.next((m) => m.t === "script_error")).msg), "others can't change a locked object");
+const snapped = (await sam.next((m) => m.t === "script_thing" && m.thing.id === lamp.id)).thing;
+assert(Math.abs(snapped.x - lamp.x) < 0.01, "a refused change sends the server's copy back so the object snaps back");
+gus.say({ t: "placed_lock", id: lamp.id, on: true });
+assert((await gus.next((m) => m.t === "placed_locked")).name === "Mo", "trying to lock a locked object tells you who has it");
+mo.say({ t: "placed_lock", id: lamp.id, on: false });
+assert((await sam.next((m) => m.t === "placed_locked" && m.id === lamp.id)).user === "", "releasing the lock tells everyone");
+
+// Conflicts: a script saved from an older version by someone else is refused.
+const lampGraph = (n) => JSON.stringify({ v: 1, name: "Lamp", nextId: 2, nodes: [node(1, "Log", ["v" + n])], links: [] });
+sam.say({ t: "script_update", id: lamp.id, graph: lampGraph(1), x: lamp.x, y: lamp.y, z: lamp.z, base: snapped.rev });
+const v1 = (await sam.next((m) => m.t === "script_thing" && m.thing.id === lamp.id)).thing;
+assert(v1.rev === snapped.rev + 1, "each change bumps the object's revision");
+mo.say({ t: "script_update", id: lamp.id, graph: lampGraph(2), x: lamp.x, y: lamp.y, z: lamp.z, base: v1.rev });
+await sam.next((m) => m.t === "script_thing" && m.thing.id === lamp.id && m.thing.rev === v1.rev + 1);
+sam.say({ t: "script_update", id: lamp.id, graph: lampGraph(3), x: lamp.x, y: lamp.y, z: lamp.z, base: v1.rev });
+assert(/changed this script first/.test((await sam.next((m) => m.t === "script_error")).msg), "saving over someone else's newer script is refused");
+const kept = (await sam.next((m) => m.t === "script_thing" && m.thing.id === lamp.id)).thing;
+assert(kept.graph.includes("v2"), "and the newer script is sent back to you");
+sam.say({ t: "script_update", id: lamp.id, x: lamp.x + 1, y: lamp.y, z: lamp.z, ry: 0, base: v1.rev });
+assert((await sam.next((m) => m.t === "script_thing" && m.thing.id === lamp.id)).thing.x > lamp.x + 0.5, "moving doesn't need the latest revision");
+sam.say({ t: "placed_state", id: lamp.id, state: JSON.stringify({ l: 0, c: "Blue" }) });   // the new script started fresh; report the lamp again
+await mo.next((m) => m.t === "placed_state" && m.id === lamp.id);
 
 // Official servers: staff only by default.
 sam.say({ t: "leave_server" });

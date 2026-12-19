@@ -26,13 +26,16 @@ import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
 import { createVehicles } from "./vehicles.js";
 import { createCommunity } from "./community.js";
+import { createHub, supabaseRpc } from "./hub.js";
 import { createSky } from "./sky.js";
 import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
+import { createUI } from "./ui.js";
 import { createBuild } from "./build.js";
 import { createModels } from "./models.js";
 import { createAntiCheat } from "./anticheat.js";
 import { createVoice } from "./voice.js";
+import { createProgress, TAPPED } from "./progress.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
 import { createUpdates, outdatedMessage } from "./updates.js";
 import * as odhash from "./odhash.js";
@@ -93,6 +96,7 @@ const partyOf = new Map();   // user id -> party id, kept while a dropped member
 const server = http.createServer((req, res) => {
   if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
   if (community.route(req, res)) return;   // /community/announce: player-hosted servers join the list
+  if (hub.route(req, res)) return;         // /hub/...: published creations (hub.js, Supabase/community.sql)
   if (updates.route(req, res)) return;     // /version: oldest build allowed online, latest published
   if (req.url === "/health") {
     let players = 0;
@@ -154,6 +158,7 @@ function cleanState(m, prev = {}) {
 
 function send(ws, obj) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
+  if (TAPPED.has(obj.t)) progress.sent(ws.client, obj);   // XP for what the server accepted (progress.js)
 }
 
 // A client that stops reading (stalled connection) would otherwise buffer every
@@ -165,6 +170,7 @@ function broadcast(world, obj, except) {
   if (!world) return;
   const text = JSON.stringify(obj);
   const state = obj.t === "s";
+  if (TAPPED.has(obj.t)) progress.seen(world, obj);   // XP for what the server accepted (progress.js)
   for (const c of world.players.values()) {
     if (c === except || c.ws.readyState !== c.ws.OPEN) continue;
     if (state && c.ws.bufferedAmount > STATE_BACKLOG) continue;
@@ -293,7 +299,7 @@ const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), r
                              kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
 const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac });
-const vehicles = createVehicles({ servers, send, broadcast, ac });   // vehicle seats and driving (vehicles.js)
+const vehicles = createVehicles({ servers, send, broadcast, ac, damage: play.damage });   // vehicle seats, driving and run-overs (vehicles.js)
 // Player-made visual scripts: placed objects, graph checks, events, rewards (scripts.js).
 // Secret-key RPC that returns the result (placed objects). Throws when Supabase answers with an error.
 async function secretCall(fn, body) {
@@ -305,15 +311,21 @@ async function secretCall(fn, body) {
   return res.status === 204 ? null : res.json();
 }
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
-const placed = createPlaced({ secretCall, send, broadcast });
+const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui"] });
 const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items) });
+const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
 const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
+// XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
+const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
 const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
+// Community creations: publish, browse, like, report, moderate (hub.js). A
+// player-hosted server has no list of its own, so it doesn't serve one either.
+const hub = createHub({ rpc: process.env.MASTER_URL ? null : supabaseRpc(SUPABASE_URL, SUPABASE_SECRET), verify: (t) => verify(t) });
 
 for (const name of OFFICIAL) {
   const title = cleanTitle(name);
@@ -327,7 +339,8 @@ function info(world, viewer) {
   const friendNames = [];
   if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
   return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
-           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames };
+           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames,
+           template: world.template || "", templateName: world.templateName || "" };
 }
 
 function hasFriendIn(world, client) {
@@ -554,6 +567,11 @@ function createServer(client, m) {
   client.createdAt = now;
   const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
                             password, access: cleanAccess(m), pvp: m.pvp === true });
+  // Made from a published server template (hub.js): the list shows which one. The owner's game builds it.
+  if (typeof m.template === "string" && /^c[0-9a-f]{12}$/.test(m.template)) {
+    world.template = m.template;
+    world.templateName = cleanTitle(m.templateName) || "";
+  }
   const problem = enter(client, world, m, { skipChecks: true });
   if (problem) notice(client.user, problem);
 }
@@ -874,6 +892,7 @@ wss.on("connection", (ws) => {
                  protocol: PROTOCOL, community: community.hosting, guest: client.guest,
                  voice: voice.enabled, voiceRange: voice.range });
       play.signedIn(client);   // loads saved progress
+      progress.signedIn(client);   // XP, level, perks, stats, achievements (progress.js)
       rejoinParty(client);
       if (client.guest) sendPresence(client);   // guests have no friends or blocks
       else await Promise.all([loadFriends(client), loadBlocks(client)]);
@@ -934,9 +953,11 @@ wss.on("connection", (ws) => {
       case "party_kick": return kick(client, m.to);
       case "party_lead": return promote(client, m.to);
       default:
+        if (progress.handle(client, m)) return;   // progress_get, perk_buy, perk_reset (progress.js)
         if (client.room && servers.has(client.room) && placed.handle(client, servers.get(client.room), m)) return;   // placed_hello, placed_state (placed.js)
         if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
         if (client.room && build.handle(client, m)) return;   // base building (build.js)
+        if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
         if (client.room && models.handle(client, m)) return;   // player-made 3D models (models.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         if (vehicles.handle(client, m)) return;   // veh_enter, veh_exit, veh (vehicles.js)
@@ -955,6 +976,7 @@ function goOffline(client) {
   leaveServer(client, null, client.replaced ? "replaced" : client.timedOut ? "timeout" : "disconnected");
   matchQueue.delete(client.user);
   play.offline(client);   // saves progress
+  progress.offline(client);   // saves XP and stats (progress.js)
   client.authed = false;
   if (byUser.get(client.user) === client) {
     byUser.delete(client.user);
@@ -1276,6 +1298,7 @@ async function shutdown() {
   console.log("Shutting down");
   sendAll(byUser.values(), { t: "restart", seconds: 5, msg: "The server is restarting. You will be reconnected in a moment." }, (c) => c.authed);
   await play.saveAll().catch(() => {});
+  await progress.saveAll().catch(() => {});
   await placed.flushAll().catch(() => {});
   community.stop();
   sky.stop();

@@ -2,7 +2,9 @@
 // relayed to the others, the vehicle speed check and veh_fix, health and fuel
 // that only go down, seats freed on knock-down, respawn and disconnect,
 // veh_all on arrival, the per-server cap and the raised player speed limit
-// while seated.
+// while seated. Then (v2) the horn, run-overs (veh_hit, applied to the health
+// the server keeps through play.damage) and empty vehicles pushed by players
+// on foot.
 import { spawn } from "node:child_process";
 import WebSocket from "ws";
 
@@ -11,6 +13,8 @@ async function start(port, env) {
   const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(port), ALLOW_GUESTS: "1", SUPABASE_URL: "", SUPABASE_KEY: "", ...env },
                                                        stdio: ["ignore", "pipe", "inherit"] });
   procs.push(proc);
+  proc.log = "";
+  proc.stdout.on("data", (d) => { proc.log += d; });
   await new Promise((ok) => proc.stdout.on("data", (d) => { if (process.env.SHOWLOG) process.stderr.write("[srv] " + d); if (String(d).includes("Listening")) ok(); }));
   return proc;
 }
@@ -30,7 +34,8 @@ function client(first, port = PORT) {
   });
   const none = async (pred, ms = 400) => { try { await next(pred, ms); return false; } catch { return true; } };
   const say = (m) => ws.send(JSON.stringify(m));
-  return { ws, next, none, say };
+  const clear = () => { inbox.length = 0; };   // forget messages nobody waited for
+  return { ws, next, none, say, clear };
 }
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); for (const p of procs) p.kill("SIGKILL"); process.exit(1); } console.log("ok  ", msg); };
 const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -167,6 +172,196 @@ const p3 = eve.all.list.find((v) => v.id === "p3");
 assert(p3.seats[0] === cal.id && p3.seats.length === 2, "veh_all lists who sits where");
 
 for (const c of [ann, ben, cal, eve]) c.ws.close();
+
+// ==== v2: horn, run-overs, pushed empty vehicles ====
+// A second server where movement on foot is not limited (players are placed
+// freely) and PvP is switched by the owner of a player-made server.
+const PORT2 = PORT + 1000;
+const srv2 = await start(PORT2, { AC_SPEED: "1000", AC_CLIMB: "1000" });
+async function joiner(name, server) {
+  const c = client({ t: "hello", token: "guest:" + name }, PORT2);
+  await c.next((m) => m.t === "lobby");
+  c.say(server ? { t: "join", server } : { t: "create", name: "Arena", access: "public" });
+  c.welcome = await c.next((m) => m.t === "welcome");
+  c.all = await c.next((m) => m.t === "veh_all");
+  c.id = c.welcome.id;
+  return c;
+}
+const hal = await joiner("Hal");
+const arena = hal.welcome.server.id;
+const ivy = await joiner("Ivy", arena);
+const jon = await joiner("Jon", arena);
+const place = async (c, x, z) => { moveTo(c, { x, y: 0, z }); await pause(120); };
+const report = async (c, id, x, z, extra = {}) => {
+  await pause(60);   // reports closer than 40 ms are ignored
+  c.say({ t: "veh", id, x, y: 0, z, qx: 0, qy: 0, qz: 0, qw: 1, vx: 0, vy: 0, vz: 0, ...extra });
+};
+const isHurt = (m) => m.t === "hurt";
+
+await place(hal, 1, 0);
+await place(ivy, 4, 0);
+await place(jon, 0, 3);
+hal.say({ t: "veh_enter", id: "c1", k: 0, seat: 0, x: 2, y: 0, z: 0, ry: 0 });
+await ivy.next(isVeh("veh_enter", "c1", hal.id));
+await jon.next(isVeh("veh_enter", "c1", hal.id));
+await report(hal, "c1", 2, 0, { vx: 10, hp: 90, fu: 80, e: 1, l: 1 });
+await ivy.next(isVeh("veh", "c1"));
+
+// ---- Horn ----
+hal.say({ t: "veh_horn", id: "c1" });
+const hornAt = Date.now();
+hal.say({ t: "veh_horn", id: "c1" });
+const honk = await ivy.next((m) => m.t === "veh_horn");
+assert(honk.id === "c1" && honk.pid === hal.id && !!(await jon.next((m) => m.t === "veh_horn" && m.pid === hal.id)), "the driver's horn is relayed to the others with id and pid");
+assert(await hal.none((m) => m.t === "veh_horn", 250), "the driver does not get their own horn back");
+assert(await ivy.none((m) => m.t === "veh_horn", 100), "a second horn within 400 ms is dropped");
+ivy.say({ t: "veh_horn", id: "c1" });
+assert(await hal.none((m) => m.t === "veh_horn", 200) && await jon.none((m) => m.t === "veh_horn", 50), "someone who is not the driver cannot sound the horn");
+await pause(Math.max(0, hornAt + 450 - Date.now()));
+hal.say({ t: "veh_horn", id: "c1" });
+assert((await ivy.next((m) => m.t === "veh_horn")).pid === hal.id, "after 400 ms the horn sounds again");
+
+// ---- Run-overs ----
+await report(hal, "c1", 2, 0, { vx: 10 });
+hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
+assert(await ivy.none(isHurt), "no run-over damage while PvP is off");
+hal.say({ t: "server_settings", pvp: true });
+await ivy.next((m) => m.t === "server" && m.server.pvp);
+await report(hal, "c1", 2, 0, { vx: 2, vz: 1 });
+hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
+assert(await ivy.none(isHurt), "a vehicle slower than 4 m/s does not hurt");
+await report(hal, "c1", 2, 0, { vx: 10 });
+hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
+let hitAt = Date.now();
+const run = await ivy.next(isHurt);
+assert(run.by === hal.id && run.name === "Hal" && run.k === 3 && run.dmg === 15 && run.hp === 85,
+       "a car at 10 m/s hurts the player it ran into: hurt {by, name, dmg 15, k 3, hp 85} (server-side health)");
+assert(!!(await jon.next((m) => m.t === "hp" && m.id === ivy.id && m.hp === 85)), "everyone else gets the target's new hp");
+hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
+assert(await ivy.none(isHurt, 300), "the same player is not hurt again within 800 ms");
+await pause(Math.max(0, hitAt + 850 - Date.now()));
+await report(hal, "c1", 2, 0, { vx: 10 });
+hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
+hitAt = Date.now();
+const again = await ivy.next(isHurt);
+assert(again.dmg === 15 && again.hp === 70, "after the cooldown the same player can be hurt again (hp 70)");
+
+await place(ivy, 20, 0);
+await pause(Math.max(0, hitAt + 850 - Date.now()));
+await report(hal, "c1", 2, 0, { vx: 10 });
+hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
+assert(await ivy.none(isHurt), "a player too far from the vehicle is not hurt");
+assert(srv2.log.includes("hitting a player with a vehicle"), "a run-over from too far is flagged by the anti-cheat (reach)");
+
+await place(ivy, 4, 0);
+await report(hal, "c1", 2, 0, { vx: 30 });
+await pause(1100);
+hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
+assert(await ivy.none(isHurt, 200), "the speed must come from a report of the last second");
+await report(hal, "c1", 2, 0, { vx: 30 });
+hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
+hitAt = Date.now();
+const hard = await ivy.next(isHurt);
+assert(hard.dmg === 40 && hard.hp === 30, "damage grows with speed up to 40 (hp 30)");
+
+jon.say({ t: "veh_enter", id: "c2", k: 1, seat: 0, x: 0, y: 0, z: 4 });
+await hal.next(isVeh("veh_enter", "c2", jon.id));
+await report(hal, "c1", 2, 0, { vx: 10 });
+hal.say({ t: "veh_hit", id: "c1", pid: jon.id });
+assert(await jon.none(isHurt), "a player seated in a vehicle cannot be run over");
+jon.say({ t: "veh_exit", id: "c2" });
+await hal.next(isVeh("veh_exit", "c2", jon.id));
+
+hal.say({ t: "veh_exit", id: "c1" });
+await ivy.next(isVeh("veh_exit", "c1", hal.id));
+hal.say({ t: "veh_enter", id: "b1", k: 2, seat: 0, x: 2, y: 0, z: -1 });
+await ivy.next(isVeh("veh_enter", "b1", hal.id));
+jon.say({ t: "veh_enter", id: "b1", k: 2, seat: 1, x: 2, y: 0, z: -1 });
+await ivy.next(isVeh("veh_enter", "b1", jon.id));
+await pause(Math.max(0, hitAt + 850 - Date.now()));
+await report(hal, "b1", 2, -1, { vx: 10 });
+jon.say({ t: "veh_hit", id: "b1", pid: ivy.id });
+assert(await ivy.none(isHurt, 300), "a passenger cannot report a run-over");
+hal.say({ t: "veh_hit", id: "b1", pid: ivy.id });
+const bike = await ivy.next(isHurt);
+assert(bike.dmg === 9 && bike.hp === 21, "a bike does 0.6 of the damage (9 at 10 m/s, hp 21)");
+jon.say({ t: "veh_exit", id: "b1" });
+await ivy.next(isVeh("veh_exit", "b1", jon.id));
+hal.say({ t: "veh_exit", id: "b1" });
+await ivy.next(isVeh("veh_exit", "b1", hal.id));
+
+// ---- Pushed empty vehicles ----
+for (const c of [hal, ivy, jon]) c.clear();   // the driving reports above
+const isPush = (id, pid) => (m) => m.t === "veh" && m.id === id && m.push === 1 && (!pid || m.pid === pid);
+await place(jon, 30, 0);
+await report(jon, "c1", 2.5, 0, { vx: 1 });
+assert(await ivy.none(isVeh("veh", "c1")), "a player more than 10 m away cannot push a vehicle");
+await place(jon, 3, 1);
+await report(jon, "c1", 2.5, 0, { vx: 1, hp: 5, fu: 5, e: 0, l: 0, s: 1, g: 1, b: 1 });
+const pushed = await ivy.next(isPush("c1", jon.id));
+assert(close(pushed.x, 2.5) && pushed.vx === 1 && pushed.k === 0, "a player on foot near an empty vehicle pushes it: veh with k, pid and push 1");
+assert(pushed.hp === 90 && pushed.fu === 80 && pushed.e === 1 && pushed.l === 1 && pushed.s === 0 && pushed.g === 0 && pushed.b === 0,
+       "a pusher cannot change hp, fuel, engine or lights; s, g, b are 0");
+assert(!!(await hal.next(isPush("c1", jon.id))) && await jon.none(isVeh("veh", "c1"), 150), "the push is relayed to everyone but the pusher");
+const pushAt = Date.now();
+await report(ivy, "c1", 3, 0);
+assert(await hal.none(isVeh("veh", "c1"), 300), "a second pusher is refused while the first is still pushing");
+await pause(Math.max(0, pushAt + 1600 - Date.now()));
+await report(ivy, "c1", 3, 0);
+assert(close((await hal.next(isPush("c1", ivy.id))).x, 3), "after 1.5 s without a report another player takes over the push");
+
+await report(ivy, "c1", 3.2, 0);
+await hal.next(isPush("c1", ivy.id));
+hal.say({ t: "veh_enter", id: "c1", k: 0, seat: 0, x: 0, y: 0, z: 0 });
+await ivy.next(isVeh("veh_enter", "c1", hal.id));
+await report(jon, "c1", 3.3, 0);
+assert(await ivy.none(isVeh("veh", "c1"), 250), "nobody can push a vehicle that has a driver");
+hal.say({ t: "veh_exit", id: "c1" });
+await ivy.next(isVeh("veh_exit", "c1", hal.id));
+await report(jon, "c1", 3.4, 0);
+assert(close((await ivy.next(isPush("c1", jon.id))).x, 3.4), "a driver taking seat 0 clears the pusher");
+await report(jon, "c1", 100, 0);
+const pfix = await jon.next(isVeh("veh_fix", "c1"));
+assert(close(pfix.x, 3.4) && await ivy.none(isVeh("veh", "c1"), 200), "an impossible push is refused with veh_fix");
+
+await report(jon, "u1", 4, 2, { k: 2, qy: 1, qw: 0 });
+const made = await ivy.next(isPush("u1", jon.id));
+assert(made.k === 2 && close(made.x, 4) && close(made.z, 2) && made.qy === 1 && made.hp === 100 && made.fu === 100,
+       "pushing an unknown vehicle creates it from the report (with its kind)");
+await report(jon, "u2", 4, 2, { k: 5 });
+await report(jon, "u3", 40, 0, { k: 0 });
+assert(await ivy.none((m) => m.t === "veh" && (m.id === "u2" || m.id === "u3"), 300), "an unknown vehicle with a bad kind or far from the pusher is not created");
+const kim = await joiner("Kim", arena);
+const u1 = kim.all.list.find((v) => v.id === "u1");
+const c1 = kim.all.list.find((v) => v.id === "c1");
+assert(u1 && u1.k === 2 && u1.seats.length === 2 && u1.seats.every((x) => x === "") && !kim.all.list.some((v) => v.id === "u2" || v.id === "u3"),
+       "veh_all lists a pushed vehicle with empty seats");
+assert(c1 && close(c1.x, 3.4) && c1.hp === 90 && c1.fu === 80, "veh_all keeps the pushed position and the driver's hp and fuel");
+jon.ws.close();
+await ivy.next((m) => (m.t === "despawn" || m.t === "away") && m.id === jon.id);
+await report(ivy, "u1", 4.5, 2);
+assert(!!(await hal.next(isPush("u1", ivy.id))), "a pusher who leaves the server frees the vehicle at once");
+
+// ---- A run-over to 0 knocks the player down (server-side health) ----
+await place(kim, 5, 1);
+hal.say({ t: "veh_enter", id: "c1", k: 0, seat: 0, x: 0, y: 0, z: 0 });
+await kim.next(isVeh("veh_enter", "c1", hal.id));
+let kimHp = 100;
+for (let i = 0; i < 3; i++) {
+  await report(hal, "c1", 4, 0, { vx: 30 });
+  hal.say({ t: "veh_hit", id: "c1", pid: kim.id });
+  kimHp = (await kim.next(isHurt)).hp;
+  if (i < 2) await pause(850);
+}
+assert(kimHp === 0, "three run-overs at 30 m/s take 100 hp to 0");
+const ko = await ivy.next((m) => m.t === "downed" && m.id === kim.id);
+assert(ko.by === hal.id && ko.byName === "Hal", "a run-over to 0 knocks the player down (downed, by the driver)");
+await pause(850);
+await report(hal, "c1", 4, 0, { vx: 30 });
+hal.say({ t: "veh_hit", id: "c1", pid: kim.id });
+assert(await kim.none(isHurt), "a player who is down cannot be run over");
+
+for (const c of [hal, ivy, kim]) c.ws.close();
 for (const p of procs) p.kill("SIGKILL");
 console.log("All vehicle checks passed");
 process.exit(0);

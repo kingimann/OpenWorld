@@ -22,6 +22,7 @@
 // distances, and decides who gets an item when two players grab it at once.
 
 import * as odhash from "./odhash.js";
+import { createShop } from "./shop.js";
 
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
@@ -76,6 +77,7 @@ export function createPlay(ctx) {
   const mutes = new Map();      // user -> until
   const reports = [];           // the latest reports, newest last (staff see them as they come in)
   let nextItem = 1;
+  const shop = createShop({ send, ac, here, touch });   // shops and the coin purse (shop.js)
   let nextBag = 1;
 
   // Per-world state is kept on the world object itself.
@@ -547,13 +549,18 @@ export function createPlay(ctx) {
     if (!ac.reach(client, "hitting a player", dist(client.state, target.state), HIT_RANGE[k] + 1)) return;
     client.hitAt = now;
     touch(client);
-    const dmg = HIT_DAMAGE[k];
+    damage(world, client, target, HIT_DAMAGE[k], k);
+  }
+
+  // Applies a checked blow (hit() above, run-overs from vehicles.js with k 3).
+  function damage(world, attacker, target, dmg, k) {
+    if ((target.shieldUntil || 0) > Date.now()) return;   // just respawned: protected
     target.hp = Math.max(0, (target.hp ?? 100) - dmg);
-    target.lastHitBy = client.id;
-    target.lastHitAt = now;
-    send(target.ws, { t: "hurt", by: client.id, name: client.name, dmg, k, hp: target.hp });
+    target.lastHitBy = attacker.id;
+    target.lastHitAt = Date.now();
+    send(target.ws, { t: "hurt", by: attacker.id, name: attacker.name, dmg, k, hp: target.hp });
     broadcast(world, { t: "hp", id: target.id, hp: target.hp }, target);
-    if (target.hp <= 0) downed(world, target, client);
+    if (target.hp <= 0) downed(world, target, attacker);
   }
 
   // ---------------- Ping ----------------
@@ -566,11 +573,12 @@ export function createPlay(ctx) {
   // ---------------- Saved progress ----------------
 
   async function signedIn(client) {
-    if (client.guest || !client.token || String(client.token).startsWith("guest:")) return send(client.ws, { t: "saved", data: null });   // guests start fresh
+    if (client.guest || !client.token || String(client.token).startsWith("guest:")) { shop.signedIn(client, null); return send(client.ws, { t: "saved", data: null }); }   // guests start fresh
     const data = await rest(client.token, "rpc/load_player_state", {});
     if (client.ws.readyState !== client.ws.OPEN) return;
     const saved = data && typeof data === "object" ? data : null;
     if (saved) ac.loadedPack(client, packCounts(saved));
+    shop.signedIn(client, saved);   // the coin purse (shop.js)
     send(client.ws, { t: "saved", data: saved });
   }
 
@@ -580,6 +588,7 @@ export function createPlay(ctx) {
     if (raw.length > 12_000) return;
     if (!savedHashesKnown(m.data)) return ac.malformed(client, "unknown item id in a save");
     if (!ac.allowsPack(client, packCounts(m.data))) return;
+    shop.stamp(client, m.data);   // the server's purse, whatever the game sent (shop.js)
     client.save = m.data;
     client.saveDirty = true;
   }
@@ -675,6 +684,7 @@ export function createPlay(ctx) {
   }
 
   function handle(client, m) {
+    if (shop.handle(client, m)) return;   // shop_trade (shop.js)
     switch (m.t) {
       case "waypoint": return waypoint(client, m);
       case "chat": return chat(client, m);
@@ -716,5 +726,5 @@ export function createPlay(ctx) {
     return !!until && until > Date.now();
   }
 
-  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, isMuted };
+  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, isMuted, damage };
 }
