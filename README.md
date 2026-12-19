@@ -174,3 +174,7 @@ The game names its content (items, clothing, scenes, world cells and more) with 
 | --- | --- | --- |
 | `ODHASH_REGISTRY` | `./odregistry.json` | Registry file written by the Unity editor |
 | `ODHASH_MIN_CONTENT` | 0 | Lowest game content version accepted (the registry's own minimum also applies) |
+
+## Emotes
+
+The game's emote wheel sends `{t:"emote", e:"dance", l:true}` when a player starts a procedural emote (dance, sit, cheer...) and `e:""` when it stops. The server relays `{t:"emote", id, netId, e}` to the world, keeps a looping one (`l:true`) per player and sends it to whoever enters later. Ids are short lowercase words (`[a-z0-9_]{1,16}`), so new emotes need no server change; at most one message every 200 ms per player. Wave, hands up and point travel in the movement state as before. `node test-emote.js` checks it.

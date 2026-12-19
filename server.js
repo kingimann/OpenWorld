@@ -205,6 +205,30 @@ function sendFaces(client, world) {
   if (client.face) broadcast(world, { t: "face", id: client.id, netId: client.netId, look: client.face }, client);
 }
 
+// ---- Emotes ----
+// The game's procedural emotes (dance, sit, cheer...). Wave, hands up and
+// point ride in the movement state instead. An emote id is a short lowercase
+// word, so new emotes need no server change. A looping one is kept per player
+// and sent to whoever enters later; "" means stopped.
+const EMOTE_ID = /^[a-z0-9_]{1,16}$/;
+
+function emoted(client, m) {
+  if (!client.room) return;
+  if (typeof m.e !== "string") return;
+  const e = m.e;
+  if (e !== "" && !EMOTE_ID.test(e)) return;
+  const now = Date.now();
+  if (client.emoteAt && now - client.emoteAt < 200) return;   // a wheel pick or a /command, never a stream
+  client.emoteAt = now;
+  client.emote = e && m.l === true ? e : "";
+  broadcast(servers.get(client.room), { t: "emote", id: client.id, netId: client.netId, e }, client);
+}
+
+function sendEmotes(client, world) {
+  for (const c of world.players.values())
+    if (c !== client && c.emote) send(client.ws, { t: "emote", id: c.id, netId: c.netId, e: c.emote });
+}
+
 function send(ws, obj) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
   if (TAPPED.has(obj.t)) progress.sent(ws.client, obj);   // XP for what the server accepted (progress.js)
@@ -550,6 +574,8 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
   sky.entered(client, world);    // time of day and weather (sky.js)
   sendFaces(client, world);
+  client.emote = "";   // a new world: standing
+  sendEmotes(client, world);
   broadcast(world, { t: "spawn", reason, entity: entity(client) }, client);
   if (reason === "join") broadcast(world, { t: "join", id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, ...client.state }, client);   // older games
   console.log(`${client.name} joined ${world.name} (${world.players.size})`);
@@ -978,6 +1004,7 @@ wss.on("connection", (ws) => {
 
     switch (m.t) {
       case "face": return faceChanged(client, m.look);
+      case "emote": return emoted(client, m);
       case "s": {
         if (!client.room) return;
         const next = cleanState(m, client.state);
