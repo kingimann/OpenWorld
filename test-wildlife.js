@@ -4,6 +4,8 @@
 // release by hand and when the owner leaves, the join snapshot and bad ids.
 import { spawn } from "node:child_process";
 import WebSocket from "ws";
+import * as odhash from "./odhash.js";
+import { LOOT } from "./wildlife.js";
 
 const PORT = 24000 + Math.floor(Math.random() * 1000);
 const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT), ALLOW_GUESTS: "1", SUPABASE_URL: "http://127.0.0.1:9", SUPABASE_KEY: "k",
@@ -88,6 +90,21 @@ ann.say({ t: "wild_hit", id: "w1_2_3_0", s: 4, k: 2 });
 const h3 = await ben.next((m) => m.t === "wild_hp");
 const dn = await ben.next((m) => m.t === "wild_down");
 assert(h3.hp === 0 && dn.id === "w1_2_3_0" && dn.by === aw.id && dn.byName === "Ann", "the third blow kills it and everyone hears");
+// ---- Its loot: 3 raw meat and a hide as ground items where it was last seen ----
+const meat = await ben.next((m) => m.t === "item" && m.item.id === 42);
+const hide = await ben.next((m) => m.t === "item" && m.item.id === 44);
+assert(meat.item.a === 3 && meat.item.h === odhash.generate("food/raw_meat") && meat.by === aw.id && /^i[0-9a-z]+$/.test(meat.item.n),
+       "a dead deer drops one stack of 3 raw meat (with its ODHash id), credited to the killer");
+assert(hide.item.a === 1 && hide.item.h === odhash.generate("item/animal_hide") && hide.by === aw.id, "and one animal hide");
+assert(Math.abs(meat.item.x - (A.x + 3.5)) < 0.6 && Math.abs(meat.item.z - A.z) < 0.6 && Math.abs(hide.item.x - (A.x + 3.5)) < 0.6,
+       "the loot lies where the deer was last seen");
+await ann.next((m) => m.t === "item" && m.item.id === 42);
+await ann.next((m) => m.t === "item" && m.item.id === 44);
+ann.say({ t: "take", n: hide.item.n });
+assert((await ann.next((m) => m.t === "took")).n === hide.item.n, "the loot can be picked up like any ground item");
+assert((await ben.next((m) => m.t === "item_gone")).n === hide.item.n, "and is gone for everyone else");
+assert(LOOT.deer.join() === "42,3,44,1" && LOOT.pigeons.join() === "42,1" && !LOOT.sparrows.length && !LOOT.dog.length && !LOOT.cat.length,
+       "the loot table: deer 3 meat + hide, pigeons 1 meat, sparrows, dogs and cats nothing");
 ben.say({ t: "wild_claim", id: "w1_2_3_0", s: 4, x: A.x, y: A.y, z: A.z, h: 0 });
 assert((await ben.next((m) => m.t === "wild_own")).owner === null, "a dead animal can't be claimed");
 assert((await ann.next((m) => m.t === "wild_up", 5000)).id === "w1_2_3_0", "it comes back after WILD_RESPAWN_SECONDS");
@@ -133,6 +150,17 @@ const flock = snap.list.find((n) => n.id === "w1_0_1_1");
 const dog = snap.list.find((n) => n.id === "w1_5_5_0");
 assert(snap.list.length === 3 && flock.hp === 2 && flock.max === 3 && flock.owner === aw.id && dog.owner === null && dog.max === 40 && Number.isFinite(dog.x),
        "a joining player gets the animal records");
+
+// ---- Birds: a pigeon flock leaves one raw meat, sparrows nothing ----
+await pause(450);
+ann.say({ t: "wild_hit", id: "w1_7_7_0", s: 0, k: 2, max: 1 });
+await cal.next((m) => m.t === "wild_down" && m.id === "w1_7_7_0");
+const bird = await cal.next((m) => m.t === "item");
+assert(bird.item.id === 42 && bird.item.a === 1 && bird.by === aw.id, "a downed pigeon flock drops 1 raw meat");
+await pause(450);
+ann.say({ t: "wild_hit", id: "w1_7_7_1", s: 1, k: 2, max: 1 });
+await cal.next((m) => m.t === "wild_down" && m.id === "w1_7_7_1");
+assert(await cal.none((m) => m.t === "item"), "downed sparrows drop nothing");
 
 for (const c of [ann, ben, cal]) c.ws.close();
 proc.kill("SIGKILL");

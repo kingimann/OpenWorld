@@ -30,7 +30,7 @@ const MAX_LINES = 12;
 const MOST_OF_ONE = 20;
 const TRADES_PER_MINUTE = 30;
 const GAP_MS = 250;
-// Items 1-41 can be traded (ammo 17-20, weapons 21-27, food and drink 28-33, fish 34-39, rod 40 and bait 41 too); the hatchet (16) never (weapon-table.js isItem).
+// Items 1-44 can be traded (ammo 17-20, weapons 21-27, food and drink 28-33, fish 34-39, rod 40, bait 41, meat and hide 42-44 too); the hatchet (16) never (weapon-table.js isItem).
 const KEEPER = /^(-?\d{1,6})_(-?\d{1,6})\/k(\d{1,2})$/;
 
 export function loadShops(path = new URL("./shops.json", import.meta.url)) {

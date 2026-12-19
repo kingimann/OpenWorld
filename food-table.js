@@ -22,6 +22,8 @@ export const FOOD = {
   37: { name: "fish/catfish",          hu: 38, th: 0 },
   38: { name: "fish/trout",            hu: 25, th: 0 },
   39: { name: "fish/golden_koi",       hu: 12, th: 0 },
+  42: { name: "food/raw_meat",         hu: 15, th: 0 },    // from animals (wildlife.js loot)
+  43: { name: "food/cooked_meat",      hu: 45, th: -5 },   // raw meat cooked on a campfire (camp.js)
 };
 
 /** The food entry for an InventoryModel id, or null. */

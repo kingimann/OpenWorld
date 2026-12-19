@@ -22,7 +22,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const FLAGS = { Spawnable: 1, Networked: 2, ClientPlaceable: 4, Runtime: 8, Critical: 16, Code: 32 };
-const ITEM_MAX = 41;   // ground items and chest contents use InventoryModel ids 1-41: 17-20 ammo, 21-27 weapons, 28-33 food and drink, 34-39 fish, 40 rod, 41 bait
+const ITEM_MAX = 44;   // ground items and chest contents use InventoryModel ids 1-44: 17-20 ammo, 21-27 weapons, 28-33 food and drink, 34-41 fishing, 42-44 raw meat, cooked meat, animal hide
 const GEAR = new Set([16]);   // the hatchet is per-player gear, never a ground item or chest content
 const HEX16 = /^[0-9a-f]{16}$/;
 

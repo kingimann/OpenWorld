@@ -51,6 +51,7 @@ The server runs the server list and every server (world) in memory: players sign
   - `wild_claim {id, s, max, x, y, z, h}` asks to drive a scared animal (same rules as `npc_claim`); grants go to everyone as `wild_own {id, owner}`. Health comes from the species (dog 40, cat 20, deer 60); a flock's health is its bird count (`max`, at most 12 pigeons or 8 sparrows).
   - `wild_state {id, x, y, z, h, m}` from the owner only (about 14 a second per player; no faster than the species can move) is relayed. `wild_release {id}` hands it back to its path (also sent for an owner's animals when they leave).
   - `wild_hit {id, s, k, max}` (`k` 0 punch, 1 kick, 2 hatchet, 3 melee weapon, 4 shot; reach checked when the position is recent) costs 8/12/25/25/15, or one bird from a flock: everyone gets `wild_hp {id, hp, max, by}`, and at zero `wild_down {id, by, byName}`. After `WILD_RESPAWN_SECONDS` (default 240): `wild_up {id}`.
+  - Loot: right after `wild_down` the server drops the animal's loot (`LOOT` in `wildlife.js`) as ordinary ground items where it was last seen (where the killer stands when the server never saw it): `item {item:{n, id, h, a, x, y, z, ry}, by}` with `by` the killer's client id and no `ref`. Deer: one stack of 3 raw meat (42) and 1 animal hide (44); a pigeon flock: 1 raw meat; sparrows, dogs and cats: nothing. Games don't make loot themselves while online. See "Campfires and cooking".
   - `wild_bite {id, target}` from a dog's owner: within 3.6 m of the dog's last report, a second apart, it deals 6 (PvP or not). The player gets `wild_hurt {id, name, dmg, hp}`, the others `hp`.
 - **Player-hosted servers (`community.js`).** Anyone can run this server on their own machine with `host-server.bat` (or `MASTER_URL=https://<main server> PUBLIC_URL=wss://<their address>/ws HOST_NAME=... npm start`). It announces itself to the main server every 30 seconds and shows in the list as "Player-hosted"; the game connects to it directly. `HOST_OWNER` (username) owns it, `HOST_PASSWORD`, `HOST_PVP=1` and `HOST_REGION` are optional. The main server only lists hosts whose address answers `/health` with the matching key, refuses private addresses (unless `COMMUNITY_ALLOW_LOCAL=1`), caps them at `COMMUNITY_LIMIT` (200) and 3 per address, and drops them 90 seconds after the last announce.
 - Saved progress and anti-cheat records need `Supabase/gameplay.sql` (run after `friends.sql`).
@@ -127,6 +128,37 @@ Messages:
 | `FISH_PER_10_MIN` | 40 | Most catches a player may land in ten minutes |
 
 `npm test` runs `test-fishing.js` too.
+
+## Campfires and cooking
+
+`camp.js` (wired in through `play.js`) keeps the campfires of each server and times cooking. Animals drop meat and hide (see Wildlife above).
+
+| Item | Id | ODHash name | Use |
+| --- | --- | --- | --- |
+| Raw meat | 42 | `food/raw_meat` | `eat`: hunger +15, thirst 0; cooks into cooked meat. Shops buy it for 1 |
+| Cooked meat | 43 | `food/cooked_meat` | `eat`: hunger +45, thirst -5. Shops buy it for 2 |
+| Animal hide | 44 | `item/animal_hide` | Material, not edible. Shops buy it for 4 |
+
+| Animal | Loot |
+| --- | --- |
+| Deer | 3 raw meat (one stack) + 1 animal hide |
+| Pigeons (flock) | 1 raw meat |
+| Sparrows, dog, cat | nothing |
+
+- `fire_build {ref, x, y, z}`: within 6 m of the player, at most one every 500 ms, and it costs 3 firewood (item 4) from the anti-cheat item ledger. At most `CAMP_LIMIT` fires per server and 3 per player: past either, the oldest (of the server, or of that player's) goes out first. Everyone, the builder too, gets `fire {fire:{id, x, y, z, left}, ref, by}` (`id` like `f1a`, `left` the seconds it still burns, `by` the builder's client id). Refused: `fire_denied {ref, why}` to the builder.
+- `cook {fire}` puts one raw meat (42, from the ledger) on a server fire within 5 m, or on one of the fixed park camp sites (`c<x>_<z>`, which the server can't see and accepts). At most 4 pieces cook at once per player. Refused: `cook_denied {fire, why}`.
+- `cooked {fire}` takes one cooked meat off: it needs a piece put on at least 0.8 x `CAMP_COOK_SECONDS` ago, and cooked meat (43) goes into the ledger (so it can be eaten, dropped or sold). Too early: an anti-cheat `rate` flag and nothing else.
+- `fire_out {id}` from the builder (or staff) puts a fire out: everyone gets `fire_out {id}`. Fires that burn down after `CAMP_FIRE_SECONDS`, or are replaced by the limits, send the same message.
+- Entering a server: `fires {list:[{id, x, y, z, left}]}`.
+- Camp messages: at most 6 a second per player (floods are dropped and counted).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `CAMP_LIMIT` | 40 | Campfires per server (the oldest goes out first) |
+| `CAMP_FIRE_SECONDS` | 600 | How long a campfire burns |
+| `CAMP_COOK_SECONDS` | 8 | Cooking time of one raw meat (the server accepts 80% of it) |
+
+Raw meat, cooked meat and the hide are ordinary ground items, chest contents and saved items (`ITEM_MAX` 44; fishing owns 34-41). They joined `odregistry.json` by hand (content version 6) with the same ids the game computes; the registry `hash` is stale until the next Unity registry rebuild, so games report a different hash and are accepted as "compatible". `npm test` runs `test-camp.js` too.
 
 ## Player-made scripts
 

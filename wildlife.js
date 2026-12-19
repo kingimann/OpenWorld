@@ -15,6 +15,11 @@
 // Species (the game's WildKind): 0 pigeons, 1 sparrows, 2 dog, 3 cat, 4 deer.
 // A flock of birds is one record whose health is its number of birds: any
 // blow takes one bird.
+//
+// Loot: when an animal goes down the server drops its LOOT as ordinary ground
+// items (play.js spawnItem: {t:"item", item, by}) where it was last seen, or
+// where the killer stands when the server never saw it. Games don't make loot
+// themselves while online.
 
 const WILD_LIMIT = Number(process.env.WILD_LIMIT) || 300;              // records per world
 const RESPAWN_MS = (Number(process.env.WILD_RESPAWN_SECONDS) || 240) * 1000;
@@ -25,6 +30,15 @@ const SPECIES = [
   { name: "cat", hp: 20, speed: 9 },
   { name: "deer", hp: 60, speed: 13 },
 ];
+// What each species leaves when it goes down: [InventoryModel id, amount] stacks.
+// 34 raw meat, 36 animal hide (odregistry.json: food/raw_meat, item/animal_hide).
+export const LOOT = Object.freeze({
+  pigeons: [[42, 1]],
+  sparrows: [],
+  dog: [],
+  cat: [],
+  deer: [[42, 3], [44, 1]],
+});
 const BLOW_DAMAGE = [8, 12, 25, 25, 15];      // punch, kick, hatchet, melee weapon, shot (game: StudioCombat.Damage)
 const BLOW_RANGE = [2.4, 2.6, 3.0, 3.5, 150];
 const BITE_RANGE = 2.6;
@@ -43,7 +57,7 @@ const wildId = (raw) => (typeof raw === "string" && raw.length <= 48 && ID.test(
 const pos = (m) => ({ x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)), h: round(num(m.h, 100000)) });
 
 export function createWildlife(ctx) {
-  const { servers, send, broadcast, ac, here, downed, touch } = ctx;
+  const { servers, send, broadcast, ac, here, downed, touch, spawnItem } = ctx;
 
   // Per-world records: id -> {id, s, hp, max, down, downAt, upAt, owner, x, y, z, h, seenAt, ownedAt, touchAt, biteAt}
   function wildOf(world) {
@@ -177,7 +191,21 @@ export function createWildlife(ctx) {
       rec.downAt = now;
       rec.upAt = now + RESPAWN_MS;
       broadcast(world, { t: "wild_down", id, by: client.id, byName: client.name });
+      dropLoot(world, rec, client, now);
     } else if (!rec.owner) setOwner(world, rec, client);
+  }
+
+  // Ground items where the animal fell: its last seen position (any age: a
+  // dead animal stops where it was), else where the killer stands.
+  function dropLoot(world, rec, killer, now) {
+    const loot = LOOT[SPECIES[rec.s].name] || [];
+    if (!loot.length || !spawnItem) return;
+    const at = rec.seenAt ? rec : killer.state;
+    if (!at) return;
+    loot.forEach(([item, amount], i) => {
+      const a = (i * 2.4) + (now % 628) / 100;   // a little apart so the stacks don't overlap
+      spawnItem(world, item, amount, { x: at.x + Math.sin(a) * 0.4, y: at.y + 0.1, z: at.z + Math.cos(a) * 0.4 }, killer.id);
+    });
   }
 
   // The owner's dog bit a player: a dog, close enough by its last report, not too often.

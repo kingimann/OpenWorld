@@ -40,7 +40,10 @@
     { "id": 38, "buy": 18, "sell": 9 },
     { "id": 39, "buy": 90, "sell": 45 },
     { "id": 40, "buy": 35, "sell": 12 },
-    { "id": 41, "buy": 1, "sell": 0 }
+    { "id": 41, "buy": 1, "sell": 0 },
+    { "id": 42, "buy": 0, "sell": 1 },
+    { "id": 43, "buy": 0, "sell": 2 },
+    { "id": 44, "buy": 0, "sell": 4 }
   ],
   "shops": [
     { "key": "general", "name": "General store", "stock": [ 1, 2, 6, 9, 10, 7, 28, 31, 32, 41 ] },
