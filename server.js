@@ -35,6 +35,7 @@ import { createFX } from "./fx.js";
 import { createPrefabs } from "./prefabs.js";
 import { createBuild } from "./build.js";
 import { createModels } from "./models.js";
+import { createMaterials } from "./materials.js";
 import { createTerrain } from "./terrain.js";
 import { createAntiCheat } from "./anticheat.js";
 import { createVoice } from "./voice.js";
@@ -322,6 +323,7 @@ const ui = createUI({ servers, send, broadcast, rank, placed });   // player-mad
 const fx = createFX({ servers, send, broadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
 const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
 const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
+const materials = createMaterials({ servers, send, broadcast, rank, placed });   // player materials, paint and images (materials.js)
 const terrain = createTerrain({ servers, send, broadcast, rank, placed });   // player-shaped ground (terrain.js)
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
@@ -967,6 +969,7 @@ wss.on("connection", (ws) => {
         if (client.room && fx.handle(client, m)) return;   // lights, emitters and empties (fx.js)
         if (client.room && prefabs.handle(client, m)) return;   // prefab instances (prefabs.js)
         if (client.room && models.handle(client, m)) return;   // player-made 3D models (models.js)
+        if (client.room && materials.handle(client, m)) return;   // player materials, paint and images (materials.js)
         if (client.room && terrain.handle(client, m)) return;   // player-shaped ground (terrain.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         if (vehicles.handle(client, m)) return;   // veh_enter, veh_exit, veh (vehicles.js)
