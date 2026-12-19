@@ -39,7 +39,7 @@ export const HUB_LIMITS = {
 const REASONS = ["offensive", "spam", "broken", "stolen", "other"];
 const ACTIONS = ["hide", "show", "dismiss", "remove"];
 const SORTS = ["new", "top", "downloads"];
-const ITEM_CATS = ["script", "model", "ui"];
+const ITEM_CATS = ["script", "model", "ui", "build"];   // build: base pieces, placed through build.js again
 const PAGE = 24;
 
 const clean = (v, max) => String(v ?? "").replace(/[\u0000-\u001f\u007f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
@@ -58,6 +58,7 @@ export function cleanTags(tags) {
 }
 
 // Objects of a world area or template: [{cat, kind, label, data, x, y, z, rx, ry, rz, sx, sy, sz}].
+// cat: script, model, ui or build (a base piece; kind is its name, e.g. "Wall").
 function checkItems(items, max, reach) {
   if (!Array.isArray(items) || items.length === 0) return "There's nothing in it.";
   if (items.length > max) return `That has ${items.length} objects; ${max} at most.`;
@@ -67,6 +68,7 @@ function checkItems(items, max, reach) {
     if (!["rx", "ry", "rz"].every((k) => finite(it[k] ?? 0, 100_000))) return "An object has a broken turn.";
     if (!["sx", "sy", "sz"].every((k) => it[k] === undefined || finite(it[k], 100))) return "An object has a broken size.";
     if (typeof (it.data ?? "") !== "string" || typeof (it.kind ?? "") !== "string" || typeof (it.label ?? "") !== "string") return "An object is broken.";
+    if (String(it.kind ?? "").length > 40 || String(it.label ?? "").length > 80) return "An object is broken.";
     if (it.cat === "model") { const m = checkModel(it.data); if (m.error) return "A model in it: " + m.error; }
   }
   return null;

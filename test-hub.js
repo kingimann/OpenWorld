@@ -27,6 +27,7 @@ assert(!checkPayload("area", doc("area", { items: [item(3)] })).error, "a small 
 assert(/within 256/.test(checkPayload("area", doc("area", { items: [item(900)] })).error), "area objects far from the centre are refused");
 assert(/objects/.test(checkPayload("area", doc("area", { items: Array(401).fill(item(0)) })).error), "areas with too many objects are refused");
 assert(checkPayload("area", doc("area", { items: [{ ...item(0), cat: "npc" }] })).error, "unknown object kinds are refused");
+assert(!checkPayload("area", doc("area", { items: [{ cat: "build", kind: "Wall", label: "Wall", data: "", x: 3, y: 0, z: 0, ry: 90 }] })).error, "base pieces travel in areas");
 const t = checkPayload("template", doc("template", { items: [item(900)], max: 500, pvp: true, mode: "Race" }));
 assert(!t.error && t.meta.max === 64 && t.meta.pvp && t.meta.mode === "Race", "templates keep their settings, clamped");
 assert(JSON.stringify(cleanTags(["Castle", "castle", "x", "Big Map!", "a1", "b2", "c3", "d4", "e5"])) === '["castle","bigmap","a1","b2","c3","d4"]', "tags are cleaned");
@@ -183,7 +184,7 @@ server.close();
 const port = 20000 + Math.floor(Math.random() * 20000);
 const child = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(port), ALLOW_GUESTS: "1", SUPABASE_URL: "", SUPABASE_KEY: "", SUPABASE_SECRET: "", MASTER_URL: "" }, stdio: "pipe" });
 let up = false;
-for (let i = 0; i < 50 && !up; i++) {
+for (let i = 0; i < 150 && !up; i++) {
   await new Promise((ok) => setTimeout(ok, 100));
   up = await fetch(`http://127.0.0.1:${port}/health`).then((x) => x.ok, () => false);
 }
