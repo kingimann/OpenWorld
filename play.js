@@ -16,6 +16,8 @@
 //   gone when empty or after BAG_MINUTES), one sleeping bag per player per
 //   server, respawn at a spawn point, the sleeping bag or a party member, and
 //   a few seconds of respawn protection.
+// - Party waypoint: one map waypoint per party, shared with the members in
+//   the same server.
 // - Saved progress: the game sends its inventory, vitals and position; the
 //   server keeps the latest and writes it to Supabase (save_player_state) when
 //   the player leaves, every few minutes, and before a restart.
@@ -109,6 +111,7 @@ export function createPlay(ctx) {
     if (w.chat.length) send(client.ws, { t: "chat_history", messages: w.chat });
     if (client.hp !== 100) broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
     npcs.entered(client, world);
+    sendWaypoint(client, world);   // the party's waypoint in this server, if one is set
   }
 
   function left(client, world) {
@@ -552,10 +555,40 @@ export function createPlay(ctx) {
 
   setInterval(() => { saveAll().catch(() => {}); }, SAVE_MS);
 
+  // ---------------- Party waypoint (map) ----------------
+  // One waypoint per party: when a member sets or clears it, the members in the
+  // same server get the same mark (Network/StudioMapNet.cs). It is kept on the
+  // party, so a member who joins the server later gets it too.
+  function waypoint(client, m) {
+    const party = parties.get(partyOf.get(client.user));
+    if (!party || !client.room) return;
+    const now = Date.now();
+    client.wpTokens = Math.min(4, (client.wpTokens ?? 4) + (now - (client.wpAt || now)) / 1000);
+    client.wpAt = now;
+    if (client.wpTokens < 1) return;
+    client.wpTokens -= 1;
+    const clear = m.clear === true;
+    const x = round(num(m.x, 100000)), z = round(num(m.z, 100000));
+    party.waypoint = clear ? null : { x, z, from: client.user, name: client.name, room: client.room };
+    const out = { t: "waypoint", from: client.user, name: client.name, x, z, clear };
+    for (const user of party.members.keys()) {
+      const c = byUser.get(user);
+      if (c?.authed && c !== client && c.room === client.room && !blocks(client, c)) send(c.ws, out);
+    }
+  }
+
+  function sendWaypoint(client, world) {
+    const party = parties.get(partyOf.get(client.user));
+    const w = party?.waypoint;
+    if (!w || w.room !== world.id || w.from === client.user) return;
+    send(client.ws, { t: "waypoint", from: w.from, name: w.name, x: w.x, z: w.z, clear: false });
+  }
+
   function handle(client, m) {
     if (npcs.handle(client, m)) return;   // npc_* messages (npc.js)
     if (shop.handle(client, m)) return;   // shop_trade (shop.js)
     switch (m.t) {
+      case "waypoint": return waypoint(client, m);
       case "chat": return chat(client, m);
       case "mute": return mute(client, m);
       case "report": return report(client, m);
