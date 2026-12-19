@@ -462,6 +462,32 @@ assert((await lea.next(isState("pc1", max.id))).hp === 100, "another player can 
 ned.say({ t: "veh_repair", id: "nope1" });
 assert(await lea.none((m) => m.t === "veh_state"), "unknown ids are ignored");
 
+// ---- Placed vehicles (Create mode) ----
+const pia = await joiner("Pia", arena);
+const quin = await joiner("Quin", arena);
+await place(pia, 200, 0);
+pia.say({ t: "veh_place", id: "b0000000a", k: 3, paint: 7, x: 210, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1 });
+const pl = await quin.next((m) => m.t === "veh_place" && m.id === "b0000000a");
+assert(pl.k === 3 && pl.pid === pia.id && pl.paint === 7 && close(pl.x, 210), "a placed vehicle is relayed to the others (veh_place)");
+pia.say({ t: "veh_place", id: "b0000000b", k: 0, x: 300, y: 0, z: 0 });
+assert((await pia.next((m) => m.t === "veh_deny")).id === "b0000000b", "placing more than 60 m away is refused");
+pia.say({ t: "veh_place", id: "p1_1_1", k: 0, x: 205, y: 0, z: 0 });
+assert(await quin.none((m) => m.t === "veh_place"), "placed ids must be b + 8 hex");
+pia.say({ t: "veh_place", id: "b0000000a", k: 0, x: 205, y: 0, z: 0 });
+assert(await quin.none((m) => m.t === "veh_place"), "an id already in use is ignored");
+for (let i = 1; i <= 4; i++) {
+  pia.say({ t: "veh_place", id: "b000000" + i + "0", k: 5, x: 200 + i * 3, y: 0, z: 5 });
+  await quin.next((m) => m.t === "veh_place" && m.id === "b000000" + i + "0");
+}
+pia.say({ t: "veh_place", id: "b00000050", k: 0, x: 200, y: 0, z: 9 });
+const gone = await quin.next((m) => m.t === "veh_gone");
+assert(gone.id === "b0000000a", "a sixth placed vehicle replaces the player's oldest empty one (veh_gone)");
+await quin.next((m) => m.t === "veh_place" && m.id === "b00000050");
+const rex = await joiner("Rex", arena);
+assert(rex.all.list.some((v) => v.id === "b00000050" && v.k === 0) && !rex.all.list.some((v) => v.id === "b0000000a"),
+       "placed vehicles are in veh_all");
+for (const c of [pia, quin, rex]) c.ws.close();
+
 const oli = await joiner("Oli", arena);
 const pc1 = oli.all.list.find((v) => v.id === "pc1");
 const vn1 = oli.all.list.find((v) => v.id === "vn1");

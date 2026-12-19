@@ -50,6 +50,9 @@ const FUEL_MAX_S = 5;            // ... counting at most this many seconds
 const REPAIR_RANGE = 5;          // metres from a player on foot to the vehicle they repair
 const REPAIR_HP = 35;            // health per repair
 const REPAIR_MS = 3000;          // one repair per this long per player
+const PLACE_RANGE = 60;          // metres from the player to a vehicle they place in Create mode
+const PLACE_LIMIT = 5;           // placed vehicles per player kept in a server
+const PLACE_ID = /^b[0-9a-f]{8}$/;
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
 
 const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
@@ -326,6 +329,34 @@ export function createVehicles(ctx) {
     changed(world, client, v);
   }
 
+  // Create mode: a player places a new vehicle. The game picks the id ("b" + 8 hex).
+  // Kept like any other vehicle (veh_all, VEH_LIMIT); a player's sixth placed
+  // vehicle replaces their oldest empty one.
+  function place(client, m) {
+    const world = servers.get(client.room);
+    const id = typeof m.id === "string" && PLACE_ID.test(m.id) ? m.id : "";
+    const k = int(m.k, 0, SEATS.length - 1, -1);
+    if (!world || !id || k < 0 || !client.state) return;
+    if (![m.x, m.y, m.z].every(Number.isFinite)) return;
+    const list = stateOf(world);
+    if (list.has(id)) return;
+    const at = { x: r3(clamp(m.x, -5000, 5000)), y: r3(clamp(m.y, -5000, 5000)), z: r3(clamp(m.z, -5000, 5000)) };
+    if (!near(client.state, at, PLACE_RANGE)) return deny(client, id, "Too far away to place that.");
+    const mine = [...list.values()].filter((v) => v.placedBy === client.id);
+    if (mine.length >= PLACE_LIMIT) {
+      const old = mine.filter((v) => v.seats.every((s) => !s)).sort((a, b) => a.placedAt - b.placedAt)[0];
+      if (!old) return deny(client, id, `You can have ${PLACE_LIMIT} placed vehicles.`);
+      list.delete(old.id);
+      broadcast(world, { t: "veh_gone", id: old.id });
+    }
+    if (!makeRoom(list)) return deny(client, id, "This server has too many vehicles.");
+    const now = Date.now();
+    const v = { id, k, ...at, ...quat(m, { qx: 0, qy: 0, qz: 0, qw: 1 }), vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0,
+                seats: Array(SEATS[k]).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0, placedBy: client.id, placedAt: now };
+    list.set(id, v);
+    broadcast(world, { t: "veh_place", id, k, paint: int(m.paint, 0, 99999, 0), ...pose(v), pid: client.id }, client);
+  }
+
   // Returns true when the message was a vehicle message. A knock-down (hp 0)
   // also frees the seat, but the hp message still goes on to play.js.
   function handle(client, m) {
@@ -337,6 +368,7 @@ export function createVehicles(ctx) {
       case "veh_hit": hitPlayer(client, m); return true;
       case "veh_fuel": refuel(client, m); return true;
       case "veh_repair": repair(client, m); return true;
+      case "veh_place": place(client, m); return true;
       case "hp":
         if (client.vehicle && Math.round(Number(m.hp)) === 0) exit(client, servers.get(client.room));
         return false;
