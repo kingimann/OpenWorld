@@ -120,6 +120,8 @@ and use `wss://your-domain/ws` as the public address.
 | `HOST_PASSWORD` | Password to join (empty: none) |
 | `HOST_MAX` | Most players (2 up to `ROOM_LIMIT`, 24) |
 | `HOST_PVP` | `1`: players can hurt each other |
+| `HOST_DROPS` | Items dropped on the ground: `expire` (default, gone after `HOST_DROP_MINUTES`), `save` (kept, even across restarts) or `destroy` (destroyed when dropped). Dashboard: Settings, live |
+| `HOST_DROP_MINUTES` | Minutes before dropped items disappear (1-1440, default 30) |
 | `HOST_LISTED` | `0`: not in the server list (players join by typing the address) |
 | `HOST_REGION` | Short tag shown in the list (EU, US East…) |
 | `HOST_MAP` | `city` (default), `flat` (green flats) or `voxel` (voxel land); applies after a restart |

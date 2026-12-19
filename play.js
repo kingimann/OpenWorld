@@ -32,6 +32,9 @@
 // - Rented flats (apartments.js, through ctx hooks): a rented flat's door stays
 //   shut for players without a key (ctx.mayOpenDoor), respawn at:"home"
 //   (ctx.homeSpot), and the coin purse for rent and furniture (charge).
+// - Dropped items (drops.js): the owner picks whether ground items are saved
+//   (placed store, cat "drop", restored by restoreDrops after placed.ready),
+//   disappear after some minutes, or are destroyed when dropped (setDrops).
 //
 // The game still runs its own inventory: the server checks shapes, ranges and
 // distances, and decides who gets an item when two players grab it at once.
@@ -44,10 +47,13 @@ import * as odhash from "./odhash.js";
 import { createWeapons, K_MELEE, K_SHOT } from "./weapons.js";
 import { createWildlife } from "./wildlife.js";
 import { createCamp } from "./camp.js";
+import { DROP_CAT, defaultDrops, dropsText } from "./drops.js";
 
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
 const MAX_ITEMS = 300;            // items lying around in one server
+const SAVED_MAX = Number(process.env.DROP_SAVE_MAX) || 600;   // the same when the owner saves dropped items (drops.js)
+const DROP_MINUTE_MS = Number(process.env.DROP_MINUTE_MS) || 60_000;   // one minute of a drop timer (tests make it short)
 const MAX_DOORS = 2000;           // open doors remembered in one server (closed ones are forgotten)
 const DOOR_ID = /^[A-Za-z0-9_\-\/.:]{1,72}$/;   // the game's door ids, e.g. "c3_-2/b1/d0" (flat doors: unit id + "/door", apartments.js)
 const CHAT_KEEP = 20;             // messages shown to someone who joins
@@ -97,7 +103,11 @@ export function createPlay(ctx) {
   const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME, ac, skyOf } = ctx;
   const mutes = new Map();      // user -> until
   const reports = [];           // the latest reports, newest last (staff see them as they come in)
-  let nextItem = 1;
+  // Ground item ids ("i" + base 36). Saved items keep theirs across restarts, so
+  // a new run starts from the clock instead of 1.
+  let nextItem = Date.now() % 1e12;
+  const store = () => ctx.placed?.() || null;   // placed.js, made after play in server.js
+  const policy = (world) => world.drops || (world.drops = defaultDrops());
   const shop = createShop({ send, ac, here, touch });   // shops and the coin purse (shop.js)
   const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE,
                             weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) });   // weapon hits on NPCs (weapons.js)
@@ -115,7 +125,7 @@ export function createPlay(ctx) {
   }
 
   function stateOf(world) {
-    if (!world.play) world.play = { items: new Map(), chests: new Map(), bags: new Map(), beds: new Map(), doors: new Map(), chat: [], seeded: false, seedBy: null, seedUntil: 0, seedLeft: 0 };
+    if (!world.play) world.play = { items: new Map(), at: new Map(), chests: new Map(), bags: new Map(), beds: new Map(), doors: new Map(), chat: [], seeded: false, seedBy: null, seedUntil: 0, seedLeft: 0 };
     return world.play;
   }
 
@@ -128,8 +138,10 @@ export function createPlay(ctx) {
     client.afkWarned = false;
     client.hp = client.hp ?? 100;
     const others = [...world.players.values()].filter((c) => c !== client);
+    // Saved ground items may still be loading: they include the starting items, so don't seed twice.
+    const canSeed = !w.seeded && !(policy(world).mode === "save" && !world.placedLoaded);
     send(client.ws, {
-      t: "world", pvp: !!world.pvp, seed: !w.seeded,
+      t: "world", pvp: !!world.pvp, seed: canSeed, drops: policy(world).mode, dropMinutes: policy(world).minutes,
       items: [...w.items.values()],
       chests: [...w.chests.entries()].map(([c, v]) => ({ c, rev: v.rev, items: v.items })),
       bags: [...w.bags.values()].map(bagNote),
@@ -140,8 +152,7 @@ export function createPlay(ctx) {
       health: others.map((c) => ({ id: c.id, hp: c.hp ?? 100 })),
       pings: others.map((c) => ({ id: c.id, ms: c.ms || 0 })),
     });
-    if (!w.seeded) { w.seedBy = client.user; w.seedUntil = Date.now() + 15_000; w.seedLeft = 20; }
-    w.seeded = true;   // the first player in uploads the starting items (seed: true), once
+    if (canSeed) { w.seedBy = client.user; w.seedUntil = Date.now() + 15_000; w.seedLeft = 20; w.seeded = true; }   // the first player in uploads the starting items (seed: true), once
     if (w.chat.length) send(client.ws, { t: "chat_history", messages: w.chat });
     if (client.hp !== 100) broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
     npcs.entered(client, world);
@@ -449,15 +460,85 @@ export function createPlay(ctx) {
     if (client.state && !ac.reach(client, "dropping an item", dist(pos, client.state), seeding ? 14 : 12)) return;
     if (seeding) w.seedLeft--;
     else if (!ac.spend(client, item.id, item.a, "drop") || !(item.inner || []).every((i) => ac.spend(client, i.id, i.a, "drop in a bag"))) return;
+    // The owner chose to destroy dropped items: it left the pack (ledger charged above) and is gone.
+    if (!seeding && policy(world).mode === "destroy") return send(client.ws, { t: "item_destroyed", ref: int(m.ref, 0, 1e9, 0) });
     const n = "i" + (nextItem++).toString(36);
     const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.inner ? { inner: item.inner } : {}), ...pos, ry: round(num(m.ry, 360)) };
-    w.items.set(n, placed);
-    if (w.items.size > MAX_ITEMS) {
-      const oldest = w.items.keys().next().value;
-      w.items.delete(oldest);
-      broadcast(world, { t: "item_gone", n: oldest });
-    }
+    addGround(world, w, placed);
     broadcast(world, { t: "item", item: placed, by: client.id, ref: int(m.ref, 0, 1e9, 0) });
+  }
+
+  // ---- The ground store: every ground item goes in and out through these ----
+
+  const recId = (n) => "d:" + n;
+  // Saved mode: the item's record in the placed store (written within a few seconds).
+  function remember(world, item) {
+    const p = store();
+    if (!p || policy(world).mode !== "save") return;
+    p.put(world, { id: recId(item.n), cat: DROP_CAT, kind: String(item.id), x: item.x, y: item.y, z: item.z, ry: item.ry,
+                   data: JSON.stringify({ n: item.n, id: item.id, h: item.h, a: item.a, inner: item.inner }) });
+  }
+  function forget(world, n) {
+    const p = store();
+    if (p?.get(world, recId(n))) p.drop(world, recId(n));
+  }
+  function addGround(world, w, item) {
+    w.items.set(item.n, item);
+    w.at.set(item.n, Date.now());
+    remember(world, item);
+    const cap = policy(world).mode === "save" ? SAVED_MAX : MAX_ITEMS;
+    while (w.items.size > cap) removeGround(world, w, w.items.keys().next().value);   // the oldest goes
+  }
+  function removeGround(world, w, n, by, except) {
+    if (!w.items.delete(n)) return false;
+    w.at.delete(n);
+    forget(world, n);
+    broadcast(world, { t: "item_gone", n, ...(by ? { by } : {}) }, except);
+    return true;
+  }
+
+  // After placed.ready(world) (server.js): saved ground items come back. When the
+  // server no longer saves them (changed while it was down), they come back once
+  // and go after the timer.
+  function restoreDrops(world) {
+    const p = store();
+    if (!p || !servers.has(world.id) || servers.get(world.id) !== world) return 0;
+    const w = stateOf(world);
+    const saving = policy(world).mode === "save";
+    let restored = 0;
+    for (const r of p.list(world, DROP_CAT)) {
+      let d = null;
+      try { d = JSON.parse(r.data); } catch {}
+      const item = d && cleanItem(d);
+      const n = typeof d?.n === "string" && /^i[0-9a-z]{1,16}$/.test(d.n) ? d.n : null;
+      if (!item || !n || w.items.has(n)) { if (!item || !n) p.drop(world, r.id); continue; }
+      const back = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.inner ? { inner: item.inner } : {}),
+                     x: round(num(r.x, 5000)), y: round(num(r.y, 5000)), z: round(num(r.z, 5000)), ry: round(num(r.ry, 360)) };
+      w.items.set(n, back);
+      w.at.set(n, Date.now());
+      if (!saving) p.drop(world, r.id);
+      if (world.players.size) broadcast(world, { t: "item", item: back });
+      restored++;
+    }
+    if (restored && saving) w.seeded = true;   // the starting items are among them
+    if (restored) console.log(`Restored ${restored} dropped item(s) in ${world.name}`);
+    return restored;
+  }
+
+  // The owner (server.js server_settings) or the dashboard (admin.js) changed the policy.
+  function setDrops(world, next) {
+    const was = policy(world);
+    world.drops = { mode: next.mode, minutes: next.minutes };
+    const w = world.play;
+    const p = store();
+    if (w && next.mode === "save" && was.mode !== "save") for (const it of w.items.values()) remember(world, it);
+    if (next.mode !== "save") {
+      if (w && was.mode === "save") for (const n of w.at.keys()) w.at.set(n, Date.now());   // the timer starts now
+      if (p) for (const r of p.list(world, DROP_CAT)) p.drop(world, r.id);
+    }
+    if (was.mode === next.mode && was.minutes === next.minutes) return false;
+    broadcast(world, { t: "drops", drops: next.mode, dropMinutes: next.minutes, text: dropsText(next) });
+    return true;
   }
 
   // An item the server itself puts on the ground (animal loot: wildlife.js).
@@ -470,12 +551,7 @@ export function createPlay(ctx) {
     const n = "i" + (nextItem++).toString(36);
     const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a,
                      x: round(num(at.x, 5000)), y: round(num(at.y, 5000)), z: round(num(at.z, 5000)), ry: round(Math.random() * 360) };
-    w.items.set(n, placed);
-    if (w.items.size > MAX_ITEMS) {
-      const oldest = w.items.keys().next().value;
-      w.items.delete(oldest);
-      broadcast(world, { t: "item_gone", n: oldest });
-    }
+    addGround(world, w, placed);
     broadcast(world, { t: "item", item: placed, by: by || "" });
     return n;
   }
@@ -490,14 +566,14 @@ export function createPlay(ctx) {
     if (left > 0 && left < item.a) {
       ac.gained(client, item.id, item.a - left);
       item.a = left;
+      remember(world, item);
       broadcast(world, { t: "item", item });
       return;
     }
-    w.items.delete(item.n);
     ac.gained(client, item.id, item.a);
     for (const i of item.inner || []) ac.gained(client, i.id, i.a);
     send(client.ws, { t: "took", n: item.n });
-    broadcast(world, { t: "item_gone", n: item.n, by: client.id }, client);
+    removeGround(world, w, item.n, client.id, client);
   }
 
   // Chests are built the same way in every game (same places, same starting loot).
@@ -745,6 +821,11 @@ export function createPlay(ctx) {
       if (list.length > 1) broadcast(world, { t: "pings", list });
       const w = world.play;
       if (w) for (const bag of [...w.bags.values()]) if (bag.until < now) removeBag(world, w, bag.b);
+      // Ground items go after the owner's time, unless they are saved (drops.js).
+      if (w?.at.size && policy(world).mode !== "save") {
+        const limit = policy(world).minutes * DROP_MINUTE_MS;
+        for (const [n, t] of [...w.at]) if (now - t > limit) removeGround(world, w, n);
+      }
     }
   }, 5000);
 
@@ -828,7 +909,7 @@ export function createPlay(ctx) {
     return bag.b;
   }
 
-  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
+  return { handle, entered, left, closed, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
            weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what),   // build.js and npc.js weapon hits
            charge: (c, coins) => shop.charge(c, coins) };   // the coin purse for other modules (apartments.js)
 }
