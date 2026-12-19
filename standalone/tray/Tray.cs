@@ -8,7 +8,7 @@
 //   Open data folder   settings (server.json), saves and the dashboard key
 //   Restart server
 //   Start with Windows on by default (HKCU\...\Run)
-//   Quit               saves and stops the server, then closes
+//   Quit               saves and stops the server, then closes (so does Stop in the dashboard)
 // One copy runs at a time; starting it again opens the dashboard.
 // Settings and saves: %LOCALAPPDATA%\OpenWorld Server. PORT from the
 // environment or port.txt in that folder (default 10000).
@@ -144,6 +144,7 @@ namespace OpenWorldServer
                 server.OutputDataReceived += (s, e) => Line(e.Data);
                 server.ErrorDataReceived += (s, e) => Line(e.Data);
                 server.Start();
+                Job.Add(server);   // the server goes when this app goes, even if it is killed
                 server.BeginOutputReadLine();
                 server.BeginErrorReadLine();
                 startedAt = DateTime.UtcNow;
@@ -167,6 +168,15 @@ namespace OpenWorldServer
         void Tick()
         {
             if (quitting) return;
+            if (server != null && server.HasExited && server.ExitCode == 3)
+            {
+                // Stopped on purpose from the dashboard: close the tray app too.
+                quitting = true;
+                try { lock (this) log?.Dispose(); } catch { }
+                icon.Visible = false;
+                ExitThread();
+                return;
+            }
             if (server != null && server.HasExited)
             {
                 // Stopped (a restart from the dashboard, or a crash): start it again.
@@ -347,6 +357,41 @@ namespace OpenWorldServer
                 if (bestUrl != null) ui.Post(_ => { updateUrl = bestUrl; updateItem.Text = "Update available: " + best; updateItem.Visible = true; }, null);
             }
             catch { }
+        }
+
+        // A Windows job object that kills its processes when this app's handle closes.
+        static class Job
+        {
+            [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+            static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+            [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+            static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref ExtendedLimits info, int length);
+            [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+            static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+            [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+            struct BasicLimits { public long PerProcessUserTimeLimit, PerJobUserTimeLimit; public uint LimitFlags; public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize; public uint ActiveProcessLimit; public UIntPtr Affinity; public uint PriorityClass, SchedulingClass; }
+            [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+            struct IoCounters { public ulong a, b, c, d, e, f; }
+            [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+            struct ExtendedLimits { public BasicLimits Basic; public IoCounters Io; public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed; }
+
+            static IntPtr handle = IntPtr.Zero;
+            public static void Add(Process p)
+            {
+                try
+                {
+                    if (handle == IntPtr.Zero)
+                    {
+                        handle = CreateJobObject(IntPtr.Zero, null);
+                        var info = new ExtendedLimits();
+                        info.Basic.LimitFlags = 0x2000;   // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                        SetInformationJobObject(handle, 9, ref info, System.Runtime.InteropServices.Marshal.SizeOf(typeof(ExtendedLimits)));
+                    }
+                    AssignProcessToJobObject(handle, p.Handle);
+                }
+                catch { }
+            }
         }
 
         static Version Normal(Version v) => new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));

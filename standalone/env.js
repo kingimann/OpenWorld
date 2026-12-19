@@ -1,14 +1,13 @@
 // Defaults for the standalone dedicated server (the downloadable program, see
 // standalone/README.md). Imported before server.js so every module sees them.
 // Anything already set (environment, the dashboard's server.json) wins.
-import os from "node:os";
 import path from "node:path";
 
 const defaults = {
   MASTER_URL: "https://character-multiplayer.onrender.com",       // the main server list
   SUPABASE_URL: "https://xvrcbtnnmjgdauldnqiq.supabase.co",        // sign-in (public values, the same the game ships with)
   SUPABASE_KEY: "sb_publishable_FY_psQ1rvUyylul5ukgfBA_CCBpw3-O",
-  HOST_NAME: `${os.hostname().replace(/[^A-Za-z0-9 ]/g, " ").trim().slice(0, 20) || "My"} server`,
+  HOST_NAME: "OpenWorld server",   // not the computer's name: the list is public. Renamed in the dashboard.
 };
 for (const [k, v] of Object.entries(defaults)) if (!process.env[k]) process.env[k] = v;
 
