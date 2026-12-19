@@ -24,7 +24,7 @@ const sent = [], said = [];
 const store = new Map();
 let everyone;
 const placed = {
-  list: (w, cat) => [...store.values()].filter((x) => x.cat === cat),
+  list: (w, cat) => [...store.values()].filter((x) => (cat ? x.cat === cat : x.cat !== "meta")),
   get: (w, id) => store.get(id) || null,
   put: (w, rec) => { store.set(rec.id, rec); return rec; },
   drop: (w, id) => store.delete(id),
@@ -63,5 +63,17 @@ imports.handle(sam, { t: "snd_done", up: "u9999999999", id: "s1" });
 assert(said.at(-1)?.msg.includes("didn't finish"), "an unfinished upload is refused");
 imports.handle(sam, { t: "snd_upload", up: "u0011223366", i: 0, n: 99, part: "AAAA" });
 assert(said.at(-1)?.msg.includes("broken"), "too many pieces are refused");
+// ---- unused sounds go ----
+store.set("x1", { id: "x1", cat: "audio", data: JSON.stringify({ sound: "snd:" + id1 }) });
+const fresh = sound(500);
+const bo = { room: "w1", user: "bo", name: "Bo" };   // a new player: fresh rate limits
+up(bo, fresh, { up: "u00112233aa" });
+const idFresh = soundIdOf(fresh);
+imports.tidy(world, Date.now() + SOUND_LIMITS.unusedMs + 1000);
+assert(store.has(id1), "a sound an emitter names stays");
+assert(!store.has(idFresh) && sent.at(-1)?.t === "snd_gone" && sent.at(-1).id === idFresh, "a sound nothing names goes once it's old enough");
+up({ ...bo, soundRate: undefined, user: "bo2" }, fresh, { up: "u00112233bb" });
+imports.tidy(world);
+assert(store.has(idFresh), "a fresh upload gets time for its emitter to arrive");
 assert(imports.handle(sam, { t: "img_upload" }) === false, "other messages pass through");
 console.log("imports.js checks passed");
