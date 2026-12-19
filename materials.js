@@ -65,11 +65,17 @@ function reader(buf) {
   };
 }
 
+// Texture kinds (TexKind in MaterialDef.cs): 1-7 patterns, 8 uploaded image,
+// 9 hexagons, 10 weave, 11 metal plates, 12 cobbles.
+export const TEX_KIND_MAX = 12;
+// Material flags: 1 world mapping, 2 glow only after dark, 4 keep exact colours (no art-style harmony).
+export const MAT_FLAGS = 7;
+
 // Texture block (shared by materials and texture text). Returns { kind, image }.
 function readTexture(r) {
   const kind = r.u8();
   if (kind === 0) return { kind, image: null };
-  if (kind > 8) throw new Error("kind");
+  if (kind > TEX_KIND_MAX) throw new Error("kind");
   r.skip(2 + 6);                      // seed, colour A, colour B
   if (r.u8() > 2) throw new Error("res");
   r.skip(1);                          // bump
@@ -85,7 +91,7 @@ function readMaterial(r) {
   if (r.u8() !== 1) throw new Error("version");
   const name = r.text(L.name);
   r.skip(6 + 4);                      // colour + opacity, metallic, smoothness, emission rgb + strength
-  if (r.u8() & ~3) throw new Error("flags");
+  if (r.u8() & ~MAT_FLAGS) throw new Error("flags");
   const tx = r.u16(), ty = r.u16();
   if (tx < 1 || tx > 6400 || ty < 1 || ty > 6400) throw new Error("tiling");
   const ox = r.i16(), oy = r.i16();
