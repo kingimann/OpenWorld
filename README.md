@@ -60,3 +60,12 @@ Messages:
 - `quest_progress {q, o, n}` (party quests only) and `quest_share {q}` are relayed to party members in the same server, skipping blocked players.
 
 `npm test` runs `test-quests.js` too.
+
+## Shops and coins
+
+`shop.js` (wired in through `play.js`) keeps every account's coin purse and checks trades with shopkeeper NPCs. It reads `shops.json`, which must stay in step with the game's `Assets/Studio/Resources/StudioShops.json`.
+
+- The purse arrives with the saved player state (`data.coins`; `start` coins for a new account or a guest) and is sent to the game as `wallet {coins}`. The server writes its own number into every save the game sends, so a save can't raise it.
+- `shop_trade {r, n, x, y, z, buy, sell}` trades with shopkeeper `n` (`<cx>_<cz>/k<i>`), with `buy` and `sell` as id/amount pairs. The shop kind comes from the id (FNV-1a, like the game). The server checks that the player is in a server and up, the shopkeeper stands in their own city cell within 4.5 m of the player and isn't knocked out (`npc.js` records win over the game's position), every bought item is in stock (at most 20 of one), the purse covers it, and every sold item passes the anti-cheat item ledger. Bought items go into the ledger. At most one trade every 250 ms and 30 a minute. Reply: `shop_result {r, ok, why, coins}`; the game changes the pack only on `ok`.
+
+`npm test` runs `test-shop.js` too.

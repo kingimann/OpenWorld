@@ -10,6 +10,8 @@
 //   shared by everyone in the same server. Optional PvP (set by the owner).
 // - NPCs (npc.js): records of the NPCs players fought or that one player's
 //   game drives, their health, and NPC blows on players.
+// - Shops (shop.js): the coin purse kept with the account, and trades with
+//   shopkeeper NPCs checked against prices, stock, reach and the item ledger.
 // - Death and respawn: death bags (the dead player's pack, lootable by anyone,
 //   gone when empty or after BAG_MINUTES), one sleeping bag per player per
 //   server, respawn at a spawn point, the sleeping bag or a party member, and
@@ -22,6 +24,7 @@
 // distances, and decides who gets an item when two players grab it at once.
 
 import { createNpcs } from "./npc.js";
+import { createShop } from "./shop.js";
 
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
@@ -72,6 +75,7 @@ export function createPlay(ctx) {
   const reports = [];           // the latest reports, newest last (staff see them as they come in)
   let nextItem = 1;
   const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE });
+  const shop = createShop({ send, ac, here, touch });
   let nextBag = 1;
 
   // Per-world state is kept on the world object itself.
@@ -482,11 +486,12 @@ export function createPlay(ctx) {
   // ---------------- Saved progress ----------------
 
   async function signedIn(client) {
-    if (client.guest || !client.token || String(client.token).startsWith("guest:")) return send(client.ws, { t: "saved", data: null });   // guests start fresh
+    if (client.guest || !client.token || String(client.token).startsWith("guest:")) { shop.signedIn(client, null); return send(client.ws, { t: "saved", data: null }); }   // guests start fresh
     const data = await rest(client.token, "rpc/load_player_state", {});
     if (client.ws.readyState !== client.ws.OPEN) return;
     const saved = data && typeof data === "object" ? data : null;
     if (saved) { ac.loadedPack(client, packCounts(saved)); ctx.loaded?.(client, saved); }   // quests.js: rewards already paid
+    shop.signedIn(client, saved);   // the coin purse (shop.js)
     send(client.ws, { t: "saved", data: saved });
   }
 
@@ -495,6 +500,7 @@ export function createPlay(ctx) {
     const raw = JSON.stringify(m.data);
     if (raw.length > 12_000) return;
     if (!ac.allowsPack(client, packCounts(m.data))) return;
+    shop.stamp(client, m.data);   // the server's purse, whatever the game sent (shop.js)
     client.save = m.data;
     client.saveDirty = true;
   }
@@ -548,6 +554,7 @@ export function createPlay(ctx) {
 
   function handle(client, m) {
     if (npcs.handle(client, m)) return;   // npc_* messages (npc.js)
+    if (shop.handle(client, m)) return;   // shop_trade (shop.js)
     switch (m.t) {
       case "chat": return chat(client, m);
       case "mute": return mute(client, m);

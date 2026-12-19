@@ -125,6 +125,67 @@
         { "type": "collect", "target": "herbs", "count": 6, "consume": true, "text": "Bring 6 wild herbs" }
       ],
       "rewards": [ { "item": 6, "amount": 2 } ]
+    },
+    {
+      "id": "meet_the_neighbours",
+      "title": "Meet the neighbours",
+      "summary": "Talk to a shopkeeper and a warehouse worker in the city.",
+      "description": "The city is full of people with their own business. Walk up to a shopkeeper behind their counter and a worker by the warehouse doors and have a word. Shopkeepers buy and sell; workers often need a hand.",
+      "category": "side",
+      "giver": "board",
+      "order": 80,
+      "requires": [ "beyond_the_walls" ],
+      "objectives": [
+        { "type": "talk", "target": "npc:shopkeeper", "text": "Talk to a shopkeeper" },
+        { "type": "talk", "target": "npc:worker", "text": "Talk to a warehouse worker" }
+      ],
+      "rewards": [ { "item": 2, "amount": 2 }, { "item": 1, "amount": 1 } ]
+    },
+    {
+      "id": "shop_herb_order",
+      "title": "Herb order",
+      "summary": "A shopkeeper wants wild herbs. Repeatable.",
+      "description": "My herb supplier hasn't turned up again. Bring me four bunches of wild herbs and I'll pay you in bandages, which is more than he ever got.",
+      "category": "daily",
+      "giver": "npc:shopkeeper",
+      "turnIn": "npc:shopkeeper",
+      "order": 90,
+      "repeatable": true,
+      "cooldownMinutes": 15,
+      "objectives": [
+        { "type": "collect", "target": "herbs", "count": 4, "consume": true, "text": "Bring 4 wild herbs to a shopkeeper" }
+      ],
+      "rewards": [ { "item": 6, "amount": 2 } ]
+    },
+    {
+      "id": "yard_firewood",
+      "title": "Fuel for the yard",
+      "summary": "A warehouse worker needs firewood. Repeatable.",
+      "description": "The stove in the break room's out of wood and the delivery's late. Bring three bundles of firewood and you can have some of the twine nobody's nicked yet.",
+      "category": "daily",
+      "giver": "npc:worker",
+      "turnIn": "npc:worker",
+      "order": 91,
+      "repeatable": true,
+      "cooldownMinutes": 15,
+      "objectives": [
+        { "type": "collect", "target": "firewood", "count": 3, "consume": true, "text": "Bring 3 firewood to a warehouse worker" }
+      ],
+      "rewards": [ { "item": 9, "amount": 4 }, { "item": 2, "amount": 1 } ]
+    },
+    {
+      "id": "corner_trouble",
+      "title": "Trouble on the corner",
+      "summary": "Deal with the thugs who scare off a shop's customers.",
+      "description": "Every evening the same lot hang around the corner and nobody dares come in. If someone were to knock a couple of them down, I'd make it worth their while. Come back and tell me when it's done.",
+      "category": "side",
+      "giver": "npc:shopkeeper",
+      "turnIn": "npc:shopkeeper",
+      "order": 92,
+      "objectives": [
+        { "type": "defeat", "target": "npc:thug", "count": 2, "text": "Knock out 2 thugs" }
+      ],
+      "rewards": [ { "item": 7, "amount": 1 }, { "item": 6, "amount": 2 } ]
     }
   ]
 }
