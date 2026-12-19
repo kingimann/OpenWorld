@@ -34,6 +34,7 @@ import { createBuild } from "./build.js";
 import { createVehicles } from "./vehicles.js";
 import { createModels } from "./models.js";
 import { createFX } from "./fx.js";
+import { createMaterials } from "./materials.js";
 import { createTerrain } from "./terrain.js";
 import { createComponents } from "./components.js";
 import { createMedia } from "./media.js";
@@ -370,6 +371,7 @@ const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag
 const vehicles = createVehicles({ servers, send, broadcast, ac, damage: (...a) => play.damage(...a) });   // vehicle seats, driving and run-overs; damage through play.js (vehicles.js)
 const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
 const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
+const materials = createMaterials({ servers, send, broadcast, rank, placed });   // player materials, paint and images (materials.js)
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
 const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
@@ -1021,6 +1023,7 @@ wss.on("connection", (ws) => {
         if (client.room && prefabs.handle(client, m)) return;   // prefab instances (prefabs.js)
         if (client.room && models.handle(client, m)) return;   // player-made 3D models (models.js)
         if (client.room && fx.handle(client, m)) return;   // lights, emitters and empties (fx.js)
+        if (client.room && materials.handle(client, m)) return;   // player materials, paint and images (materials.js)
         if (client.room && terrain.handle(client, m)) return;   // player-shaped ground (terrain.js)
         if (client.room && components.handle(client, m)) return;   // components, tags, layers, shared physics (components.js)
         if (client.room && media.handle(client, m)) return;   // player-made sounds and animations (media.js)
