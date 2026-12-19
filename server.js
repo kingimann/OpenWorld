@@ -28,6 +28,7 @@ import { createQuests } from "./quests.js";
 import { createHub, supabaseRpc } from "./hub.js";
 import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
+import { createDrafts } from "./drafts.js";
 import { createUI } from "./ui.js";
 import { createPrefabs } from "./prefabs.js";
 import { createImports } from "./imports.js";
@@ -387,25 +388,31 @@ async function secretCall(fn, body) {
   return res.status === 204 ? null : res.json();
 }
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
-const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui", "fx", "anim"] });
-const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
-const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
+const placed = createPlaced({ secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"] });
+// Private editing in Create mode (drafts.js): a player's own copy of the placed
+// objects until they publish. The Create mode modules below get editServers and
+// editBroadcast so their messages land in the draft and live edits stay out of it.
+const drafts = createDrafts({ servers, placed, send, rank: (c) => rank(c) });
+const editServers = drafts.view(servers);
+const editBroadcast = drafts.quiet(broadcast);
+const scripts = createScripts({ servers: editServers, send, broadcast: editBroadcast, rank, ac, placed });
+const ui = createUI({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-made interfaces (ui.js)
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
 // A destroyed box leaves its contents in a bag (play.js spawnBag, with the death bags of PR 5).
-const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items),
+const build = createBuild({ servers: editServers, placed, send, broadcast: editBroadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items),
                             weaponHit: (c, m, metres, what) => play.weaponHit(c, m, metres, what) });   // weapon damage on pieces (weapons.js)
 const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
-const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
-const imports = createImports({ servers, send, broadcast, rank, placed });   // imported sounds (imports.js)
-const models = createModels({ servers, send, broadcast, rank, placed, checkMaterial, hasImage: (world, id) => hasImage(placed, world, id) });   // player-made 3D models (models.js)
-const materials = createMaterials({ servers, send, broadcast, rank, placed });   // player materials, paint and images (materials.js)
+const prefabs = createPrefabs({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // prefab instances (prefabs.js)
+const imports = createImports({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // imported sounds (imports.js)
+const models = createModels({ servers: editServers, send, broadcast: editBroadcast, rank, placed, checkMaterial, hasImage: (world, id) => hasImage(placed, world, id) });   // player-made 3D models (models.js)
+const materials = createMaterials({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player materials, paint and images (materials.js)
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
 const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
-const fx = createFX({ servers, send, broadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
-const terrain = createTerrain({ servers, send, broadcast, rank, placed });   // player-shaped ground (terrain.js)
-const components = createComponents({ servers, send, broadcast, rank, ac, placed });   // components, tags and layers on placed objects (components.js)
-const media = createMedia({ servers, send, broadcast, rank, placed });   // player-made sounds and animations (media.js)
+const fx = createFX({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
+const terrain = createTerrain({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-shaped ground (terrain.js)
+const components = createComponents({ servers: editServers, send, broadcast: editBroadcast, rank, ac, placed });   // components, tags and layers on placed objects (components.js)
+const media = createMedia({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-made sounds and animations (media.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
@@ -595,6 +602,7 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
 // disconnected or timeout. A drop (disconnected, timeout) keeps the body for
 // REJOIN_GRACE_MS so a reconnect comes back as the same entity.
 function leaveServer(client, why, reason = why === null ? "disconnected" : "left") {
+  drafts.detach(client);   // a private draft waits for them (drafts.js)
   const world = servers.get(client.room);
   client.room = null;
   if (world && world.players.get(client.id) === client) {
@@ -636,6 +644,7 @@ function closeServer(world, why) {
   for (const g of world.ghosts.values()) clearTimeout(g.timer);
   world.ghosts.clear();
   servers.delete(world.id);
+  drafts.closed(world);
   play.closed(world);
   vehicles.closed(world);
   listChanged();
@@ -1046,18 +1055,20 @@ wss.on("connection", (ws) => {
       default:
         if (progress.handle(client, m)) return;   // progress_get, perk_buy, perk_reset (progress.js)
         if (quests.handle(client, m)) return;   // quest rewards, party quests; stamps saves (quests.js)
-        if (client.room && servers.has(client.room) && placed.handle(client, servers.get(client.room), m)) return;   // placed_hello, placed_state (placed.js)
-        if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
-        if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
-        if (client.room && build.handle(client, m)) return;   // base building (build.js)
-        if (client.room && prefabs.handle(client, m)) return;   // prefab instances (prefabs.js)
-        if (client.room && imports.handle(client, m)) return;   // imported sounds (imports.js)
-        if (client.room && models.handle(client, m)) return;   // player-made 3D models (models.js)
-        if (client.room && fx.handle(client, m)) return;   // lights, emitters and empties (fx.js)
-        if (client.room && materials.handle(client, m)) return;   // player materials, paint and images (materials.js)
-        if (client.room && terrain.handle(client, m)) return;   // player-shaped ground (terrain.js)
-        if (client.room && components.handle(client, m)) return;   // components, tags, layers, shared physics (components.js)
-        if (client.room && media.handle(client, m)) return;   // player-made sounds and animations (media.js)
+        if (client.room && drafts.handle(client, m)) return;   // draft_on, draft_off, draft_publish (drafts.js)
+        if (client.room && drafts.refuse(client, m)) return;   // item gives and priced building stay live-only
+        if (client.room && servers.has(client.room) && drafts.run(client, () => placed.handle(client, drafts.worldOf(client), m))) return;   // placed_hello, placed_state (placed.js)
+        if (client.room && drafts.run(client, () => scripts.handle(client, m))) return;   // player-made scripts (scripts.js)
+        if (client.room && drafts.run(client, () => ui.handle(client, m))) return;   // player-made interfaces (ui.js)
+        if (client.room && drafts.run(client, () => build.handle(client, m))) return;   // base building (build.js)
+        if (client.room && drafts.run(client, () => prefabs.handle(client, m))) return;   // prefab instances (prefabs.js)
+        if (client.room && drafts.run(client, () => imports.handle(client, m))) return;   // imported sounds (imports.js)
+        if (client.room && drafts.run(client, () => models.handle(client, m))) return;   // player-made 3D models (models.js)
+        if (client.room && drafts.run(client, () => fx.handle(client, m))) return;   // lights, emitters and empties (fx.js)
+        if (client.room && drafts.run(client, () => materials.handle(client, m))) return;   // player materials, paint and images (materials.js)
+        if (client.room && drafts.run(client, () => terrain.handle(client, m))) return;   // player-shaped ground (terrain.js)
+        if (client.room && drafts.run(client, () => components.handle(client, m))) return;   // components, tags, layers, shared physics (components.js)
+        if (client.room && drafts.run(client, () => media.handle(client, m))) return;   // player-made sounds and animations (media.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         if (sky.handle(client, m)) return;   // sky_set, sky_get (sky.js)
         if (vehicles.handle(client, m)) return;   // veh_enter, veh_exit, veh (vehicles.js)
