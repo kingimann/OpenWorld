@@ -25,6 +25,7 @@ import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
 import { createQuests } from "./quests.js";
+import { createHub, supabaseRpc } from "./hub.js";
 import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
 import { createUI } from "./ui.js";
@@ -101,6 +102,7 @@ const partyOf = new Map();   // user id -> party id, kept while a dropped member
 const server = http.createServer((req, res) => {
   if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
   if (community.route(req, res)) return;   // /community/announce: player-hosted servers join the list
+  if (hub.route(req, res)) return;         // /hub/...: published creations (hub.js, Supabase/community.sql)
   if (updates.route(req, res)) return;     // /version: oldest build allowed online, latest published
   if (req.url === "/health") {
     let players = 0;
@@ -378,6 +380,9 @@ const media = createMedia({ servers, send, broadcast, rank, placed });   // play
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
+// Community creations: publish, browse, like, report, moderate (hub.js). A
+// player-hosted server has no list of its own, so it doesn't serve one either.
+const hub = createHub({ rpc: process.env.MASTER_URL ? null : supabaseRpc(SUPABASE_URL, SUPABASE_SECRET), verify: (t) => verify(t) });
 
 for (const name of OFFICIAL) {
   const title = cleanTitle(name);
@@ -391,7 +396,8 @@ function info(world, viewer) {
   const friendNames = [];
   if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
   return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
-           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames };
+           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames,
+           template: world.template || "", templateName: world.templateName || "" };
 }
 
 function hasFriendIn(world, client) {
@@ -619,6 +625,11 @@ function createServer(client, m) {
   client.createdAt = now;
   const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
                             password, access: cleanAccess(m), pvp: m.pvp === true });
+  // Made from a published server template (hub.js): the list shows which one. The owner's game builds it.
+  if (typeof m.template === "string" && /^c[0-9a-f]{12}$/.test(m.template)) {
+    world.template = m.template;
+    world.templateName = cleanTitle(m.templateName) || "";
+  }
   const problem = enter(client, world, m, { skipChecks: true });
   if (problem) notice(client.user, problem);
 }
