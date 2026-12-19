@@ -292,6 +292,7 @@ await h2.next((m) => m.t === "servers");
 h1.say({ t: "create", name: "Hana's  place!", max: 3, password: "pine", x: 1, y: 0, z: 1, h: 0, o: 0 });
 const made = await h1.next((m) => m.t === "welcome");
 assert(made.server.name === "Hana's place!" && made.server.locked && made.server.max === 3 && made.server.owner === lob.user, "creating a server joins it as owner");
+assert(made.map === "city" && made.server.map === "city", "a server made without a map is the city");
 const sid = made.server.id;
 const pushed = await h2.next((m) => m.t === "servers" && m.servers.some((x) => x.id === sid));
 const row = pushed.servers.find((x) => x.id === sid);
@@ -345,8 +346,9 @@ const gone2 = await h1.next((m) => m.t === "servers" && !m.servers.some((x) => x
 assert(gone2, "a closed server leaves the list");
 
 h2.drain();
-h2.say({ t: "create", name: "Hidden grove", max: 2, listed: false });
+h2.say({ t: "create", name: "Hidden grove", max: 2, listed: false, map: "flat" });
 const hid = await h2.next((m) => m.t === "welcome");
+assert(hid.map === "flat" && hid.server.map === "flat", "a server made with map: flat is the green flats map");
 await pause(1200);
 h1.drain("servers");
 h1.say({ t: "list" });
@@ -355,6 +357,7 @@ assert(!l3.servers.some((x) => x.id === hid.server.id), "unlisted servers stay o
 h1.say({ t: "join", server: hid.server.id.toUpperCase() });
 const in4 = await h1.next((m) => m.t === "welcome");
 assert(in4.server.id === hid.server.id, "an unlisted server can be joined by its code");
+assert(in4.map === "flat", "joining a flat server tells the game its map");
 h3.drain();
 h3.say({ t: "join", server: hid.server.id });
 const full2 = await h3.next((m) => m.t === "join_failed");
