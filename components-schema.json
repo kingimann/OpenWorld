@@ -168,6 +168,12 @@
         { "key": "action", "label": "Action", "kind": "choice", "def": "Script event", "options": ["Script event", "Play sound", "Toggle light", "Toggle particles", "Toggle mover", "Push"] },
         { "key": "sound", "label": "Sound", "kind": "choice", "def": "ui_confirm", "show": "action=Play sound", "options": ["ui_confirm", "ui_click", "box_open", "box_close", "pickup", "drop", "hit_wood", "hit_stone", "use_light", "veh_horn"] }
       ] },
+    { "type": "SoundEmitter", "title": "Sound Emitter", "group": "Audio", "max": 1, "virtual": true,
+      "help": "A sound from the Sound browser that rides on this object (made in the Sounds tool).",
+      "fields": [] },
+    { "type": "Animator", "title": "Animator", "group": "Animation", "max": 1, "virtual": true,
+      "help": "Animate this object on a timeline (opens the Animation tab).",
+      "fields": [] },
     { "type": "Script", "title": "Script", "group": "Scripting", "max": 1, "only": "script", "virtual": true,
       "help": "The object's visual script (scripted objects only).",
       "fields": [] }
