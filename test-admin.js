@@ -119,6 +119,10 @@ assert(set.ok && st.settings.name === "Kim's Fort" && st.settings.max === 10 && 
        "settings change the running world");
 assert(st.restart.includes("SCRIPTS_OFFICIAL") && st.restart.includes("HOST_MAP") && st.settings.map === "voxel" && st.worlds[0].map === "city", "settings that need a restart (Create mode, the map) say so");
 assert(!(await post("settings", { map: "moon" })).ok, "only known maps");
+assert(!(await post("settings", { seed: "abc" })).ok && !(await post("settings", { seed: "0" })).ok, "the world seed is a whole number from 1");
+const seedSet = await post("settings", { seed: "98765" });
+st = await get("status");
+assert(seedSet.ok && st.settings.seed === "98765" && st.restart.includes("HOST_SEED") && st.settings.seedNow === 1931, "a new world seed waits for a restart");
 const saved = JSON.parse(fs.readFileSync(path.join(DATA, "server.json"), "utf8"));
 assert(saved.HOST_NAME === "Kim's Fort" && saved.HOST_PVP === "1" && saved.SCRIPTS_OFFICIAL === "all" && (process.platform === "win32" || (fs.statSync(path.join(DATA, "server.json")).mode & 0o077) === 0),   // Windows has no POSIX file modes
        "settings are saved to server.json, readable only by its owner");
@@ -150,6 +154,7 @@ host = await start(HOST, { ...hostEnv, HOST_NAME: "Ignored env name" });
 await pause(300);
 st = await get("status");
 assert(st.worlds[0].map === "voxel", "after the restart the world runs the picked map");
+assert(st.worlds[0].seed === 98765 && st.settings.seedNow === 98765, "after the restart the world runs the picked seed");
 assert(st.settings.name === "Kim's Fort" && st.worlds[0].id === conf.HOST_WORLD_ID && st.settings.pvp && st.settings.createForAll && st.restart.length === 0,
        "after a restart the dashboard's settings win over the environment, and the world keeps its id");
 assert((await get("bans")).bans.some((x) => x.user === "keeps-after-restart"), "bans saved to files survive the restart");
