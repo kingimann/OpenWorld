@@ -37,6 +37,22 @@ r = checkDoc(doc({ mode: "Sign", w: 5000, h: 10 }));
 assert(r.parsed.w === 512 && r.parsed.h === 320, "sign sizes outside the limits fall back");
 assert(checkDoc("x".repeat(UI_LIMITS.json + 1)).error, "oversized designs are refused");
 
+// ---- live data, button actions, always-on screens ----
+r = checkDoc(doc({ show: "Always", elements: [
+  el(1, "StatBar", "HP", { bind: "Health" }), el(2, "Text", "Coins", { bind: "Coins", text: "Coins: {value}" }),
+  el(3, "Button", "Open", { action: "Show screen", target: "  Shop  " }), el(4, "Button", "Shut", { action: "Close this screen", target: "Shop" }),
+  el(5, "Icon", "I", { bind: "Health" }), el(6, "Text", "T", { bind: "Passwords", action: "Show screen", target: "X" }),
+  el(7, "Button", "B", { action: "rm -rf" })] }));
+let [hp, coins, open, shut, icon, bad, odd] = r.parsed.elements;
+assert(r.parsed.show === "Always", "screens can be always on (HUD)");
+assert(hp.bind === "Health" && coins.bind === "Coins" && coins.text === "Coins: {value}", "elements keep their live data and {value}");
+assert(open.action === "Show screen" && open.target === "Shop", "buttons keep their action and a trimmed target screen");
+assert(shut.action === "Close this screen" && shut.target === "", "actions with no target drop the target");
+assert(icon.bind === "None" && bad.bind === "None" && bad.action === "None" && bad.target === "", "unknown data, and data or actions on the wrong kinds, are dropped");
+assert(odd.action === "None", "unknown actions are dropped");
+assert(checkDoc(doc({ show: "Sometimes" })).parsed.show === "Script", "unknown show modes fall back to Script");
+assert(checkDoc(doc({ mode: "Sign", show: "Always" })).parsed.show === "Script", "signs are never HUD screens");
+
 // ---- place / update / remove ----
 const sent = [], said = [];
 const store = new Map();
