@@ -32,6 +32,7 @@ import { createDrafts } from "./drafts.js";
 import { createUI } from "./ui.js";
 import { createPrefabs } from "./prefabs.js";
 import { createImports } from "./imports.js";
+import { createContent } from "./content.js";
 import { createBuild } from "./build.js";
 import { createVehicles } from "./vehicles.js";
 import { createModels } from "./models.js";
@@ -105,6 +106,7 @@ const partyOf = new Map();   // user id -> party id, kept while a dropped member
 const server = http.createServer((req, res) => {
   if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
   if (community.route(req, res)) return;   // /community/announce: player-hosted servers join the list
+  if (content.route(req, res)) return;     // /content/<server>/<id>: server content downloaded before joining (content.js)
   if (hub.route(req, res)) return;         // /hub/...: published creations (hub.js, Supabase/community.sql)
   if (updates.route(req, res)) return;     // /version: oldest build allowed online, latest published
   if (req.url === "/health") {
@@ -403,9 +405,12 @@ const build = createBuild({ servers: editServers, placed, send, broadcast: editB
                             weaponHit: (c, m, metres, what) => play.weaponHit(c, m, metres, what) });   // weapon damage on pieces (weapons.js)
 const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
 const prefabs = createPrefabs({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // prefab instances (prefabs.js)
-const imports = createImports({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // imported sounds (imports.js)
-const models = createModels({ servers: editServers, send, broadcast: editBroadcast, rank, placed, checkMaterial, hasImage: (world, id) => hasImage(placed, world, id) });   // player-made 3D models (models.js)
-const materials = createMaterials({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player materials, paint and images (materials.js)
+// Custom content (models, pictures, sounds): downloaded before joining, and who may import it (content.js).
+const content = createContent({ servers, send, rank, placed, finish: (c, w, m) => finishJoin(c, w, m) });
+const importRules = { mayImport: content.mayImport, importRefusal: content.refusal };
+const imports = createImports({ servers: editServers, send, broadcast: editBroadcast, rank, placed, ...importRules });   // imported sounds (imports.js)
+const models = createModels({ servers: editServers, send, broadcast: editBroadcast, rank, placed, checkMaterial, hasImage: (world, id) => hasImage(placed, world, id), ...importRules });   // player-made 3D models (models.js)
+const materials = createMaterials({ servers: editServers, send, broadcast: editBroadcast, rank, placed, ...importRules });   // player materials, paint and images (materials.js)
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
 const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
@@ -541,7 +546,7 @@ function respawn(client, m = {}) {
 }
 
 // Puts a signed-in player into a world. Returns an error message, or null.
-function enter(client, world, m, { password, skipChecks = false } = {}) {
+function enter(client, world, m, { password, skipChecks = false, preloaded = false } = {}) {
   if (!world) return "That server is no longer running.";
   if (client.room === world.id) return null;
   if (!skipChecks) {
@@ -553,6 +558,8 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
     if (world.access === "invite" && !free) return "That server is invite only. Ask someone inside to invite you.";
     if (!invited && world.owner !== client.user && !sameSecret(world, password)) return world.secret && password ? "Wrong password." : "That server needs a password.";
   }
+  // Games that preload (hello cv) download the server's content first; finishJoin() comes back here (content.js).
+  if (!preloaded && content.hold(client, world, m)) return null;
   world.invited.delete(client.user);
   leaveServer(client, null, "left");
   for (const w of servers.values()) if (w !== world) despawnGhost(w, client.user, "left");
@@ -582,6 +589,7 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
   sky.entered(client, world);    // time of day and weather (sky.js)
+  content.entered(client, world);   // what this player may import here (content.js)
   sendFaces(client, world);
   client.emote = "";   // a new world: standing
   sendEmotes(client, world);
@@ -594,6 +602,18 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
   sendPresence(client);
   updateParty(client.user);
   return null;
+}
+
+// The download before joining is done (content.js): the checks that can change
+// while it ran are made again, then the player enters.
+function finishJoin(client, world, m) {
+  let problem = !servers.has(world.id) ? "That server is no longer running."
+    : world.banned.has(client.user) ? "You were removed from that server."
+    : world.players.size >= world.max && client.room !== world.id ? "That server is full." : null;
+  if (!problem) problem = enter(client, world, m, { skipChecks: true, preloaded: true });
+  if (!problem) return;
+  if (community.hosting) return fail(client.ws, problem);
+  send(client.ws, { t: "join_failed", server: world.id, msg: problem });
 }
 
 // Takes a player out of their world. `why` (when given) is told to them and
@@ -965,6 +985,7 @@ wss.on("connection", (ws) => {
         return ws.close(4002, "Update required");
       }
       client.content = content.compat;
+      client.cv = m.cv === 1 ? 1 : 0;   // downloads server content before joining (content.js)
       const user = await verify(m.token);
       if (ws.readyState !== ws.OPEN) return;
       if (!user) return fail(ws, "Your sign-in was not accepted. Sign in again.");
@@ -1062,6 +1083,7 @@ wss.on("connection", (ws) => {
         if (client.room && drafts.run(client, () => ui.handle(client, m))) return;   // player-made interfaces (ui.js)
         if (client.room && drafts.run(client, () => build.handle(client, m))) return;   // base building (build.js)
         if (client.room && drafts.run(client, () => prefabs.handle(client, m))) return;   // prefab instances (prefabs.js)
+        if (content.handle(client, m)) return;   // content_ready, import permissions (content.js)
         if (client.room && drafts.run(client, () => imports.handle(client, m))) return;   // imported sounds (imports.js)
         if (client.room && drafts.run(client, () => models.handle(client, m))) return;   // player-made 3D models (models.js)
         if (client.room && drafts.run(client, () => fx.handle(client, m))) return;   // lights, emitters and empties (fx.js)
