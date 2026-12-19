@@ -244,7 +244,8 @@ assert(/official servers/.test((await sam.next((m) => m.t === "script_error")).m
 // Sam creates a server with the same name again.
 await pause(600);   // let the batched write go out
 const key = [...saved.keys()].find((k) => k.startsWith("p:"));
-assert(key && saved.get(key).size === 3 && [...saved.get(key).values()].some((r) => r.cat === "meta"), "placed objects and rules are written to Supabase");
+assert(key && [...saved.get(key).values()].filter((r) => r.id !== "m:seed").length === 3 && [...saved.get(key).values()].some((r) => r.cat === "meta"), "placed objects and rules are written to Supabase");
+assert([...saved.get(key).values()].some((r) => r.id === "m:seed" && JSON.parse(r.data) === 1931), "the world seed is saved with the world");
 first.kill("SIGKILL");
 await start();
 const sam2 = client({ t: "hello", token: "tok-sam", v: 2 });
