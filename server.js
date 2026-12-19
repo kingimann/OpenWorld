@@ -27,6 +27,7 @@ import { createPlay } from "./play.js";
 import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
 import { createUI } from "./ui.js";
+import { createMedia } from "./media.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
@@ -281,9 +282,10 @@ async function secretCall(fn, body) {
   return res.status === 204 ? null : res.json();
 }
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
-const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui"] });
+const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui", "anim"] });
 const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
+const media = createMedia({ servers, send, broadcast, rank, placed });   // player-made sounds and animations (media.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 
@@ -843,6 +845,7 @@ wss.on("connection", (ws) => {
         if (client.room && servers.has(client.room) && placed.handle(client, servers.get(client.room), m)) return;   // placed_hello, placed_state (placed.js)
         if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
         if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
+        if (client.room && media.handle(client, m)) return;   // player-made sounds and animations (media.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         return play.handle(client, m);   // chat, ping, world items, chests, health, saves (play.js)
       case "party_cancel": return cancelInvite(client, m.to);
