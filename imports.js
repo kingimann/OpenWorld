@@ -12,7 +12,9 @@
 // snd_upload {up, i, n, part}, then snd_done {up, id, name}.
 // The server answers snd_def {id, name, data} (to everyone, or just to the
 // sender when the server already had it) or snd_error {msg, id}. Sounds also
-// come in placed_world (placed.js).
+// come in placed_world (placed.js). A sound nothing in the world names any
+// more ("snd:<id>" in any record) is dropped after `unusedMs` (snd_gone {id}),
+// so the per-server caps don't fill up for good.
 
 import { createHash } from "node:crypto";
 
@@ -26,6 +28,7 @@ export const SOUND_LIMITS = {
   perPlayer: Number(process.env.SOUNDS_PER_PLAYER) || 20,
   perServer: Number(process.env.SOUNDS_PER_SERVER) || 60,
   bytesPerServer: Number(process.env.SOUND_BYTES_PER_SERVER) || 2_500_000,
+  unusedMs: Number(process.env.SOUND_UNUSED_MS) || 10 * 60_000,   // grace for an upload whose emitter hasn't arrived yet
 };
 const OFFICIAL_BUILD = (process.env.SCRIPTS_OFFICIAL || "staff").toLowerCase();   // same switch as scripts.js
 const CAT = "sdef";
@@ -70,6 +73,20 @@ export function createImports({ servers, send, broadcast, rank, placed }) {
     return world.owner === c.user || placed.meta(world, "scripts.everyone") !== false;
   }
 
+  // Drops sounds nothing names any more (and old enough to not be on their way into an emitter).
+  function tidy(world, now = Date.now()) {
+    const all = sounds(world);
+    if (!all.length) return;
+    const others = placed.list(world).filter((r) => r.cat !== CAT && typeof r.data === "string" && r.data.includes("snd:"));
+    for (const r of all) {
+      const at = Number(String(r.state || "").replace(/^t:/, "")) || 0;
+      if (now - at < L.unusedMs) continue;
+      if (others.some((o) => o.data.includes("snd:" + r.id))) continue;
+      placed.drop(world, r.id);
+      broadcast(world, { t: "snd_gone", id: r.id });
+    }
+  }
+
   function upload(c, m) {
     if (typeof m.up !== "string" || !/^u[0-9a-f]{10}$/.test(m.up)) return;
     const n = Number.isInteger(m.n) ? m.n : 0, i = Number.isInteger(m.i) ? m.i : -1;
@@ -107,12 +124,13 @@ export function createImports({ servers, send, broadcast, rank, placed }) {
     const have = placed.get(world, real);
     if (have && have.cat === CAT) return send(c.ws, { t: "snd_def", id: real, name: have.label, data: have.data });
     if (have) return error(c, "That sound upload is broken.", id);
+    tidy(world);
     const all = sounds(world);
     if (all.length >= L.perServer) return error(c, `This server has the most imported sounds allowed (${L.perServer}).`, id);
     if (rank(c) < 1 && all.filter((r) => r.owner === c.user).length >= L.perPlayer) return error(c, `You have added the most sounds allowed (${L.perPlayer}).`, id);
     if (all.reduce((sum, r) => sum + r.data.length, 0) + b64.length > L.bytesPerServer) return error(c, "This server has no room left for new sounds.", id);
     const name = label(m.name, L.name) || "Sound";
-    const r = placed.put(world, { id: real, cat: CAT, kind: "adpcm", owner: c.user, ownerName: c.name || "", label: name, data: buf.toString("base64") });
+    const r = placed.put(world, { id: real, cat: CAT, kind: "adpcm", owner: c.user, ownerName: c.name || "", label: name, data: buf.toString("base64"), state: "t:" + Date.now() });
     if (r) broadcast(world, { t: "snd_def", id: real, name: r.label, data: r.data });
   }
 
@@ -132,5 +150,5 @@ export function createImports({ servers, send, broadcast, rank, placed }) {
     return false;
   }
 
-  return { handle, LIMITS: L };
+  return { handle, tidy, LIMITS: L };
 }
