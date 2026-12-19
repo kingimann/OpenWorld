@@ -21,7 +21,16 @@ const many = Array.from({ length: UI_LIMITS.elements + 1 }, (_, i) => el(i + 1, 
 assert(checkDoc(doc({ elements: many })).error, `more than ${UI_LIMITS.elements} elements are refused`);
 r = checkDoc(doc({ elements: [el(1, "Text", "A", { text: "<b>bold</b>\u0001", color: "Hotpink", icon: "Nuke", size: 999, x: 99999 })] }));
 const e = r.parsed.elements[0];
-assert(e.text === "bbold/b" && e.color === "Ink" && e.icon === "Star" && e.size === 96 && e.x === 1920, "text, colours, icons, sizes and positions are cleaned");
+assert(e.text === "bbold/b" && e.color === "Ink" && e.icon === "Star" && e.size === 120 && e.x === 1920, "text, colours, icons, sizes and positions are cleaned");
+r = checkDoc(doc({ elements: [el(1, "Row", "R"), el(2, "Text", "In", { parent: 1 }), el(3, "Text", "Loose", { parent: 2 }), el(4, "Text", "Self", { parent: 4 })] }));
+assert(r.parsed.elements[1].parent === 1 && r.parsed.elements[2].parent === 0 && r.parsed.elements[3].parent === 0, "children only sit in containers, never in themselves");
+const chain = Array.from({ length: 9 }, (_, i) => el(i + 1, "Column", "C" + i, { parent: i }));
+r = checkDoc(doc({ elements: chain }));
+assert(r.parsed.elements.some((x) => x.parent === 0 && x.id > 1), "containers nest at most 6 deep");
+r = checkDoc(doc({ elements: [el(1, "Slider", "S", { color: "#12ab34", fill: "#12AB34CC", fill2: "red", font: "Wingdings", anim: "Bounce In", animLoop: "<script>", opacity: 7 })] }));
+const s1 = r.parsed.elements[0];
+assert(s1.color === "#12ab34" && s1.fill === "#12AB34CC" && s1.fill2 === "None" && s1.font === "Default" && s1.anim === "Bounce In" && s1.animLoop === "" && s1.opacity === 1,
+  "hex colours, fonts, motions and opacity are checked");
 r = checkDoc(doc({ mode: "Screen", w: 5, h: 5 }));
 assert(r.parsed.w === 1920 && r.parsed.h === 1080, "screens are always 1920 x 1080");
 r = checkDoc(doc({ mode: "Sign", w: 5000, h: 10 }));
@@ -60,6 +69,13 @@ ui.handle(sam, { t: "ui_update", id: "u0000abcd", data: doc({ name: "Shop 2", mo
 assert(said.at(-1)?.msg.includes("can't turn"), "a screen can't become a sign");
 ui.handle(sam, { t: "ui_update", id: "u0000abcd", data: doc({ name: "Shop 2" }) });
 assert(store.get("u0000abcd").label === "Shop 2" && sent.at(-1)?.doc.label === "Shop 2", "the owner renames and edits");
+const sliderDoc = doc({ name: "Mixer", elements: [el(1, "Slider", "Volume"), el(2, "Text", "Label")] });
+ui.handle(ann, { t: "ui_place", id: "u0000beef", data: sliderDoc, x: 1, y: 0, z: 1 });
+ui.handle(sam, { t: "ui_input", id: "u0000beef", el: "volume", v: 1e9, s: "<x>" });
+assert(sent.at(-1)?.t === "ui_input" && sent.at(-1).el === "Volume" && sent.at(-1).v === 1e6 && sent.at(-1).s === "x", "inputs are relayed to everyone, clamped and cleaned");
+const before = sent.length;
+ui.handle(sam, { t: "ui_input", id: "u0000beef", el: "Label", v: 1 });
+assert(sent.length === before, "only input elements relay values");
 ui.handle({ ...ann, user: "owner-1" }, { t: "ui_remove", id: "u0000abcd" });
 assert(!store.has("u0000abcd") && sent.at(-1)?.t === "ui_gone", "the server owner can remove it");
 console.log("ui.js checks passed");

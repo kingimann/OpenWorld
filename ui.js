@@ -11,15 +11,28 @@
 //     reported by the keeper's game), so they come back after a restart.
 //
 // Button presses are script events ("ui", On UI button), relayed by scripts.js.
+// A player's input (toggle, slider, dropdown, typed text) is sent as ui_input
+// and relayed to everyone in order, just before that player's script event,
+// so every game's scripts see the same value.
 //
-// Messages (game -> server): ui_place, ui_update, ui_remove.
-// (server -> game): ui_doc, ui_gone, ui_error; designs also arrive in placed_world.
+// Messages (game -> server): ui_place, ui_update, ui_remove, ui_input.
+// (server -> game): ui_doc, ui_gone, ui_input, ui_error; designs also arrive in placed_world.
 
 import { randomBytes } from "node:crypto";
 
-export const UI_KINDS = ["Panel", "Text", "Button", "Icon", "Bar", "Badge", "Divider"];
-export const UI_COLORS = ["None", "Ink", "Muted", "Faint", "Accent", "Good", "Warn", "Danger", "Info", "Glass", "Sheet", "Raised", "Line", "Shade"];
-export const UI_BUTTONS = ["Primary", "Secondary", "Ghost", "Outline", "Danger", "Success"];
+// Keep in step with UIDoc.cs.
+export const UI_KINDS = ["Text", "Button", "Icon", "Image", "Divider", "Panel", "Card", "Row", "Column", "Grid", "Scroll",
+  "Bar", "Ring", "Meter", "StatBar", "Stat", "Badge", "Chip", "Avatar", "StatusDot", "KeyHint", "Spinner", "Timer", "List", "Table",
+  "Toggle", "Checkbox", "Slider", "Stepper", "Dropdown", "Input", "Segmented", "Radio", "Tabs"];
+export const UI_CONTAINERS = ["Panel", "Card", "Row", "Column", "Grid", "Scroll"];
+export const UI_INPUTS = ["Toggle", "Checkbox", "Slider", "Stepper", "Dropdown", "Input", "Segmented", "Radio", "Tabs"];
+export const UI_COLORS = ["None", "Ink", "Muted", "Faint", "Accent", "Good", "Warn", "Danger", "Info", "Glass", "Sheet", "Raised", "Line", "Shade", "White", "Black"];
+export const UI_BUTTONS = ["Primary", "Secondary", "Ghost", "Outline", "Danger", "Success", "Link"];
+export const UI_GRADIENTS = ["None", "Vertical", "Horizontal"];
+export const UI_PATTERNS = ["Gradient", "Stripes", "Checker", "Dots", "Grid", "Noise", "Waves", "Rays"];
+export const UI_TIMERS = ["Countdown", "Stopwatch"];
+export const UI_FONTS = ["Default", "Segoe UI", "Arial", "Verdana", "Tahoma", "Trebuchet MS", "Georgia", "Times New Roman", "Palatino Linotype",
+  "Courier New", "Consolas", "Lucida Console", "Impact", "Comic Sans MS", "Segoe Script"];
 // Keep in step with KitIcon.Glyph (Assets/Studio/UI/StudioKitIcons.cs).
 export const UI_ICONS = ("Close Check Plus Minus ChevronDown ChevronUp ChevronLeft ChevronRight ArrowUp ArrowDown ArrowLeft ArrowRight Search Refresh Menu " +
   "MoreHorizontal MoreVertical Dot Circle Square Signal Wifi Lock Unlock Key Star Heart Play Pause Stop SkipNext SkipBack Info Warning Error Question User " +
@@ -27,7 +40,7 @@ export const UI_ICONS = ("Close Check Plus Minus ChevronDown ChevronUp ChevronLe
   "Enter Grid List Server Ping Trophy Sword Bag Map Compass Sun Moon Camera Controller Keyboard Mouse Battery Cloud Folder File Save Expand Collapse").split(" ");
 
 export const UI_LIMITS = {
-  json: 24 * 1024, elements: 64, text: 120, name: 32, screenW: 1920, screenH: 1080, minSign: 128, maxSign: 1024,
+  json: 60 * 1024, elements: 64, text: 120, options: 600, name: 32, depth: 6, screenW: 1920, screenH: 1080, minSign: 128, maxSign: 1024,
   perPlayer: Number(process.env.UI_PER_PLAYER) || 20,
   perServer: Number(process.env.UI_PER_SERVER) || 120,
   reach: Number(process.env.SCRIPT_REACH) || 30,
@@ -39,6 +52,8 @@ const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi 
 const round = (v) => Math.round(v * 1000) / 1000;
 const text = (raw, max) => String(raw ?? "").replace(/[\u0000-\u001f\u007f<>]/g, "").slice(0, max);
 const pick = (v, list, fallback) => (list.includes(v) ? v : fallback);
+const color = (v, fallback) => (UI_COLORS.includes(v) || (typeof v === "string" && /^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/.test(v)) ? v : fallback);
+const motion = (v) => (typeof v === "string" && /^[A-Za-z ]{0,40}$/.test(v.trim()) && v.trim() !== "None" ? v.trim() : "");
 const angle = (v) => round((((Number.isFinite(v) ? v : 0) % 360) + 360) % 360);
 const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(10, Math.max(0.1, v))) : 1);
 
@@ -67,18 +82,34 @@ export function checkDoc(raw) {
     const ename = text(e.name, UI_LIMITS.name).trim();
     if (!ename || names.has(ename.toLowerCase())) return { error: "Every element needs its own name." };
     names.add(ename.toLowerCase());
-    const max = num(e.max, 0.001, 1e6, 100);
+    const min = num(e.min, -1e6, 1e6, 0);
+    const max = num(e.max, min + 0.001, 1e6, Math.max(min + 1, 100));
     elements.push({
-      id, kind: e.kind, name: ename,
-      x: round(num(e.x, -w, w, 0)), y: round(num(e.y, -h, h, 0)), w: round(num(e.w, 4, w, 100)), h: round(num(e.h, 2, h, 40)),
-      anchor: int(e.anchor, 0, 8, 0), text: text(e.text, UI_LIMITS.text), size: round(num(e.size, 8, 96, 16)), align: int(e.align, 0, 2, 0),
-      bold: e.bold === true, wrap: e.wrap === true, color: pick(e.color, UI_COLORS, "Ink"), fill: pick(e.fill, UI_COLORS, "None"),
-      style: pick(e.style, UI_BUTTONS, "Secondary"), icon: pick(e.icon, UI_ICONS, "Star"), buttonIcon: e.buttonIcon === true,
-      value: round(num(e.value, 0, max, 0)), max: round(max), hidden: e.hidden === true,
+      id, kind: e.kind, name: ename, parent: int(e.parent, 0, 1_000_000, 0),
+      x: round(num(e.x, -w, w, 0)), y: round(num(e.y, -h, h, 0)), w: round(num(e.w, 2, w, 100)), h: round(num(e.h, 1, h, 40)),
+      anchor: int(e.anchor, 0, 8, 0), fillW: e.fillW === true, fillH: e.fillH === true,
+      text: text(e.text, UI_LIMITS.text), options: text(e.options, UI_LIMITS.options), placeholder: text(e.placeholder, UI_LIMITS.text), tooltip: text(e.tooltip, UI_LIMITS.text),
+      icon: pick(e.icon, UI_ICONS, "Star"), buttonIcon: e.buttonIcon === true, pattern: pick(e.pattern, UI_PATTERNS, "Gradient"), timer: pick(e.timer, UI_TIMERS, "Countdown"),
+      value: round(num(e.value, -1e6, 1e6, 0)), min: round(min), max: round(max), step: round(num(e.step, 0, 1e5, 0)),
+      size: round(num(e.size, 8, 120, 16)), align: int(e.align, 0, 2, 0), bold: e.bold === true, italic: e.italic === true, wrap: e.wrap === true,
+      font: pick(e.font, UI_FONTS, "Default"), spacing: round(num(e.spacing, -5, 30, 0)),
+      color: color(e.color, "Ink"), fill: color(e.fill, "None"), fill2: color(e.fill2, "None"), gradient: pick(e.gradient, UI_GRADIENTS, "None"),
+      style: pick(e.style, UI_BUTTONS, "Secondary"), border: round(num(e.border, 0, 16, 0)), borderColor: color(e.borderColor, "Line"),
+      radius: round(num(e.radius, 0, 200, 0)), opacity: round(num(e.opacity, 0, 1, 1)), rotate: round(num(e.rotate, -180, 180, 0)), shadow: e.shadow === true,
+      padding: round(num(e.padding, 0, 120, 0)), gap: round(num(e.gap, 0, 120, 0)), items: int(e.items, 0, 3, 0), justify: int(e.justify, 0, 4, 0), wrapItems: e.wrapItems === true,
+      anim: motion(e.anim), animOut: motion(e.animOut), animPress: motion(e.animPress), animLoop: motion(e.animLoop),
+      hidden: e.hidden === true,
     });
   }
+  // Parents must be containers, with no loops and not too deep.
+  const byId = new Map(elements.map((e) => [e.id, e]));
+  for (const e of elements) { const p = byId.get(e.parent); if (!p || p === e || !UI_CONTAINERS.includes(p.kind)) e.parent = 0; }
+  for (const e of elements) {
+    let d = 0;
+    for (let p = byId.get(e.parent); p; p = byId.get(p.parent)) if (++d > UI_LIMITS.depth || p === e) { e.parent = 0; break; }
+  }
   const nextId = Math.max(int(d.nextId, 1, 2_000_000, 1), ...elements.map((e) => e.id + 1), 1);
-  const doc = { v: 1, name, mode, w, h, bg: pick(d.bg, UI_COLORS, "None"), cursor: d.cursor !== false, closable: d.closable !== false, nextId, elements };
+  const doc = { v: 2, name, mode, w, h, bg: color(d.bg, "None"), cursor: d.cursor !== false, closable: d.closable !== false, anim: motion(d.anim), nextId, elements };
   return { doc: JSON.stringify(doc), parsed: doc };
 }
 
@@ -110,6 +141,14 @@ export function createUI({ servers, send, broadcast, rank, placed }) {
     return world.owner === c.user || everyone(world);
   }
   const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || world.owner === c.user || rank(c) >= 1);
+  placed.editable?.(CAT, canEdit);   // who may hold the edit lock (placed.js)
+  function busy(c, world, r) {
+    const l = placed.lockedFor?.(world, r.id, c);
+    if (!l) return false;
+    send(c.ws, { t: "ui_doc", doc: wire(r) });   // put this player's copy back
+    error(c, `${l.name || "Someone"} is editing this right now.`);
+    return true;
+  }
 
   function near(c, x, y, z) {
     const s = c.state;
@@ -141,6 +180,7 @@ export function createUI({ servers, send, broadcast, rank, placed }) {
     const r = world && placed.get(world, String(m.id || ""));
     if (!r || r.cat !== CAT) return error(c, "That interface is gone.");
     if (!canEdit(c, world, r)) return error(c, "Only the owner, the server owner or staff can change this.");
+    if (busy(c, world, r)) return;
     if (!allowed(c, "update", 4, 10)) return error(c, "Slow down a little.");
     let data = r.data, label = r.label, kind = r.kind;
     if (typeof m.data === "string" && m.data !== r.data) {
@@ -170,8 +210,24 @@ export function createUI({ servers, send, broadcast, rank, placed }) {
     const r = world && placed.get(world, String(m.id || ""));
     if (!r || r.cat !== CAT) return;
     if (!canEdit(c, world, r)) return error(c, "Only the owner, the server owner or staff can remove this.");
+    if (busy(c, world, r)) return;
     placed.drop(world, r.id);
     broadcast(world, { t: "ui_gone", id: r.id });
+  }
+
+  // A player changed an input: relay it to everyone (in order, before their script event).
+  function input(c, m) {
+    const world = worldOf(c);
+    const r = world && placed.get(world, String(m.id || ""));
+    if (!r || r.cat !== CAT || c.guest) return;
+    if (!allowed(c, "input", 10, 20)) return;
+    let d;
+    try { d = JSON.parse(r.data); } catch { return; }
+    const name = text(m.el, UI_LIMITS.name).trim().toLowerCase();
+    const el = (d.elements || []).find((e) => String(e.name).toLowerCase() === name);
+    if (!el || !UI_INPUTS.includes(el.kind)) return;
+    const v = Number.isFinite(m.v) ? Math.max(-1e6, Math.min(1e6, m.v)) : 0;
+    broadcast(world, { t: "ui_input", id: r.id, el: el.name, v: round(v), s: text(m.s, UI_LIMITS.text), by: String(c.id) });
   }
 
   function handle(c, m) {
@@ -186,6 +242,7 @@ export function createUI({ servers, send, broadcast, rank, placed }) {
       case "ui_place": place(c, m); return true;
       case "ui_update": update(c, m); return true;
       case "ui_remove": remove(c, m); return true;
+      case "ui_input": input(c, m); return true;
     }
     return false;
   }
