@@ -61,7 +61,7 @@ export const NODE_TYPES = {
   // On load, model animations, player quests, Challenge (script-plus.js)
   ...PLUS_NODES,
 };
-export const PROP_KINDS = ["Block", "Door", "Plate", "Lamp", "Crate", "Sign", "Pillar", "Ball"];
+export const PROP_KINDS = ["Block", "Door", "Plate", "Lamp", "Crate", "Sign", "Pillar", "Ball", "Key"]; // append only (game: ScriptLibrary.PropKinds)
 // A placeable kind: one of the props, or a model ("Model:<name>", script-plus.js).
 export const isKind = (kind) => PROP_KINDS.includes(kind) || isModelKind(kind);
 export const GIVE_ITEMS = ["Water flask", "Apple", "Herb sprig", "Firewood", "Stone", "Bandage roll", "Lantern", "Compass", "Twine", "Wooden torch"];
