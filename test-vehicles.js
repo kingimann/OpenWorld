@@ -155,7 +155,7 @@ assert(dropped.pid === dee.id && dropped.seat === 0, "a disconnect frees the sea
 ben.say({ t: "veh_enter", id: V, k: 0, seat: 2, ...v0 });   // Ben stood at v0; the car is 5 m on
 assert(!!(await ann.next(isVeh("veh_enter", V, ben.id))), "the passenger gets back in");
 ben.say({ t: "respawn" });
-const respawned = await ann.next(isVeh("veh_exit", V, ben.id));
+const respawned = await ann.next(isVeh("veh_exit", V, ben.id), 6000);   // a respawn waits 4 s after a knockout (play.js DEAD_MS)
 assert(respawned.pid === ben.id && respawned.seat === 2, "a respawn frees the seat");
 
 // ---- The cap per server (VEH_LIMIT=2): the oldest empty vehicle goes ----
