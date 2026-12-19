@@ -19,6 +19,7 @@
 // (server -> game): ui_doc, ui_gone, ui_input, ui_error; designs also arrive in placed_world.
 
 import { randomBytes } from "node:crypto";
+import { checkTexture, hasImage } from "./materials.js";
 
 // Keep in step with UIDoc.cs.
 export const UI_KINDS = ["Text", "Button", "Icon", "Image", "Divider", "Panel", "Card", "Row", "Column", "Grid", "Scroll",
@@ -54,6 +55,15 @@ const text = (raw, max) => String(raw ?? "").replace(/[\u0000-\u001f\u007f<>]/g,
 const pick = (v, list, fallback) => (list.includes(v) ? v : fallback);
 const color = (v, fallback) => (UI_COLORS.includes(v) || (typeof v === "string" && /^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/.test(v)) ? v : fallback);
 const motion = (v) => (typeof v === "string" && /^[A-Za-z ]{0,40}$/.test(v.trim()) && v.trim() !== "None" ? v.trim() : "");
+// Image textures (the Materials system, materials.js). Uploaded images a design
+// uses are collected so place/update can check the server has them.
+function tex(v, images) {
+  if (typeof v !== "string" || !v) return "";
+  const r = checkTexture(v);
+  if (!r || r.error) return "";
+  if (r.image) images.add(r.image);
+  return r.tex;
+}
 const angle = (v) => round((((Number.isFinite(v) ? v : 0) % 360) + 360) % 360);
 const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(10, Math.max(0.1, v))) : 1);
 
@@ -71,7 +81,7 @@ export function checkDoc(raw) {
   if (els.length > UI_LIMITS.elements) return { error: `An interface can have at most ${UI_LIMITS.elements} elements.` };
   const w = mode === "Sign" ? int(d.w, UI_LIMITS.minSign, UI_LIMITS.maxSign, 512) : UI_LIMITS.screenW;
   const h = mode === "Sign" ? int(d.h, UI_LIMITS.minSign, UI_LIMITS.maxSign, 320) : UI_LIMITS.screenH;
-  const ids = new Set(), names = new Set();
+  const ids = new Set(), names = new Set(), images = new Set();
   const elements = [];
   for (const e of els) {
     if (!e || typeof e !== "object") return { error: "That design isn't valid." };
@@ -89,7 +99,7 @@ export function checkDoc(raw) {
       x: round(num(e.x, -w, w, 0)), y: round(num(e.y, -h, h, 0)), w: round(num(e.w, 2, w, 100)), h: round(num(e.h, 1, h, 40)),
       anchor: int(e.anchor, 0, 8, 0), fillW: e.fillW === true, fillH: e.fillH === true,
       text: text(e.text, UI_LIMITS.text), options: text(e.options, UI_LIMITS.options), placeholder: text(e.placeholder, UI_LIMITS.text), tooltip: text(e.tooltip, UI_LIMITS.text),
-      icon: pick(e.icon, UI_ICONS, "Star"), buttonIcon: e.buttonIcon === true, pattern: pick(e.pattern, UI_PATTERNS, "Gradient"), timer: pick(e.timer, UI_TIMERS, "Countdown"),
+      icon: pick(e.icon, UI_ICONS, "Star"), buttonIcon: e.buttonIcon === true, pattern: pick(e.pattern, UI_PATTERNS, "Gradient"), tex: tex(e.tex, images), timer: pick(e.timer, UI_TIMERS, "Countdown"),
       value: round(num(e.value, -1e6, 1e6, 0)), min: round(min), max: round(max), step: round(num(e.step, 0, 1e5, 0)),
       size: round(num(e.size, 8, 120, 16)), align: int(e.align, 0, 2, 0), bold: e.bold === true, italic: e.italic === true, wrap: e.wrap === true,
       font: pick(e.font, UI_FONTS, "Default"), spacing: round(num(e.spacing, -5, 30, 0)),
@@ -110,7 +120,7 @@ export function checkDoc(raw) {
   }
   const nextId = Math.max(int(d.nextId, 1, 2_000_000, 1), ...elements.map((e) => e.id + 1), 1);
   const doc = { v: 2, name, mode, w, h, bg: color(d.bg, "None"), cursor: d.cursor !== false, closable: d.closable !== false, anim: motion(d.anim), nextId, elements };
-  return { doc: JSON.stringify(doc), parsed: doc };
+  return { doc: JSON.stringify(doc), parsed: doc, images: [...images] };
 }
 
 export function createUI({ servers, send, broadcast, rank, placed }) {
@@ -166,6 +176,7 @@ export function createUI({ servers, send, broadcast, rank, placed }) {
     if (rank(c) < 1 && all.filter((r) => r.owner === c.user).length >= UI_LIMITS.perPlayer) return error(c, `You have made the most interfaces allowed (${UI_LIMITS.perPlayer}).`);
     const checked = checkDoc(m.data);
     if (checked.error) return error(c, checked.error);
+    if (checked.images.some((id) => !hasImage(placed, world, id))) return error(c, "That image isn't on this server.");
     if (all.some((r) => r.owner === c.user && r.label.toLowerCase() === checked.parsed.name.toLowerCase())) return error(c, `You already have an interface called "${checked.parsed.name}".`);
     const x = num(m.x, -5000, 5000, 0), y = num(m.y, -5000, 5000, 0), z = num(m.z, -5000, 5000, 0);
     if (!near(c, x, y, z)) return error(c, "Place it close to you.");
@@ -186,6 +197,7 @@ export function createUI({ servers, send, broadcast, rank, placed }) {
     if (typeof m.data === "string" && m.data !== r.data) {
       const checked = checkDoc(m.data);
       if (checked.error) return error(c, checked.error);
+      if (checked.images.some((id) => !hasImage(placed, world, id))) return error(c, "That image isn't on this server.");
       if (checked.parsed.mode !== r.kind) return error(c, "A screen can't turn into a sign.");
       const clash = docs(world).some((o) => o.id !== r.id && o.owner === r.owner && o.label.toLowerCase() === checked.parsed.name.toLowerCase());
       if (clash) return error(c, `There is already an interface called "${checked.parsed.name}".`);
