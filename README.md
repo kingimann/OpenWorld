@@ -25,3 +25,18 @@ The server runs the server list and every server (world) in memory: players sign
 - **Anti-cheat (`anticheat.js`).** The server checks movement speed, teleports and flying, reach for pickups, chests and hits, attack and drop rates, message floods and unreadable messages, and keeps an item ledger so nobody can drop, store or save items they never had. Each finding adds points that decay over time; at `AC_WARN` (10) the player is warned, at `AC_KICK` (25) removed from the server, at `AC_BAN` (50) or after `AC_KICKS_TO_BAN` (3) kicks in 10 minutes banned for `AC_BAN_MINUTES` (60). Staff online get `ac_alert`; `ac_log` and `ac_pardon` are staff messages. Bans and the log go to Supabase via `system_ban` / `log_violation` when `SUPABASE_SECRET` is set. Tuning: `AC_ENABLED` (1), `AC_SPEED` (9 m/s), `AC_CLIMB` (7), `AC_FLY_HEIGHT` (6 m), `AC_FLY_SECONDS` (2.5), `AC_DECAY_SECONDS` (10), `AC_EXEMPT_RANK` (2 = admins and the owner are not checked), `AC_STARTER_ALLOWANCE` (12 of each item for the starting pack).
 - **Player-hosted servers (`community.js`).** Anyone can run this server on their own machine with `host-server.bat` (or `MASTER_URL=https://<main server> PUBLIC_URL=wss://<their address>/ws HOST_NAME=... npm start`). It announces itself to the main server every 30 seconds and shows in the list as "Player-hosted"; the game connects to it directly. `HOST_OWNER` (username) owns it, `HOST_PASSWORD`, `HOST_PVP=1` and `HOST_REGION` are optional. The main server only lists hosts whose address answers `/health` with the matching key, refuses private addresses (unless `COMMUNITY_ALLOW_LOCAL=1`), caps them at `COMMUNITY_LIMIT` (200) and 3 per address, and drops them 90 seconds after the last announce.
 - Saved progress and anti-cheat records need `Supabase/gameplay.sql` (run after `friends.sql`).
+
+## Game content ids (ODHash)
+
+The game names its content (items, clothing, scenes, world cells and more) with ODHash ids: 64-bit xxHash64 values of a normalized name, sent as 16 lowercase hex characters in `h` fields. `odhash.js` computes the same hashes as the game and reads `odregistry.json`, which the Unity editor writes (Studio > ODHash > Rebuild Registry, or `ODHashBatch.Rebuild` in batch mode) with every networked entry, its aliases and its old integer id.
+
+- Ground items, chests and bags accept `{h}`, `{id}` or both. A hash must be a known entry flagged Networked and ClientPlaceable, and must agree with `id` when both are sent; anything else is refused. Every item the server sends out carries both, so old and new games can share a server.
+- Saves (`hi`, `hw`) may only name known networked items; an unknown hash is treated as a malformed message by the anti-cheat.
+- `hello` carries `reg` (the game's registry hash) and `rc` (its content version). A game whose content version is below the minimum is sent the same "update required" error as an old build (code 4002). `/health` reports `content`.
+- Hashes are identifiers, not security tokens: the server still checks ownership, reach and the item ledger.
+- With no `odregistry.json` the server behaves as before (old integer ids only).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ODHASH_REGISTRY` | `./odregistry.json` | Registry file written by the Unity editor |
+| `ODHASH_MIN_CONTENT` | 0 | Lowest game content version accepted (the registry's own minimum also applies) |

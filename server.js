@@ -27,6 +27,7 @@ import { createPlay } from "./play.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
+import * as odhash from "./odhash.js";
 
 const PORT = Number(process.env.PORT) || 10000;
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
@@ -92,7 +93,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             ...community.health() }));
+                             content: odhash.info(), ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -740,6 +741,13 @@ wss.on("connection", (ws) => {
         send(ws, { t: "error", msg: "This game is out of date. Update it to play online.", update: true, latest: MIN_CLIENT });
         return ws.close(4002, "Update required");
       }
+      // Game content (ODHash registry) too old for this server: same update path. odhash.js
+      const content = odhash.checkHello(m);
+      if (content.outdated) {
+        send(ws, { t: "error", msg: content.msg, update: true });
+        return ws.close(4002, "Update required");
+      }
+      client.content = content.compat;
       const user = await verify(m.token);
       if (ws.readyState !== ws.OPEN) return;
       if (!user) return fail(ws, "Your sign-in was not accepted. Sign in again.");
