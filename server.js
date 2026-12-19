@@ -26,6 +26,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
+import { handleSteamRoutes } from "./steamauth.js";
 import { createPlay } from "./play.js";
 import { createQuests } from "./quests.js";
 import { createHub, supabaseRpc } from "./hub.js";
@@ -131,6 +132,7 @@ const partyOf = new Map();   // user id -> party id, kept while a dropped member
 const server = http.createServer((req, res) => {
   if (!ADMIN_PORT && admin?.route(req, res)) return;   // /admin: the server dashboard (admin.js)
   if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
+  if (handleSteamRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/steam (steamauth.js)
   if (community.route(req, res)) return;   // /community/announce: player-hosted servers join the list
   if (content.route(req, res)) return;     // /content/<server>/<id>: server content downloaded before joining (content.js)
   if (hub.route(req, res)) return;         // /hub/...: published creations (hub.js, Supabase/community.sql)
