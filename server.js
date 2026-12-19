@@ -35,6 +35,7 @@ import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
 import { createPerms, allows } from "./perms.js";
 import { createWorldEdit } from "./worldedit.js";
+import { createLooks } from "./looks.js";
 import { createDrafts } from "./drafts.js";
 import { createUI } from "./ui.js";
 import { createPrefabs } from "./prefabs.js";
@@ -438,6 +439,8 @@ const perms = createPerms({ placed, send, broadcast, rank, outranks, notice: (u,
                             leaveServer: (c, why, reason) => leaveServer(c, why, reason) });
 // Owners' changes to the generated city: moved, deleted and added objects (worldedit.js), in the placed store.
 const worldEdit = createWorldEdit({ servers: editServers, send, broadcast: editBroadcast, placed, allows });   // drafts see their own edits
+// Per-object art style looks from Create mode's Inspector (looks.js), cat "look" in the placed store.
+const looks = createLooks({ servers: editServers, send, broadcast: editBroadcast, placed, allows });
 const scripts = createScripts({ servers: editServers, send, broadcast: editBroadcast, rank, ac, placed });
 const ui = createUI({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-made interfaces (ui.js)
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
@@ -1200,6 +1203,7 @@ wss.on("connection", (ws) => {
         if (client.room && servers.has(client.room) && drafts.run(client, () => placed.handle(client, drafts.worldOf(client), m))) return;   // placed_hello, placed_state (placed.js)
         if (client.room && servers.has(client.room) && perms.handle(client, servers.get(client.room), m)) return;   // permissions, kick and ban (perms.js)
         if (client.room && drafts.run(client, () => worldEdit.handle(client, m))) return;   // moved, deleted and added city objects (worldedit.js)
+        if (client.room && drafts.run(client, () => looks.handle(client, m))) return;   // per-object art style looks (looks.js)
         if (client.room && drafts.run(client, () => scripts.handle(client, m))) return;   // player-made scripts (scripts.js)
         if (client.room && drafts.run(client, () => ui.handle(client, m))) return;   // player-made interfaces (ui.js)
         if (client.room && drafts.run(client, () => build.handle(client, m))) return;   // base building (build.js)
