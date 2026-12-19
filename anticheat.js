@@ -15,8 +15,9 @@
 //              weapon allows (weapons.js), message floods, bad messages
 //   weapon     hits with a weapon that isn't drawn, with no shot before them
 //              or with more pellets than the shot had (weapons.js)
-//   items      a ledger per player: items dropped or stored must have been picked
-//              up, taken from a chest or part of the starting kit or saved pack
+//   items      a ledger per player: items dropped, stored or fired (ammo,
+//              weapons.js) must have been picked up, bought, taken from a chest
+//              or part of the starting kit or saved pack
 //   integrity  light reports from the game itself (time scale, debugger)
 //
 // Online staff get an alert for each action and can read the recent log
@@ -185,6 +186,15 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     gained(c, id, -amount);
     return true;
   }
+  // Using items up (firing a round, loosing an arrow: weapons.js). Like spend,
+  // but a game that lost count (a magazine filled before joining) isn't scored
+  // for every shot: at most one light flag every ten seconds.
+  function consume(c, id, amount, what) {
+    if (exempt(c)) return true;
+    if (room(c, id) < amount) { flag(c, "items", `${what}: no ${id === 17 ? "arrows" : "rounds"} the server saw them get`, { once: 10_000, weight: 2, key: "ammo" }); return false; }
+    gained(c, id, -amount);
+    return true;
+  }
   // Saved progress raises the allowance by what the saved pack holds.
   function loadedPack(c, counts) {
     for (const [id, n] of Object.entries(counts || {})) if (Number.isInteger(+id) && Number.isInteger(n) && n > 0 && n < 1000) gained(c, +id, n);
@@ -234,6 +244,6 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     return false;
   }
 
-  return { moved, teleported, reach, rate, flood, malformed, gained, spend, loadedPack, allowsPack, flag, banned: bannedNow, handle, enabled: ENABLED,
+  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, loadedPack, allowsPack, flag, banned: bannedNow, handle, enabled: ENABLED,
            exempt, vehicleSpeed: VEHICLE_SPEED };
 }

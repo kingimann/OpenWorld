@@ -15,7 +15,7 @@ async function start(port, env) {
   return proc;
 }
 const PORT = 24000 + Math.floor(Math.random() * 1000);
-await start(PORT, {});
+await start(PORT, { AC_STARTER_ALLOWANCE: "8" });   // 8 of each item before the ledger runs dry
 
 function client(first) {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
@@ -124,10 +124,23 @@ assert(await ben.none((m) => m.t === "hurt"), "a second swing before the swing t
 ann.say({ t: "shot", w: MACHETE, x: 0, y: 0, z: 0, dx: 1, dy: 0, dz: 0 });
 assert(await ben.none((m) => m.t === "shot"), "a melee weapon can't shoot");
 
+// ---- Ammo comes out of the item ledger ----
+ann.say({ t: "arm", w: PISTOL });
+await ben.next((m) => m.t === "arm" && m.w === PISTOL);
+let fired = 0;
+for (let i = 0; i < 8; i++) {
+  shoot(ann, PISTOL);
+  await pause(240);
+}
+while (!(await ben.none((m) => m.t === "shot", 300))) fired++;
+assert(fired === 5, `with 8 rounds allowed and 3 fired, 5 more shots go out (got ${fired})`);
+ann.say({ t: "hit", id: benId, k: 11, w: PISTOL, n: 1 });
+assert(await ben.none((m) => m.t === "hurt"), "a shot refused for want of rounds can't hit either");
+
 // ---- Ammo and weapons are ground items ----
-ann.say({ t: "drop", ref: 7, h: ARROWS, id: 17, a: 12, x: at.x + .5, y: at.y, z: at.z });
+ann.say({ t: "drop", ref: 7, h: ARROWS, id: 17, a: 6, x: at.x + .5, y: at.y, z: at.z });
 const arrows = await ben.next((m) => m.t === "item");
-assert(arrows.item.id === 17 && arrows.item.h === ARROWS && arrows.item.a === 12, "arrows can be dropped and seen by others");
+assert(arrows.item.id === 17 && arrows.item.h === ARROWS && arrows.item.a === 6, "arrows can be dropped and seen by others");
 ann.say({ t: "drop", ref: 8, h: generate("weapon/field_hatchet"), id: 16, a: 1, x: at.x + .5, y: at.y, z: at.z });
 assert(await ben.none((m) => m.t === "item"), "the hatchet is still never a ground item");
 
