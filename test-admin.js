@@ -113,11 +113,12 @@ assert(sky.ok && st.sky.weather === "rain" && st.sky.locked, "time and weather c
 // ---- Settings ----
 const bad = await post("settings", { max: 999 });
 assert(!bad.ok && /Players/.test(bad.error), "settings are checked");
-const set = await post("settings", { name: "Kim's Fort", max: 10, pvp: true, motd: "Be nice", listed: false, password: "secret", createForAll: true });
+const set = await post("settings", { name: "Kim's Fort", max: 10, pvp: true, motd: "Be nice", listed: false, password: "secret", createForAll: true, map: "voxel" });
 st = await get("status");
 assert(set.ok && st.settings.name === "Kim's Fort" && st.settings.max === 10 && st.settings.pvp && st.settings.hasPassword && st.worlds[0].name === "Kim's Fort",
        "settings change the running world");
-assert(st.restart.includes("SCRIPTS_OFFICIAL"), "settings that need a restart say so");
+assert(st.restart.includes("SCRIPTS_OFFICIAL") && st.restart.includes("HOST_MAP") && st.settings.map === "voxel" && st.worlds[0].map === "city", "settings that need a restart (Create mode, the map) say so");
+assert(!(await post("settings", { map: "moon" })).ok, "only known maps");
 const saved = JSON.parse(fs.readFileSync(path.join(DATA, "server.json"), "utf8"));
 assert(saved.HOST_NAME === "Kim's Fort" && saved.HOST_PVP === "1" && saved.SCRIPTS_OFFICIAL === "all" && (process.platform === "win32" || (fs.statSync(path.join(DATA, "server.json")).mode & 0o077) === 0),   // Windows has no POSIX file modes
        "settings are saved to server.json, readable only by its owner");
@@ -148,6 +149,7 @@ await new Promise((ok) => host.on("exit", ok));
 host = await start(HOST, { ...hostEnv, HOST_NAME: "Ignored env name" });
 await pause(300);
 st = await get("status");
+assert(st.worlds[0].map === "voxel", "after the restart the world runs the picked map");
 assert(st.settings.name === "Kim's Fort" && st.worlds[0].id === conf.HOST_WORLD_ID && st.settings.pvp && st.settings.createForAll && st.restart.length === 0,
        "after a restart the dashboard's settings win over the environment, and the world keeps its id");
 assert((await get("bans")).bans.some((x) => x.user === "keeps-after-restart"), "bans saved to files survive the restart");

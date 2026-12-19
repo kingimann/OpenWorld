@@ -86,7 +86,7 @@ on a VPS). Set `ADMIN_TOKEN` to choose your own.
 - **Players**: who is on, ping, position, time online; message, kick or ban them.
 - **Console**: the server's live log; save now; restart.
 - **Settings**: name, password, most players, PvP, show in the server list,
-  message of the day, owner, region, public address, whether everyone may use
+  message of the day, owner, map (City, Green flats, Voxel land), region, public address, whether everyone may use
   Create mode or build bases, idle time. Most apply at once; the ones marked
   *restart* apply after a restart.
 - **World**: time of day, weather and day length; download a backup of
@@ -122,6 +122,7 @@ and use `wss://your-domain/ws` as the public address.
 | `HOST_PVP` | `1`: players can hurt each other |
 | `HOST_LISTED` | `0`: not in the server list (players join by typing the address) |
 | `HOST_REGION` | Short tag shown in the list (EU, US East…) |
+| `HOST_MAP` | `city` (default), `flat` (green flats) or `voxel` (voxel land); applies after a restart |
 | `HOST_MOTD` | Message shown to players when they join |
 | `SCRIPTS_OFFICIAL` | `all`: everyone may use Create mode (default: only you and staff) |
 | `BUILD_OFFICIAL` | `staff`: only you and staff build bases (default `all`) |
