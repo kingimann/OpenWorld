@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import http from "node:http";
 import WebSocket from "ws";
-import { checkGraph } from "./scripts.js";
+import { checkGraph, isStarter } from "./scripts.js";
 
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); for (const p of procs) p.kill("SIGKILL"); process.exit(1); } console.log("ok  ", msg); };
 const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -40,6 +40,23 @@ assert(/at most 200 nodes/.test(checkGraph(JSON.stringify(many)).error), "more t
 assert(/too big/.test(checkGraph("x".repeat(60 * 1024)).error), "a graph over 48 KB is refused");
 assert(/valid/.test(checkGraph("{not json").error), "text that isn't JSON is refused");
 assert(checkGraph("").graph === "", "an empty script is allowed");
+
+// The game's own starter scripts (ScriptWorld.Starter), as its JsonUtility writes them.
+{
+  const n = (id, type, x, y, values) => ({ id, type, x: x + 0.0, y, values, title: "", collapsed: false });
+  const lamp = { v: 1, name: "Lamp script", nextId: 4, notes: [], vars: [], comment: "",
+    nodes: [n(1, "OnInteract", 0, 0, ["Switch", ""]), n(2, "FlipFlop", 280, 0, []), n(3, "Light", 520, 0, ["", "Warm", "1", "8"])],
+    links: [{ a: 1, ap: 0, b: 2, bp: 0, via: [] }, { a: 2, ap: 0, b: 3, bp: 0, via: [] }, { a: 2, ap: 1, b: 3, bp: 0, via: [] }, { a: 2, ap: 2, b: 3, bp: 2, via: [] }] };
+  assert(isStarter("Lamp", JSON.stringify(lamp)), "the game's own Lamp script counts as the starter");
+  const crate = { v: 1, name: "Crate script", nextId: 4, notes: [], vars: [],
+    nodes: [n(1, "OnInteract", 0, 0, ["Use"]), n(2, "Notify", 300, 0, ["", "Hello from your crate!", "4"]), n(3, "Sound", 300, 240, ["", "Chime"])],
+    links: [{ a: 1, ap: 0, b: 2, bp: 0, via: [] }, { a: 2, ap: 0, b: 3, bp: 0, via: [] }] };
+  assert(isStarter("Crate", JSON.stringify(crate)), "the game's default script for other kinds counts as the starter");
+  const changed = JSON.parse(JSON.stringify(crate)); changed.nodes[1].values[1] = "Something else";
+  assert(!isStarter("Crate", JSON.stringify(changed)), "a starter with changed text is a written script");
+  const relinked = JSON.parse(JSON.stringify(lamp)); relinked.links[3].bp = 1;
+  assert(!isStarter("Lamp", JSON.stringify(relinked)) && !isStarter("Door", JSON.stringify(lamp)), "other links or another kind's starter are written scripts");
+}
 
 // ---- Stand-in Supabase: Sam (player) and Mo (moderator) ----
 const saved = new Map();   // stand-in placed_objects: world key -> Map id -> row
