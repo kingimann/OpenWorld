@@ -184,8 +184,37 @@ assert(last.hp === 0 && last.k === 2, "the victim is told they are at zero");
 await pause(470);
 cal.say({ t: "hit", id: deeId, k: 0 });
 assert(await dee.none((m) => m.t === "hurt"), "a knocked-out player can't be hit again");
-dee.say({ t: "respawn" });
-assert((await cal.next((m) => m.t === "hp" && m.id === deeId && m.hp === 100)).hp === 100, "a respawn after a knockout restores full health");
+
+// ---- Death bags, sleeping bags and respawn ----
+dee.say({ t: "bed", x: 401, y: 0, z: 1, h: 45 });
+const bedOk = await dee.next((m) => m.t === "bed");
+assert(bedOk.bed && bedOk.bed.x === 401 && bedOk.bed.h === 45, "a sleeping bag can be placed next to the player");
+dee.say({ t: "bed", x: 480, y: 0, z: 1, h: 0 });
+assert((await dee.next((m) => m.t === "bed")).bed.x === 401, "a sleeping bag can't be placed far away");
+dee.say({ t: "bag_drop", ref: 3, x: 400.4, y: 0, z: 0.3, items: [{ id: 1, a: 2, x: 0, y: 0 }, { id: 99, a: 1 }] });
+const bagMine = await dee.next((m) => m.t === "bag");
+const bagSeen = await cal.next((m) => m.t === "bag");
+assert(bagMine.ref === 3 && bagMine.b === bagSeen.b && bagSeen.items.length === 1 && bagSeen.name === "Dee's bag", "a death bag reaches everyone with valid contents and the dropper can match it");
+cal.say({ t: "bag_set", b: bagSeen.b, rev: 0, items: [] });
+assert((await cal.next((m) => m.t === "bag" && m.refused)).items.length === 1, "a change to a bag made from old contents is refused");
+cal.say({ t: "bag_set", b: bagSeen.b, rev: 1, items: [{ id: 1, a: 1, x: 0, y: 0 }] });
+assert((await dee.next((m) => m.t === "bag" && m.rev === 2)).items[0].a === 1, "taking from a death bag reaches everyone");
+cal.say({ t: "bag_set", b: bagSeen.b, rev: 2, items: [] });
+assert((await dee.next((m) => m.t === "bag_gone")).b === bagSeen.b, "an emptied death bag goes for everyone");
+dee.say({ t: "respawn", at: "bed" });
+assert(await cal.none((m) => m.t === "spawn" && m.reason === "respawn", 1200), "the respawn waits out the short death time");
+assert((await cal.next((m) => m.t === "hp" && m.id === deeId && m.hp === 100, 6000)).hp === 100, "a respawn after a knockout restores full health");
+const reborn = await cal.next((m) => m.t === "spawn" && m.reason === "respawn");
+assert(reborn.entity.x === 401 && reborn.entity.z === 1, "a player can respawn at their sleeping bag");
+const shield = await cal.next((m) => m.t === "shield" && m.id === deeId);
+assert(shield.s === 8, "a respawned player is protected for a few seconds");
+await pause(150);
+cal.say({ t: "hit", id: deeId, k: 0 });
+assert((await cal.next((m) => m.t === "shield" && m.id === deeId)).s > 0, "hitting a protected player is refused and the hitter told why");
+assert(await dee.none((m) => m.t === "hurt"), "protected players take no damage");
+dee.say({ t: "hit", id: quiet.id, k: 0 });
+assert((await cal.next((m) => m.t === "shield" && m.id === deeId)).s === 0, "attacking ends your own protection");
+assert((await cal.next((m) => m.t === "hurt")).dmg === 8, "and the attack lands");
 
 // ---- Hatchet on the ground ----
 cal.say({ t: "gear", g: 1, x: 400, y: 0, z: 1, ry: 90 });

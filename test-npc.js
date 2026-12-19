@@ -126,7 +126,7 @@ assert((await ben.next((m) => m.t === "npc_hurt")).hp === 0, "the next blow take
 const ko = await ann.next((m) => m.t === "downed");
 assert(ko.id === bw.id && ko.by === "" && ko.byName === "Bandit Bo", "the player is knocked out by the NPC");
 ben.say({ t: "respawn" });
-await ann.next((m) => m.t === "hp" && m.id === bw.id && m.hp === 100);
+await ann.next((m) => m.t === "hp" && m.id === bw.id && m.hp === 100, 8000);   // the respawn waits out the death time (play.js DEAD_MS)
 
 // ---- The owner leaving, and the join snapshot ----
 ann.say({ t: "leave_server" });
