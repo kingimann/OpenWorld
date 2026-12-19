@@ -69,10 +69,10 @@ const mock = http.createServer(async (req, res) => {
 });
 await new Promise((ok) => mock.listen(0, "127.0.0.1", ok));
 let PORT = 0;
-async function start() {
+async function start(extra = {}) {
   PORT = 23000 + Math.floor(Math.random() * 1000);
   const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT), ALLOW_GUESTS: "1", SUPABASE_URL: `http://127.0.0.1:${mock.address().port}`, SUPABASE_KEY: "k",
-                                                               SUPABASE_SECRET: "sk-test", PLACED_FLUSH_MS: "200" },
+                                                               SUPABASE_SECRET: "sk-test", PLACED_FLUSH_MS: "200", ...extra },
                                                        stdio: ["ignore", "pipe", "inherit"] });
   procs.push(proc);
   await new Promise((ok) => proc.stdout.on("data", (d) => { if (String(d).includes("Listening")) ok(); }));
@@ -239,6 +239,8 @@ sam.say({ t: "join", server: "courtyard" });
 const official = await sam.next((m) => m.t === "welcome");
 sam.say({ t: "script_place", kind: "Block", x: official.spawn.x, y: official.spawn.y, z: official.spawn.z, ry: 0 });
 assert(/official servers/.test((await sam.next((m) => m.t === "script_error")).msg), "players can't build on official servers");
+sam.say({ t: "script_hello" });
+assert((await sam.next((m) => m.t === "script_world")).official === true, "an official server tells the game building is for staff");
 
 // Restart: the objects (with state and rules) come back from Supabase when
 // Sam creates a server with the same name again.
@@ -262,6 +264,20 @@ sam2.say({ t: "script_remove", id: lamp.id });
 await sam2.next((m) => m.t === "script_gone");
 await pause(600);
 assert(!saved.get(key).has(lamp.id), "removing an object removes it from Supabase too");
+
+// SCRIPTS_OFFICIAL=all: everyone may build on official servers, and the game is
+// told so (it blocks Create mode on its own side when script_world says official).
+for (const p of procs) p.kill("SIGKILL");
+await start({ SCRIPTS_OFFICIAL: "all" });
+const ann = client({ t: "hello", token: "tok-sam", v: 2 });
+await ann.next((m) => m.t === "lobby");
+ann.say({ t: "join", server: "courtyard" });
+const annIn = await ann.next((m) => m.t === "welcome");
+ann.say({ t: "script_hello" });
+const openRules = await ann.next((m) => m.t === "script_world");
+assert(openRules.official === false, "with SCRIPTS_OFFICIAL=all an official server doesn't block building in the game");
+ann.say({ t: "script_place", kind: "Block", x: annIn.spawn.x, y: annIn.spawn.y, z: annIn.spawn.z, ry: 0 });
+assert((await ann.next((m) => m.t === "script_thing" || m.t === "script_error")).t === "script_thing", "with SCRIPTS_OFFICIAL=all a player can build on an official server");
 
 for (const p of procs) p.kill("SIGKILL");
 mock.close();
