@@ -22,6 +22,8 @@ The server runs the server list and every server (world) in memory: players sign
 - **Lobbies.** `create` takes `access`: `public` (listed), `private` (code or password) or `invite` (only invited players, the owner and staff). `server_invite {to}` invites a friend, party member or anyone (owner/staff) for 10 minutes and skips the password. Owners and admins change `access`, `pvp`, name, password and size with `server_settings`.
 - **Matchmaking.** `match` (or the older `quick`) puts the player, with their party, into the fullest public server that has room for everyone, or starts a new one once `MATCH_SIZE` (default 1) players are waiting; `match_cancel` leaves the queue. Replies are `{t:"match", state:"found"|"waiting"|"cancelled"}`.
 - **In a server (`play.js`).** Chat (server, party, whisper; `/report`, `/mute` for moderators; `CHAT_FILTER` = comma-separated words to mask), shared ground items and chests (first taker wins), the dropped hatchet, health, PvP hits (off unless the server has `pvp`), ping, AFK removal after `AFK_MINUTES` (default 20), and saved progress (`Supabase/gameplay.sql`, saved on leave, every 3 minutes and before a restart).
+- **Combat (`play.js`).** PvP is server-authoritative. The game sends `hit {id, k}` (k: 0 punch, 1 kick, 2 hatchet) when its blow reaches another player; the server refuses it unless the server has `pvp`, both players are up, the hitter is within `HIT_RANGE` + 1 m and 450 ms have passed (anti-cheat reach/rate otherwise). It subtracts `HIT_DAMAGE` (8, 12, 25) from the health it keeps, sends the victim `hurt {by, name, dmg, k, hp}`, everyone else `hp {id, hp}`, and at zero everyone `downed {id, name, by, byName}` (a fall or starvation within 10 s of a hit credits the hitter). Health reports from the game (`hp`) are taken when they drop; rises come out of a heal budget (50, refilling 1 per second) and anything above it is corrected with `hp_fix {hp}`. A respawn after a knockout resets health to 100. Changing `pvp` broadcasts `pvp {pvp}`.
+- **Death and respawn (`play.js`, `server.js`).** When a player dies the game sends `bag_drop {ref, x, y, z, items}`; the server keeps only stacks its item ledger allows, names it "Name's bag" and broadcasts `bag {b, rev, x, y, z, name, items, by, ref}` (joining players get `bags` in `world`). Taking from or adding to a bag is `bag_set {b, rev, items}` (same rev and ledger rules as chests); an empty bag or one older than `BAG_MINUTES` (10) goes with `bag_gone {b}`, at most 60 per server. `bed {x, y, z, h}` places the player's one sleeping bag in that server (`remove: true` takes it away), answered with `bed {bed}`. `respawn {at}` takes `spawn`, `bed` or `party` (next to a party member who is up), falls back to a spawn point, waits until 4 s after a knockout, and gives 8 s of protection: `shield {id, s}` (hits on a protected player are refused; attacking ends it, `s: 0`).
 - **Restarts.** On SIGTERM the server tells everyone `{t:"restart"}`, saves progress and exits after 3 seconds. Old game builds are refused; see `MIN_CLIENT` / `UPDATE_MANIFEST` above.
 - **Anti-cheat (`anticheat.js`).** The server checks movement speed, teleports and flying, reach for pickups, chests and hits, attack and drop rates, message floods and unreadable messages, and keeps an item ledger so nobody can drop, store or save items they never had. Each finding adds points that decay over time; at `AC_WARN` (10) the player is warned, at `AC_KICK` (25) removed from the server, at `AC_BAN` (50) or after `AC_KICKS_TO_BAN` (3) kicks in 10 minutes banned for `AC_BAN_MINUTES` (60). Staff online get `ac_alert`; `ac_log` and `ac_pardon` are staff messages. Bans and the log go to Supabase via `system_ban` / `log_violation` when `SUPABASE_SECRET` is set. Tuning: `AC_ENABLED` (1), `AC_SPEED` (9 m/s), `AC_CLIMB` (7), `AC_FLY_HEIGHT` (6 m), `AC_FLY_SECONDS` (2.5), `AC_DECAY_SECONDS` (10), `AC_EXEMPT_RANK` (2 = admins and the owner are not checked), `AC_STARTER_ALLOWANCE` (12 of each item for the starting pack).
 - **Player-hosted servers (`community.js`).** Anyone can run this server on their own machine with `host-server.bat` (or `MASTER_URL=https://<main server> PUBLIC_URL=wss://<their address>/ws HOST_NAME=... npm start`). It announces itself to the main server every 30 seconds and shows in the list as "Player-hosted"; the game connects to it directly. `HOST_OWNER` (username) owns it, `HOST_PASSWORD`, `HOST_PVP=1` and `HOST_REGION` are optional. The main server only lists hosts whose address answers `/health` with the matching key, refuses private addresses (unless `COMMUNITY_ALLOW_LOCAL=1`), caps them at `COMMUNITY_LIMIT` (200) and 3 per address, and drops them 90 seconds after the last announce.
@@ -42,3 +44,36 @@ Messages:
 - `{t:"sky_flash", seed, dist}`: a lightning strike everyone in the server sees; `dist` 0.2 (close) to 1 (far).
 - `{t:"sky_get"}` asks for the current `sky`.
 - `{t:"sky_set", time?, speed?, dayMinutes?, weather?, lock?, server?}`: `time` in hours 0–24, `speed` 0–720, `dayMinutes` 1–1440 (`speed` wins), `lock: true` stops automatic weather changes. Staff (moderator and up) can set any server, by `server` id or the one they are in; a server's owner can set their own. Invalid fields are ignored; one change a second.
+
+## Player-made scripts
+
+`scripts.js` keeps the objects players place in each server (logic blocks, doors, plates, lamps, crates, signs, pillars, balls) and the node graphs attached to them. The game builds the graphs in its in-game editor (`Assets/Studio/Scripting`).
+
+- Every graph is checked before it is shared: known node types only (`NODE_TYPES`, kept in step with `ScriptLibrary.cs`), at most 200 nodes, 400 links, 40 comments, 32 variables and 48 KB, clean text, links to real ports, Give item limited to plain supplies and at most 5.
+- Building: anyone on a player server unless the owner limits it (`script_rules`); staff only on official servers unless `SCRIPTS_OFFICIAL=all`; never guests. Editing and removing: the object's owner, the server owner or staff. Objects must be placed near the player.
+- Player events (interact, enter, exit, hit) are numbered and relayed to everyone in the server, so every game runs the same script with the same random numbers. Events a script doesn't listen for are dropped; each player is rate limited.
+- Give item is granted only when the object's script has that exact node, at most 20 a minute per player and once every 2 s per node, and goes into the anti-cheat item ledger.
+- Objects are kept in the shared placed-object store (`placed.js`), which base building uses too. With `SUPABASE_SECRET` set they are written to Supabase (run `Supabase/placed.sql` once) every few seconds and on shutdown, and come back after a restart: official servers by id, player servers when the same owner creates a server with the same name again. Without it they stay in memory while the server runs.
+- Live state (doors, lamps, signs, colours, moved objects, script variables) is reported by the game of the player who has been in the server longest (`placed_state`) and sent to players who join later in `placed_world`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SCRIPT_OBJECTS_PER_PLAYER` | 30 | Objects one player may have in a server (staff are exempt) |
+| `SCRIPT_OBJECTS_PER_SERVER` | 200 | Objects in one server |
+| `SCRIPTS_OFFICIAL` | `staff` | `all` lets every account build on official servers |
+| `PLACED_FLUSH_MS` | 5000 | How often changed placed objects are written to Supabase |
+
+## Game content ids (ODHash)
+
+The game names its content (items, clothing, scenes, world cells and more) with ODHash ids: 64-bit xxHash64 values of a normalized name, sent as 16 lowercase hex characters in `h` fields. `odhash.js` computes the same hashes as the game and reads `odregistry.json`, which the Unity editor writes (Studio > ODHash > Rebuild Registry, or `ODHashBatch.Rebuild` in batch mode) with every networked entry, its aliases and its old integer id.
+
+- Ground items, chests, bags and death bags accept `{h}`, `{id}` or both. A hash must be a known entry flagged Networked and ClientPlaceable, and must agree with `id` when both are sent; anything else is refused. Every item the server sends out carries both, so old and new games can share a server.
+- Saves (`hi`, `hw`) may only name known networked items; an unknown hash is treated as a malformed message by the anti-cheat.
+- `hello` carries `reg` (the game's registry hash) and `rc` (its content version). A game whose content version is below the minimum is sent the same "update required" error as an old build (code 4002). `/health` reports `content`.
+- Hashes are identifiers, not security tokens: the server still checks ownership, reach and the item ledger.
+- With no `odregistry.json` the server behaves as before (old integer ids only).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ODHASH_REGISTRY` | `./odregistry.json` | Registry file written by the Unity editor |
+| `ODHASH_MIN_CONTENT` | 0 | Lowest game content version accepted (the registry's own minimum also applies) |

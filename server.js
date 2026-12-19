@@ -25,10 +25,13 @@ import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
 import { createCommunity } from "./community.js";
-import { createAntiCheat } from "./anticheat.js";
 import { createSky } from "./sky.js";
+import { createScripts } from "./scripts.js";
+import { createPlaced } from "./placed.js";
+import { createAntiCheat } from "./anticheat.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
 import { createUpdates, outdatedMessage } from "./updates.js";
+import * as odhash from "./odhash.js";
 
 const PORT = Number(process.env.PORT) || 10000;
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
@@ -92,7 +95,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             ...community.health() }));
+                             content: odhash.info(), ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -267,6 +270,19 @@ const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), r
                              kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
 const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac });
+// Player-made visual scripts: placed objects, graph checks, events, rewards (scripts.js).
+// Secret-key RPC that returns the result (placed objects). Throws when Supabase answers with an error.
+async function secretCall(fn, body) {
+  if (!SUPABASE_URL || !SUPABASE_SECRET) return null;
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+    method: "POST", headers: { apikey: SUPABASE_SECRET, authorization: `Bearer ${SUPABASE_SECRET}`, "content-type": "application/json" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error(`${fn}: ${res.status}`);
+  return res.status === 204 ? null : res.json();
+}
+// Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
+const placed = createPlaced({ secretCall, send, broadcast });
+const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
@@ -360,15 +376,25 @@ function despawnGhost(world, user, reason) {
   broadcast(world, { t: "leave", id: g.id });   // older games
 }
 
-function respawn(client) {
+// m.at picks the place: "spawn" (default), "bed" (their sleeping bag) or
+// "party" (next to a party member who is up). Too soon after a knockout, the
+// respawn waits until the short death time is over.
+function respawn(client, m = {}) {
   const world = servers.get(client.room);
   if (!world) return;
+  const wait = play.respawnWait(client);
+  if (wait > 0) {
+    clearTimeout(client.respawnTimer);
+    client.respawnTimer = setTimeout(() => { if (client.room === world.id) respawn(client, m); }, wait + 20);
+    return;
+  }
   const now = Date.now();
   if (now - (client.respawnAt || 0) < RESPAWN_MS) return;
   client.respawnAt = now;
   play.teleported(client);
-  placeAt(client, pickSpawn(world, client, { nearParty: false }), { o: client.state?.o });
+  placeAt(client, play.respawnSpot(client, world, m) || pickSpawn(world, client, { nearParty: false }), { o: client.state?.o });
   broadcast(world, { t: "spawn", reason: "respawn", entity: entity(client) });   // the player too: everyone sees the same place
+  play.respawned(client);
 }
 
 // Puts a signed-in player into a world. Returns an error message, or null.
@@ -590,7 +616,7 @@ function serverSettings(client, m) {
   if (Number.isInteger(m.max)) world.max = Math.max(world.players.size, 2, Math.min(ROOM_LIMIT, m.max));
   const title = m.name === undefined ? null : cleanTitle(m.name);
   if (title) world.name = title;
-  if (typeof m.pvp === "boolean") world.pvp = m.pvp;
+  if (typeof m.pvp === "boolean" && m.pvp !== world.pvp) { world.pvp = m.pvp; broadcast(world, { t: "pvp", pvp: world.pvp }); }   // combat (play.js)
   broadcast(world, { t: "server", server: info(world) });
   listChanged();
 }
@@ -742,6 +768,13 @@ wss.on("connection", (ws) => {
         send(ws, outdatedMessage(updates));
         return ws.close(4002, "Update required");
       }
+      // Game content (ODHash registry) too old for this server: same update path. odhash.js
+      const content = odhash.checkHello(m);
+      if (content.outdated) {
+        send(ws, { t: "error", msg: content.msg, update: true });
+        return ws.close(4002, "Update required");
+      }
+      client.content = content.compat;
       const user = await verify(m.token);
       if (ws.readyState !== ws.OPEN) return;
       if (!user) return fail(ws, "Your sign-in was not accepted. Sign in again.");
@@ -797,7 +830,7 @@ wss.on("connection", (ws) => {
         broadcast(servers.get(client.room), { t: "s", id: client.id, netId: client.netId, ...client.state }, client);
         break;
       }
-      case "respawn": return respawn(client);
+      case "respawn": return respawn(client, m);
       case "list": return sendList(client);
       case "create": return createServer(client, m);
       case "join": return joinServer(client, m);
@@ -825,6 +858,8 @@ wss.on("connection", (ws) => {
       case "party_kick": return kick(client, m.to);
       case "party_lead": return promote(client, m.to);
       default:
+        if (client.room && servers.has(client.room) && placed.handle(client, servers.get(client.room), m)) return;   // placed_hello, placed_state (placed.js)
+        if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         if (sky.handle(client, m)) return;   // sky_set, sky_get (sky.js)
         return play.handle(client, m);   // chat, ping, world items, chests, health, saves (play.js)
@@ -1162,6 +1197,7 @@ async function shutdown() {
   console.log("Shutting down");
   for (const c of byUser.values()) if (c.authed) send(c.ws, { t: "restart", seconds: 5, msg: "The server is restarting. You will be reconnected in a moment." });
   await play.saveAll().catch(() => {});
+  await placed.flushAll().catch(() => {});
   community.stop();
   sky.stop();
   setTimeout(() => {
