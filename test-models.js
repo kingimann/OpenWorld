@@ -17,7 +17,7 @@ assert(/broken/.test(checkModel(again(bytes.subarray(0, bytes.length - 3))).erro
 assert(/broken/.test(checkModel(again(Buffer.concat([bytes, Buffer.from([0])]))).error), "extra bytes are refused");
 const badName = Buffer.from(bytes); badName[2] = 0x3c;   // "<" in the model's name
 assert(/broken/.test(checkModel(again(badName)).error), "rich text in a name is refused");
-const v2 = Buffer.from(bytes); v2[0] = 2;
+const v2 = Buffer.from(bytes); v2[0] = 3;
 assert(/different game version/.test(checkModel(again(v2)).error), "a newer format is refused politely");
 assert(/too big/.test(checkModel("m1" + "A".repeat(MODEL_LIMITS.chars)).error), "oversized text is refused");
 
@@ -28,4 +28,11 @@ const tiny = Buffer.from([1, 1, 0x41, 1, 200, 200, 200, 60, 0, 0, 1, 0, 0, 3, 0,
 assert(/broken/.test(checkModel(again(tiny)).error), "a face with a missing corner is refused");
 tiny[tiny.length - 3] = 2;
 assert(!checkModel(again(tiny)).error, "the same triangle with real corners passes");
+// Version 2: the same triangle with one advanced material after the parts.
+const v2tri = Buffer.concat([Buffer.from([2]), tiny.subarray(1), Buffer.from([1, 0, 3, 0, 7, 7, 7])]);
+assert(/advanced materials/.test(checkModel(again(v2tri)).error), "advanced materials are refused when the server can't check them");
+assert(!checkModel(again(v2tri), { checkMaterial: (b) => (b.length === 3 ? { ok: true, image: null } : { error: "bad" }) }).error, "advanced materials pass when they check out");
+assert(/material in that model is broken/.test(checkModel(again(v2tri), { checkMaterial: () => ({ error: "bad colour" }) }).error), "a broken advanced material is refused");
+const r2 = checkModel(again(v2tri), { checkMaterial: () => ({ ok: true, image: "i0123456789abcdef" }) });
+assert(r2.images.length === 1, "pictures a material needs are reported so the server can require them");
 console.log("models: all checks passed");
