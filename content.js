@@ -31,13 +31,19 @@
 // Subscriptions: players follow servers and the game downloads their content at
 // launch, before ever joining (see subscriptions() below).
 //
+// Custom loading screens (loading.js): the manifest carries the server's screen
+// settings (loading) when it has its own, and its pictures ("ldef", served from
+// their pieces) and music come first in items. A server with a custom screen
+// sends the manifest even when there's nothing else to download.
+//
 // Messages (game -> server): content_ready {server}, content_cancel, content_subs {keys}.
 // (server -> game): content_manifest, content_subs {items: [{key, server, name, online, allowed, items, bytes, path, token}], again?}.
 
 import crypto from "node:crypto";
 import { allows } from "./perms.js";   // who may do what on each server (server permissions)
+import { pictureBytes, isCustom } from "./loading.js";   // custom loading screens: their pictures download first
 
-export const CONTENT_CATS = { mdef: "model", tdef: "texture", sdef: "sound" };
+export const CONTENT_CATS = { ldef: "loading", mdef: "model", tdef: "texture", sdef: "sound" };   // ldef first: the loading screen shows its pictures while the rest downloads
 export const KINDS = ["model", "texture", "sound"];
 const KIND_WORD = { model: "3D models", texture: "pictures and textures", sound: "sounds" };
 const TOKEN_MS = 30 * 60_000;
@@ -59,8 +65,10 @@ export function payloadOf(rec) {
 // The id every content kind uses: a letter and 16 hex of the SHA-256 of its bytes.
 export const idMatches = (rec, buf) => !!buf && rec.id.slice(1) === crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16);
 
-export function createContent({ servers, send, rank, placed, finish, mayView = null, secret = crypto.randomBytes(32) }) {
+export function createContent({ servers, send, rank, placed, finish, mayView = null, loadingOf = null, secret = crypto.randomBytes(32) }) {
   const worldOf = (id) => (typeof id === "string" ? servers.get(id) : null) || null;
+  // Loading pictures are kept in pieces (loading.js); everything else is one record.
+  const bytesOf = (world, rec) => (rec?.cat === "ldef" ? pictureBytes(placed, world, rec) : payloadOf(rec));
 
   // ---- Import rights: perms.js (flags import.model / import.texture / import.sound) ----
   function mayImport(c, world, kind) {
@@ -73,17 +81,25 @@ export function createContent({ servers, send, rank, placed, finish, mayView = n
     : `The server's owner hasn't allowed you to add ${KIND_WORD[kind]} here. Ask them to allow it in the server menu (N).`;
 
   // ---- Manifest and download tokens ----
+  // The loading screen's own pictures and music come first, so the game can
+  // show the server's screen while the rest downloads; loading pictures the
+  // screen doesn't use aren't sent at all.
   function manifest(world) {
     const items = [];
     let bytes = 0;
+    const screen = loadingOf ? loadingOf(world) : null;
+    const used = new Set(screen ? [...screen.pictures.map((p) => p.id), screen.logo, screen.music.replace(/^snd:/, "")].filter(Boolean) : []);
     for (const cat of Object.keys(CONTENT_CATS))
       for (const r of placed.list(world, cat)) {
-        const buf = payloadOf(r);
+        if (cat === "ldef" && !used.has(r.id)) continue;
+        const buf = bytesOf(world, r);
         if (!buf || !buf.length) continue;
-        items.push({ id: r.id, cat: r.cat, kind: CONTENT_CATS[r.cat], label: r.label || "", bytes: buf.length });
+        const item = { id: r.id, cat: r.cat, kind: CONTENT_CATS[r.cat], label: r.label || "", bytes: buf.length };
+        if (cat !== "ldef" && used.has(r.id)) items.unshift(item); else items.push(item);   // the loading music
         bytes += buf.length;
       }
-    return { items, bytes };
+    items.sort((a, b) => (b.cat === "ldef") - (a.cat === "ldef"));   // pictures, then music, then the rest (stable)
+    return { items, bytes, loading: screen };
   }
   const sign = (user, world, exp) => b64url(crypto.createHmac("sha256", secret).update(`${user}|${world}|${exp}`).digest()).slice(0, 32);
   function tokenFor(c, world) {
@@ -110,11 +126,12 @@ export function createContent({ servers, send, rank, placed, finish, mayView = n
     placed.ready(world).then(() => {
       if (c.contentPending !== pending || c.ws.readyState !== c.ws.OPEN) return;
       if (!servers.has(world.id)) { c.contentPending = null; return send(c.ws, { t: "join_failed", server: world.id, msg: "That server is no longer running." }); }
-      const { items, bytes } = manifest(world);
-      if (!items.length) { c.contentPending = null; c.contentHave = null; return finish(c, world, pending.m); }
+      const { items, bytes, loading } = manifest(world);
+      const custom = loading && isCustom(loading);   // a custom loading screen shows even with nothing to download
+      if (!items.length && !custom) { c.contentPending = null; c.contentHave = null; return finish(c, world, pending.m); }
       pending.ids = new Set(items.map((i) => i.id));
       send(c.ws, { t: "content_manifest", server: world.id, name: world.name, items, bytes,
-                   path: `/content/${encodeURIComponent(world.id)}/`, token: tokenFor(c, world) });
+                   path: `/content/${encodeURIComponent(world.id)}/`, token: tokenFor(c, world), ...(custom ? { loading } : {}) });
     }, (e) => console.error(`content: ${e?.message || e}`));
     return true;
   }
@@ -138,13 +155,13 @@ export function createContent({ servers, send, rank, placed, finish, mayView = n
     if (req.method !== "GET" && req.method !== "HEAD") return deny(405, "GET only");
     if (parts.length !== 3) return deny(404, "Not found");
     const worldId = decodeURIComponent(parts[1]), id = parts[2];
-    if (!/^[dis][0-9a-f]{16}$/.test(id)) return deny(404, "Not found");
+    if (!/^[dils][0-9a-f]{16}$/.test(id)) return deny(404, "Not found");
     if (!checkToken(url.searchParams.get("t"), worldId)) return deny(403, "Join the server first");
     const world = worldOf(worldId);
     if (!world) return deny(404, "No such server");
     const rec = placed.get(world, id);
     if (!rec || !CONTENT_CATS[rec.cat]) return deny(404, "Not found");
-    const buf = payloadOf(rec);
+    const buf = bytesOf(world, rec);
     if (!buf) return deny(404, "Not found");
     const head = { "content-type": "application/octet-stream", "accept-ranges": "bytes", etag: `"${rec.id}"`,
                    "cache-control": "private, max-age=31536000, immutable", "x-content-kind": CONTENT_CATS[rec.cat] };
@@ -202,5 +219,5 @@ export function createContent({ servers, send, rank, placed, finish, mayView = n
     return true;
   }
 
-  return { hold, handle, route, left, mayImport, refusal, manifest, checkToken };
+  return { hold, handle, route, left, mayImport, refusal, manifest, checkToken, tokenFor };
 }

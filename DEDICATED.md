@@ -160,7 +160,9 @@ Calls: `GET status | players | logs?after=n | bans | backup`, `POST kick {id | u
 `standalone/dist/` (Node single executable applications: the bundled server
 with Node built in; the Windows tray app is .NET Framework 4.8, built with the
 .NET SDK, which works on Linux too). Pushing a tag `server-v1.0.1` runs
-`.github/workflows/server-release.yml`, which builds and publishes the release.
+`.github/workflows/server-release.yml`, which builds both downloads and makes a
+**draft** release; publish it on the releases page. Pull requests that touch
+the server build them too and keep them as workflow artifacts for testing.
 Server releases are never marked *latest*, because the game's updater reads
 `releases/latest/download/manifest.json`. The tray app shows *Update
 available* when a newer `server-v…` release exists.

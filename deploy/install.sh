@@ -138,6 +138,8 @@ EnvironmentFile=$ENVFILE
 ExecStart=$START
 Restart=always
 RestartSec=3
+# exit 3: stopped on purpose from the dashboard
+RestartPreventExitStatus=3
 TimeoutStopSec=15
 NoNewPrivileges=true
 ProtectSystem=strict
