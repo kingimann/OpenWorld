@@ -101,9 +101,10 @@ olly.drop(isSky);
 olly.say({ t: "sky_set", time: 21, weather: "rain" });
 const bs = await ben.next((m) => isSky(m) && m.blend === 8);
 const ob = await olly.next((m) => isSky(m) && m.blend === 8);
-assert(Math.abs(bs.time - 21 * 3600) < 5 && bs.weather === "rain" && bs.blend === 8 && ob.weather === "rain", "the owner sets time and weather and everyone in the server sees it");
+// Game time runs 30x real time (48-minute days), so allow ~4 real seconds of delivery lag under load.
+assert(Math.abs(bs.time - 21 * 3600) < 120 && bs.weather === "rain" && bs.blend === 8 && ob.weather === "rain", "the owner sets time and weather and everyone in the server sees it");
 assert(!!(await olly.next(notice(/^Set Olly's Isle to 21:00, rain\.$/))), "the owner gets a short summary");
-assert(await ann.none((m) => isSky(m) && m.weather === "rain" && Math.abs(m.time - 21 * 3600) < 5), "other servers are unaffected");
+assert(await ann.none((m) => isSky(m) && m.weather === "rain" && Math.abs(m.time - 21 * 3600) < 120), "other servers are unaffected");
 ben.say({ t: "sky_set", weather: "clear" });
 assert(!!(await ben.next(notice(/Only staff or the server owner/))), "a guest in the owner's server can't change it");
 
