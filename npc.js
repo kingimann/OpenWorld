@@ -7,6 +7,11 @@
 // and reports where it is (npc_state); everyone else shows those reports. A
 // released NPC goes back to its route at phase `ph` (seconds).
 //
+// Weapons from the weapon slots hit NPCs with k 10 (melee) or 11 (shot) and
+// w (weapon-table.js). With weapons.js wired in (ctx.weaponHit) the drawn
+// weapon, swing time, the shot and its pellets and the range are checked
+// there, the same as for players; without it only melee weapons count.
+//
 // The server keeps health (npc_hit, npc_down, and npc_up after
 // NPC_RESPAWN_SECONDS) and checks the owner's reports: speed, and range and
 // timing of the NPC's blows on players (npc_strike, applied like PvP hits but
@@ -22,6 +27,8 @@ const IDLE_MS = 10 * 60_000;        // untouched, healthy, free records are forg
 const STRIKE_MS = 600;
 const STATES_PER_SECOND = 12;       // npc_state reports per client, all NPCs together
 
+import { K_MELEE, K_SHOT, weaponById, plainMelee } from "./weapon-table.js";
+
 const ID = /^[\w\-/.:]+$/;
 const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
 const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
@@ -33,6 +40,7 @@ const pos = (m) => ({ x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: rou
 
 export function createNpcs(ctx) {
   const { servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE } = ctx;
+  const weaponHit = ctx.weaponHit || null;   // weapons.js check(client, m, metres, what), when the server has it
 
   // Per-world records: id -> {id, hp, max, down, downAt, upAt, owner, ph, x, y, z, h, seenAt, strikeAt}
   // (plus ownedAt and touchAt, kept for ownership and clean-up).
@@ -147,18 +155,30 @@ export function createNpcs(ctx) {
   function hit(client, m) {
     const [world, npcs, id] = find(client, m);
     if (!world || (client.hp ?? 100) <= 0) return;
-    const k = int(m.k, 0, 2, 0);
+    const armed = m.k === K_MELEE || m.k === K_SHOT;
+    const k = armed ? m.k : int(m.k, 0, 2, 0);
     let rec = npcs.get(id);
     if (rec?.down) return;
     const now = Date.now();
-    if (now - (client.hitAt || 0) < 450) return ac.rate(client, "hitting faster than a swing");
-    if (rec && client.state && now - rec.seenAt < SEEN_MS && !ac.reach(client, "hitting an npc", dist(client.state, rec), HIT_RANGE[k] + 1.5)) return;
+    const known = rec && client.state && now - rec.seenAt < SEEN_MS;
+    let dmg;
+    if (armed) {
+      // The weapon check does its own timing and range (0 m when the NPC's position is stale).
+      const metres = known ? dist(client.state, rec) : 0;
+      if (weaponHit) dmg = weaponHit(client, m, metres, "an npc")?.dmg || 0;
+      else dmg = m.k === K_MELEE ? plainMelee(client, weaponById(String(m.w || "")), metres, ac, "hitting an npc") : 0;
+      if (!dmg) return;
+    } else {
+      if (now - (client.hitAt || 0) < 450) return ac.rate(client, "hitting faster than a swing");
+      if (known && !ac.reach(client, "hitting an npc", dist(client.state, rec), HIT_RANGE[k] + 1.5)) return;
+      dmg = HIT_DAMAGE[k];
+    }
     rec = rec || create(npcs, id, m.max);
     if (!rec) return;
-    client.hitAt = now;
+    if (!armed) client.hitAt = now;
     touch(client);
     rec.touchAt = now;
-    rec.hp = Math.max(0, rec.hp - HIT_DAMAGE[k]);
+    rec.hp = Math.max(0, rec.hp - dmg);
     broadcast(world, { t: "npc_hp", id, hp: rec.hp, max: rec.max, by: client.id, k });
     if (rec.hp <= 0) {
       rec.down = true;

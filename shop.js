@@ -20,6 +20,7 @@
 // in step.
 
 import { readFileSync } from "node:fs";
+import { isItem } from "./weapon-table.js";
 
 const CELL = 64;                     // StudioCityGen.Cs
 const REACH = 4.5;                   // metres from the shopkeeper
@@ -29,7 +30,7 @@ const MAX_LINES = 12;
 const MOST_OF_ONE = 20;
 const TRADES_PER_MINUTE = 30;
 const GAP_MS = 250;
-const ITEM_MAX = 15;                 // the hatchet (16) is never traded
+// Items 1-27 can be traded (ammo 17-20 and weapons 21-27 too); the hatchet (16) never (weapon-table.js isItem).
 const KEEPER = /^(-?\d{1,6})_(-?\d{1,6})\/k(\d{1,2})$/;
 
 export function loadShops(path = new URL("./shops.json", import.meta.url)) {
@@ -39,7 +40,7 @@ export function loadShops(path = new URL("./shops.json", import.meta.url)) {
     out.start = clampInt(file?.start, 0, MAX_COINS, 25);
     for (const p of Array.isArray(file?.items) ? file.items : []) {
       const id = Number(p?.id);
-      if (!Number.isInteger(id) || id < 1 || id > ITEM_MAX) continue;
+      if (!isItem(id)) continue;
       out.prices.set(id, { buy: clampInt(p.buy, 0, 100_000, 0), sell: clampInt(p.sell, 0, 100_000, 0) });
     }
     for (const s of Array.isArray(file?.shops) ? file.shops : []) {
@@ -86,7 +87,7 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     const out = new Map();
     for (let i = 0; i < list.length; i += 2) {
       const id = list[i], n = list[i + 1];
-      if (!Number.isInteger(id) || id < 1 || id > ITEM_MAX || !Number.isInteger(n) || n < 1 || n > 999) return null;
+      if (!isItem(id) || !Number.isInteger(n) || n < 1 || n > 999) return null;
       out.set(id, (out.get(id) || 0) + n);
     }
     return out;
