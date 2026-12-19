@@ -14,10 +14,18 @@
 //     node, with per-player rate limits, and records them in the anti-cheat
 //     item ledger so saves accept them.
 //
+// Objects live in the shared placed-object store (placed.js, cat "script",
+// data = graph JSON, state = live state reported by the keeper's game), so
+// they come back after a restart and late joiners see doors, lamps and moved
+// objects as they are now.
+//
 // Messages (game -> server): script_hello, script_place, script_update,
 // script_remove, script_event, script_give, script_rules.
-// (server -> game): script_world, script_thing, script_gone, script_fire,
-// script_given, script_error, script_rules.
+// (server -> game): script_world (rules), placed_world (objects, placed.js),
+// script_thing, script_gone, script_fire, script_given, script_error,
+// script_rules, placed_state.
+
+import { randomBytes } from "node:crypto";
 
 export const NODE_TYPES = {
   // Keep in step with ScriptLibrary.cs: type -> [inputs, outputs]
@@ -118,16 +126,27 @@ export function checkGraph(raw) {
   return { graph: JSON.stringify(graph), parsed: graph };
 }
 
-export function createScripts({ servers, send, broadcast, rank, ac }) {
-  let nextId = 1;
+export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
+  const CAT = "script";
 
+  // Per-world script state. Objects are placed-store records (cat "script");
+  // `things` is a live view of them by id.
   function stateOf(world) {
-    if (!world.scripts) world.scripts = { things: new Map(), everyone: true, seq: 0 };
+    if (!world.scripts) world.scripts = { seq: 0, things: { get: (id) => thingOf(world, id), get size() { return placed.list(world, CAT).length; }, values: () => placed.list(world, CAT).map(asThing) } };
     return world.scripts;
   }
+  const everyone = (world) => placed.meta(world, "scripts.everyone") !== false;
+  const asThing = (r) => ({ id: r.id, kind: r.kind, label: r.label, owner: r.owner, ownerName: r.ownerName, x: r.x, y: r.y, z: r.z, ry: r.ry, graph: r.data, state: r.state });
+  function thingOf(world, id) {
+    const r = placed.get(world, id);
+    return r && r.cat === CAT ? asThing(r) : null;
+  }
+  const store = (world, t) => placed.put(world, { id: t.id, cat: CAT, kind: t.kind, owner: t.owner, ownerName: t.ownerName, label: t.label,
+                                                  x: t.x, y: t.y, z: t.z, ry: t.ry, data: t.graph || "", state: t.state || "" });
+  const newId = () => "t" + randomBytes(4).toString("hex");
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "script_error", msg });
-  const wire = (t) => ({ id: t.id, kind: t.kind, label: t.label, owner: t.owner, ownerName: t.ownerName, x: t.x, y: t.y, z: t.z, ry: t.ry, graph: t.graph });
+  const wire = (t) => ({ id: t.id, kind: t.kind, label: t.label, owner: t.owner, ownerName: t.ownerName, x: t.x, y: t.y, z: t.z, ry: t.ry, graph: t.graph, state: t.state || "" });
 
   // A small token bucket per player and kind of message.
   function allowed(c, kind, perSecond, burst) {
@@ -144,7 +163,7 @@ export function createScripts({ servers, send, broadcast, rank, ac }) {
     if (c.guest) return false;
     if (rank(c) >= 1) return true;
     if (world.official) return OFFICIAL_BUILD === "all";
-    return world.owner === c.user || stateOf(world).everyone;
+    return world.owner === c.user || everyone(world);
   }
   const canEdit = (c, world, t) => !c.guest && (t.owner === c.user || world.owner === c.user || rank(c) >= 1);
 
@@ -158,8 +177,8 @@ export function createScripts({ servers, send, broadcast, rank, ac }) {
   function hello(c) {
     const world = worldOf(c);
     if (!world) return;
-    const s = stateOf(world);
-    send(c.ws, { t: "script_world", things: [...s.things.values()].map(wire), everyone: s.everyone, official: !!world.official });
+    send(c.ws, { t: "script_world", everyone: everyone(world), official: !!world.official });
+    placed.snapshot(c, world);   // every placed object, scripts included (placed.js)
   }
 
   function place(c, m) {
@@ -178,9 +197,9 @@ export function createScripts({ servers, send, broadcast, rank, ac }) {
     if (!near(c, x, y, z)) return error(c, "Place objects close to you.");
     const checked = checkGraph(typeof m.graph === "string" ? m.graph : "");
     if (checked.error) return error(c, checked.error);
-    const t = { id: "t" + nextId++, kind, label: text(m.label, LIMITS.name) || kind, owner: c.user, ownerName: c.name || "",
+    const t = { id: newId(), kind, label: text(m.label, LIMITS.name) || kind, owner: c.user, ownerName: c.name || "",
                 x: round(x), y: round(y), z: round(z), ry: round(((num(m.ry, 1e6) % 360) + 360) % 360), graph: checked.graph || starter(kind) };
-    s.things.set(t.id, t);
+    store(world, t);
     broadcast(world, { t: "script_thing", thing: wire(t) });
   }
 
@@ -203,6 +222,8 @@ export function createScripts({ servers, send, broadcast, rank, ac }) {
     if (Number.isFinite(m.ry)) t.ry = round(((m.ry % 360) + 360) % 360);
     if (typeof m.label === "string") t.label = text(m.label, LIMITS.name) || t.kind;
     t.graph = graph;
+    t.state = "";   // edited: start fresh
+    store(world, t);
     broadcast(world, { t: "script_thing", thing: wire(t) });
   }
 
@@ -212,7 +233,7 @@ export function createScripts({ servers, send, broadcast, rank, ac }) {
     const t = s && s.things.get(m.id);
     if (!t) return;
     if (!canEdit(c, world, t)) return error(c, "Only the owner, the server owner or staff can remove this.");
-    s.things.delete(t.id);
+    placed.drop(world, t.id);
     broadcast(world, { t: "script_gone", id: t.id });
   }
 
@@ -260,12 +281,19 @@ export function createScripts({ servers, send, broadcast, rank, ac }) {
     const world = worldOf(c);
     if (!world || world.official) return;
     if (world.owner !== c.user && rank(c) < 2) return error(c, "Only the server owner can change who builds.");
-    const s = stateOf(world);
-    s.everyone = m.everyone !== false;
-    broadcast(world, { t: "script_rules", everyone: s.everyone });
+    const on = placed.meta(world, "scripts.everyone", m.everyone !== false);
+    broadcast(world, { t: "script_rules", everyone: on });
   }
 
+  // Every message waits for the world's saved objects to be loaded first.
   function handle(c, m) {
+    if (typeof m.t !== "string" || !m.t.startsWith("script_")) return false;
+    const world = worldOf(c);
+    if (!world) return true;
+    if (!world.placedLoaded) { placed.ready(world).then(() => { if (c.room === world.id) run(c, m); }); return true; }
+    return run(c, m);
+  }
+  function run(c, m) {
     switch (m.t) {
       case "script_hello": hello(c); return true;
       case "script_place": place(c, m); return true;

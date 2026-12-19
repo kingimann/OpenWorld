@@ -34,10 +34,12 @@ The server runs the server list and every server (world) in memory: players sign
 - Building: anyone on a player server unless the owner limits it (`script_rules`); staff only on official servers unless `SCRIPTS_OFFICIAL=all`; never guests. Editing and removing: the object's owner, the server owner or staff. Objects must be placed near the player.
 - Player events (interact, enter, exit, hit) are numbered and relayed to everyone in the server, so every game runs the same script with the same random numbers. Events a script doesn't listen for are dropped; each player is rate limited.
 - Give item is granted only when the object's script has that exact node, at most 20 a minute per player and once every 2 s per node, and goes into the anti-cheat item ledger.
-- Objects live in memory with their server and are gone after a restart.
+- Objects are kept in the shared placed-object store (`placed.js`), which base building uses too. With `SUPABASE_SECRET` set they are written to Supabase (run `Supabase/placed.sql` once) every few seconds and on shutdown, and come back after a restart: official servers by id, player servers when the same owner creates a server with the same name again. Without it they stay in memory while the server runs.
+- Live state (doors, lamps, signs, colours, moved objects, script variables) is reported by the game of the player who has been in the server longest (`placed_state`) and sent to players who join later in `placed_world`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SCRIPT_OBJECTS_PER_PLAYER` | 30 | Objects one player may have in a server (staff are exempt) |
 | `SCRIPT_OBJECTS_PER_SERVER` | 200 | Objects in one server |
 | `SCRIPTS_OFFICIAL` | `staff` | `all` lets every account build on official servers |
+| `PLACED_FLUSH_MS` | 5000 | How often changed placed objects are written to Supabase |

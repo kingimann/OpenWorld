@@ -25,6 +25,7 @@ import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
 import { createScripts } from "./scripts.js";
+import { createPlaced } from "./placed.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
@@ -269,7 +270,18 @@ const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), r
 const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac });
 // Player-made visual scripts: placed objects, graph checks, events, rewards (scripts.js).
-const scripts = createScripts({ servers, send, broadcast, rank, ac });
+// Secret-key RPC that returns the result (placed objects). Throws when Supabase answers with an error.
+async function secretCall(fn, body) {
+  if (!SUPABASE_URL || !SUPABASE_SECRET) return null;
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+    method: "POST", headers: { apikey: SUPABASE_SECRET, authorization: `Bearer ${SUPABASE_SECRET}`, "content-type": "application/json" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error(`${fn}: ${res.status}`);
+  return res.status === 204 ? null : res.json();
+}
+// Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
+const placed = createPlaced({ secretCall, send, broadcast });
+const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 
@@ -826,6 +838,7 @@ wss.on("connection", (ws) => {
       case "party_kick": return kick(client, m.to);
       case "party_lead": return promote(client, m.to);
       default:
+        if (client.room && servers.has(client.room) && placed.handle(client, servers.get(client.room), m)) return;   // placed_hello, placed_state (placed.js)
         if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         return play.handle(client, m);   // chat, ping, world items, chests, health, saves (play.js)
@@ -1163,6 +1176,7 @@ async function shutdown() {
   console.log("Shutting down");
   for (const c of byUser.values()) if (c.authed) send(c.ws, { t: "restart", seconds: 5, msg: "The server is restarting. You will be reconnected in a moment." });
   await play.saveAll().catch(() => {});
+  await placed.flushAll().catch(() => {});
   community.stop();
   setTimeout(() => {
     for (const ws of wss.clients) ws.close(1012, "Server restarting");

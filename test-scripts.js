@@ -1,5 +1,7 @@
 // Local checks for scripts.js: graph checks, who may build and edit, event
-// relay with shared sequence numbers, Give item rewards and their limits.
+// relay with shared sequence numbers, Give item rewards and their limits,
+// live object state for late joiners and keeping objects across a restart
+// (placed.js with a stand-in Supabase).
 import { spawn } from "node:child_process";
 import http from "node:http";
 import WebSocket from "ws";
@@ -32,10 +34,21 @@ assert(/valid/.test(checkGraph("{not json").error), "text that isn't JSON is ref
 assert(checkGraph("").graph === "", "an empty script is allowed");
 
 // ---- Stand-in Supabase: Sam (player) and Mo (moderator) ----
+const saved = new Map();   // stand-in placed_objects: world key -> Map id -> row
 const mock = http.createServer(async (req, res) => {
   const reply = (code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
-  for await (const _ of req);
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
   const auth = (req.headers.authorization || "").replace("Bearer ", "");
+  if (auth === "sk-test") {
+    const b = raw ? JSON.parse(raw) : {};
+    const rows = saved.get(b.p_world) || new Map();
+    saved.set(b.p_world, rows);
+    if (req.url === "/rest/v1/rpc/load_placed") return reply(200, [...rows.values()]);
+    if (req.url === "/rest/v1/rpc/save_placed") { for (const i of b.p_items) rows.set(i.id, { ...i, owner_name: i.ownerName }); return reply(200, b.p_items.length); }
+    if (req.url === "/rest/v1/rpc/remove_placed") { for (const id of b.p_ids) rows.delete(id); return reply(200, b.p_ids.length); }
+    return reply(200, null);
+  }
   const who = auth === "tok-sam" ? "sam" : auth === "tok-mo" ? "mo" : null;
   if (!who) return reply(401, { msg: "bad token" });
   if (req.url === "/auth/v1/user") return reply(200, { id: who === "mo" ? "00000000-0000-0000-0000-0000000000b2" : "00000000-0000-0000-0000-0000000000a1", email: "x@x.com", user_metadata: { username: who } });
@@ -46,11 +59,17 @@ const mock = http.createServer(async (req, res) => {
   reply(200, null);
 });
 await new Promise((ok) => mock.listen(0, "127.0.0.1", ok));
-const PORT = 23000 + Math.floor(Math.random() * 1000);
-const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT), ALLOW_GUESTS: "1", SUPABASE_URL: `http://127.0.0.1:${mock.address().port}`, SUPABASE_KEY: "k" },
-                                                     stdio: ["ignore", "pipe", "inherit"] });
-procs.push(proc);
-await new Promise((ok) => proc.stdout.on("data", (d) => { if (String(d).includes("Listening")) ok(); }));
+let PORT = 0;
+async function start() {
+  PORT = 23000 + Math.floor(Math.random() * 1000);
+  const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT), ALLOW_GUESTS: "1", SUPABASE_URL: `http://127.0.0.1:${mock.address().port}`, SUPABASE_KEY: "k",
+                                                               SUPABASE_SECRET: "sk-test", PLACED_FLUSH_MS: "200" },
+                                                       stdio: ["ignore", "pipe", "inherit"] });
+  procs.push(proc);
+  await new Promise((ok) => proc.stdout.on("data", (d) => { if (String(d).includes("Listening")) ok(); }));
+  return proc;
+}
+const first = await start();
 
 function client(first) {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
@@ -83,7 +102,8 @@ await mo.next((m) => m.t === "welcome");
 
 sam.say({ t: "script_hello" });
 const world = await sam.next((m) => m.t === "script_world");
-assert(world.things.length === 0 && world.everyone === true && world.official === false, "a new server starts with no objects and everyone may build");
+const empty = await sam.next((m) => m.t === "placed_world");
+assert(empty.items.length === 0 && world.everyone === true && world.official === false, "a new server starts with no objects and everyone may build");
 
 gus.say({ t: "script_place", kind: "Crate", x: gusIn.spawn.x, y: gusIn.spawn.y, z: gusIn.spawn.z, ry: 0 });
 const crate = await sam.next((m) => m.t === "script_thing");
@@ -138,12 +158,25 @@ assert((await mo.next((m) => m.t === "script_gone")).id === id, "the owner can r
 const late = client({ t: "hello", token: "guest:Luna", v: 2 });
 await late.next((m) => m.t === "lobby");
 sam.say({ t: "script_place", kind: "Lamp", x: at.x, y: at.y, z: at.z + 1, ry: 0 });
-await sam.next((m) => m.t === "script_thing");
+const lamp = (await sam.next((m) => m.t === "script_thing" && m.thing.kind === "Lamp")).thing;
+assert(/^t[0-9a-f]{8}$/.test(lamp.id), "object ids are random, so they don't clash after a restart");
+
+// Live state: only the keeper (longest in the server, here Sam) reports it.
+gus.say({ t: "placed_state", id: lamp.id, state: JSON.stringify({ l: 1, c: "Red" }) });
+assert(await mo.none((m) => m.t === "placed_state"), "live state from a player who isn't the keeper is ignored");
+sam.say({ t: "placed_state", id: lamp.id, state: "not json" });
+assert(await mo.none((m) => m.t === "placed_state"), "live state that isn't JSON is ignored");
+sam.say({ t: "placed_state", id: lamp.id, state: JSON.stringify({ l: 0, c: "Blue" }) });
+const lampState = await mo.next((m) => m.t === "placed_state");
+assert(lampState.id === lamp.id && JSON.parse(lampState.state).c === "Blue", "the keeper's live state reaches the others");
+
 late.say({ t: "join", server: made.server.id });
 await late.next((m) => m.t === "welcome");
 late.say({ t: "script_hello" });
 const lateWorld = await late.next((m) => m.t === "script_world");
-assert(lateWorld.things.length === 2 && lateWorld.things.some((t) => t.kind === "Lamp") && lateWorld.everyone === false, "a player who joins later gets the objects and rules");
+const lateItems = (await late.next((m) => m.t === "placed_world")).items;
+const lateLamp = lateItems.find((t) => t.id === lamp.id);
+assert(lateItems.length === 2 && lateLamp && JSON.parse(lateLamp.state).l === 0 && lateWorld.everyone === false, "a player who joins later gets the objects, their current state and the rules");
 
 // Official servers: staff only by default.
 sam.say({ t: "leave_server" });
@@ -152,6 +185,28 @@ sam.say({ t: "join", server: "courtyard" });
 const official = await sam.next((m) => m.t === "welcome");
 sam.say({ t: "script_place", kind: "Block", x: official.spawn.x, y: official.spawn.y, z: official.spawn.z, ry: 0 });
 assert(/official servers/.test((await sam.next((m) => m.t === "script_error")).msg), "players can't build on official servers");
+
+// Restart: the objects (with state and rules) come back from Supabase when
+// Sam creates a server with the same name again.
+await pause(600);   // let the batched write go out
+const key = [...saved.keys()].find((k) => k.startsWith("p:"));
+assert(key && saved.get(key).size === 3 && [...saved.get(key).values()].some((r) => r.cat === "meta"), "placed objects and rules are written to Supabase");
+first.kill("SIGKILL");
+await start();
+const sam2 = client({ t: "hello", token: "tok-sam", v: 2 });
+await sam2.next((m) => m.t === "lobby");
+sam2.say({ t: "create", name: "Sam's workshop", max: 8, access: "public" });
+await sam2.next((m) => m.t === "welcome");
+sam2.say({ t: "script_hello" });
+const backRules = await sam2.next((m) => m.t === "script_world");
+const back = (await sam2.next((m) => m.t === "placed_world")).items;
+const backLamp = back.find((t) => t.id === lamp.id);
+assert(back.length === 2 && backLamp && backLamp.kind === "Lamp" && JSON.parse(backLamp.state).c === "Blue" && backRules.everyone === false,
+       "after a restart the server's objects, their state and its rules come back");
+sam2.say({ t: "script_remove", id: lamp.id });
+await sam2.next((m) => m.t === "script_gone");
+await pause(600);
+assert(!saved.get(key).has(lamp.id), "removing an object removes it from Supabase too");
 
 for (const p of procs) p.kill("SIGKILL");
 mock.close();
