@@ -18,6 +18,11 @@ const roles = { [ID.owen]: "owner", [ID.moe]: "moderator" };
 const bans = { [ID.bea]: { reason: "griefing", until: null } };
 const idByName = (n) => Object.keys(names).find((k) => names[k].toLowerCase() === String(n).toLowerCase());
 const friends = new Set([`${ID.alice}|${ID.dan}`, `${ID.dan}|${ID.alice}`, `${ID.fay}|${ID.gil}`, `${ID.gil}|${ID.fay}`]);
+// Spawn and identity checks use their own three accounts.
+Object.assign(ID, { sam: "00000000-0000-0000-0000-000000000031", tia: "00000000-0000-0000-0000-000000000032", uma: "00000000-0000-0000-0000-000000000033" });
+Object.assign(tokens, { "tok-sam": ID.sam, "tok-sam-2": ID.sam, "tok-tia": ID.tia, "tok-uma": ID.uma });
+Object.assign(names, { [ID.sam]: "Sam", [ID.tia]: "Tia", [ID.uma]: "Uma" });
+
 // Username sign-in: login_email needs the secret key; two accounts, one unconfirmed.
 const emails = { iman: "iman@x.com", newbie: "newbie@x.com" };
 function mockAuth(req, res, reply) {
@@ -36,6 +41,7 @@ function mockAuth(req, res, reply) {
     reply(400, { error_code: "invalid_credentials", msg: "Invalid login credentials" });
   });
 }
+const blocked = new Set();   // "blocker|blocked"
 const mock = http.createServer(async (req, res) => {
   const reply = (code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
   if (req.url === "/rest/v1/rpc/login_email" || req.url.startsWith("/auth/v1/token")) return mockAuth(req, res, reply);
@@ -60,6 +66,7 @@ const mock = http.createServer(async (req, res) => {
     roles[target] = body.new_role;
     return reply(200, [{ user_id: target, username: names[target], display_name: names[target], role: body.new_role }]);
   }
+  if (req.url === "/rest/v1/rpc/blocked_ids") return reply(200, Object.values(ID).filter((o) => blocked.has(`${who}|${o}`)));
   if (req.url === "/rest/v1/rpc/friend_ids") return reply(200, Object.values(ID).filter((o) => friends.has(`${who}|${o}`)));
   reply(404, {});
 });
@@ -67,7 +74,7 @@ await new Promise((ok) => mock.listen(0, "127.0.0.1", ok));
 const SUPA = `http://127.0.0.1:${mock.address().port}`;
 
 const PORT = 18080 + Math.floor(Math.random() * 1000);
-const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT), ALLOW_GUESTS: "1", SUPABASE_URL: SUPA, SUPABASE_KEY: "test-key", SUPABASE_SECRET: "test-secret", PARTY_LIMIT: "3" }, stdio: ["ignore", "pipe", "inherit"] });
+const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT), ALLOW_GUESTS: "1", SUPABASE_URL: SUPA, SUPABASE_KEY: "test-key", SUPABASE_SECRET: "test-secret", PARTY_LIMIT: "3", REJOIN_GRACE_MS: "1500" }, stdio: ["ignore", "pipe", "inherit"] });
 await new Promise((ok) => proc.stdout.on("data", (d) => { if (String(d).includes("Listening")) ok(); }));
 
 const url = `ws://127.0.0.1:${PORT}/ws`;
@@ -97,7 +104,7 @@ const b = client({ t: "hello", token: "guest:Bob", room: "courtyard", x: 3, y: 0
 const wb = await b.next((m) => m.t === "welcome");
 assert(wb.players.length === 1 && wb.players[0].name === "Alicia" && wb.players[0].o === 1 && wb.players[0].user === wa.user, "second player sees the first with outfit and user id");
 const join = await a.next((m) => m.t === "join");
-assert(join.name === "Bob" && join.x === 3 && join.user === wb.user, "first player told about the join");
+assert(join.name === "Bob" && join.user === wb.user && join.x === wb.spawn.x, "first player told about the join, at the server-picked spawn");
 
 b.say({ t: "s", x: 5.123456, y: 0, z: 6, vx: 1, vz: 0, h: 45, yw: 40, mx: 0, my: 1, f: 1 | 4, r: 4, o: 2 });
 const s = await a.next((m) => m.t === "s");
@@ -223,6 +230,44 @@ assert(after.leader !== ID.alice, "when the leader leaves, another member leads"
 dan.say({ t: "token", token: "tok-erin" });
 await pause(200);
 
+// ---- Blocking ----
+// Dan leads a party of Dan and Erin, both in the lake. Erin blocks Dan.
+assert(after.leader === ID.dan && after.members.some((x) => x.user === ID.erin), "Dan leads Erin before the block");
+blocked.add(`${ID.erin}|${ID.dan}`);
+erin.drain(); dan.drain();
+erin.say({ t: "blocks", with: ID.dan });
+const split = await erin.next((m) => m.t === "party" && m.id === null);
+assert(split, "blocking someone in your party (not as leader) leaves it");
+await dan.next((m) => m.t === "party" && m.id === null);
+dan.say({ t: "party_invite", to: ID.erin });
+const refused = await dan.next((m) => m.t === "notice" && /can't invite/.test(m.msg));
+assert(refused, "a blocked player cannot invite the player who blocked them");
+erin.say({ t: "party_invite", to: ID.dan });
+const unblockFirst = await erin.next((m) => m.t === "notice" && /Unblock/.test(m.msg));
+assert(unblockFirst, "the blocker is told to unblock first");
+blocked.delete(`${ID.erin}|${ID.dan}`);
+erin.say({ t: "blocks", with: ID.dan });
+await pause(300);
+erin.say({ t: "party_invite", to: ID.dan });
+const ok2 = await dan.next((m) => m.t === "invite" && m.from === ID.erin);
+assert(ok2, "unblocking allows invites again");
+erin.say({ t: "party_cancel", to: ID.dan });
+const un = await dan.next((m) => m.t === "uninvite");
+assert(un.party === ok2.party, "a sent invite can be taken back");
+
+// Pending invites show in the party.
+al2.drain("party");
+al2.say({ t: "party_invite", to: wg.user });
+const pend = await al2.next((m) => m.t === "party" && m.invited?.length === 1);
+assert(pend.invited[0].name === "Gus" && pend.invited[0].seconds > 50 && pend.members.length === 1, "the party lists invites still waiting");
+al2.say({ t: "party_invite", to: wg.user });
+const twice = await al2.next((m) => m.t === "notice" && /already has an invite/.test(m.msg));
+assert(twice, "inviting twice is refused while the first invite waits");
+al2.say({ t: "party_cancel", to: wg.user });
+await gb.next((m) => m.t === "uninvite");
+const ended = await al2.next((m) => m.t === "party" && m.id === null);
+assert(ended, "taking back the only invite ends a party of one");
+
 
 // ---- Server list ----
 const h1 = client({ t: "hello", token: "guest:Hana" });
@@ -321,6 +366,10 @@ fay.say({ t: "create", name: "Fay and Gil", max: 4, password: "secret" });
 await fay.next((m) => m.t === "welcome");
 const fol = await gil.next((m) => m.t === "follow");
 assert(fol.leader === "Fay" && fol.name === "Fay and Gil", "party members are told to follow the leader");
+gil.say({ t: "list" });
+const gl = await gil.next((m) => m.t === "servers" && m.servers.some((x) => x.id === fol.server));
+const fr = gl.servers.find((x) => x.id === fol.server);
+assert(fr.friends === 1 && fr.friendNames.length === 1 && fr.friendNames[0] === "Fay" && gl.servers[0].id === "courtyard", "the list names friends inside each server");
 gil.say({ t: "join", server: fol.server });
 const gin = await gil.next((m) => m.t === "welcome");
 assert(gin.players.some((x) => x.name === "Fay"), "a following member joins without the password");
@@ -396,6 +445,55 @@ for (const x of [owen, moe, bea, again]) x.ws.close();
 
 const health = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json();
 assert(health.ok && health.parties >= 1 && health.servers >= 1, "health endpoint counts parties and servers");
+
+// ---- Spawning and identity ----
+const spread = (p, q) => Math.hypot(p.x - q.x, p.z - q.z);
+const sam = client({ t: "hello", token: "tok-sam", room: "spawnyard", user: ID.tia, netId: 99, id: "fake", x: 40, y: 0, z: 40 });
+const ws1 = await sam.next((m) => m.t === "welcome");
+assert(ws1.user === ID.sam && ws1.yourNetId === 1 && ws1.snapshot.length === 0, "identity and netId come from the server, not the hello");
+assert(spread(ws1.spawn, { x: 40, z: 40 }) > 30, "the server picks the spawn point, not the client");
+const tia = client({ t: "hello", token: "tok-tia", room: "spawnyard", o: 2 });
+const wt = await tia.next((m) => m.t === "welcome");
+const seenTia = await sam.next((m) => m.t === "spawn" && m.entity.user === ID.tia);
+assert(wt.yourNetId === 2 && seenTia.reason === "join" && seenTia.entity.netId === 2 && seenTia.entity.o === 2, "a new player spawns for the others with netId and outfit");
+assert(wt.snapshot.length === 1 && wt.snapshot[0].netId === 1 && wt.snapshot[0].user === ID.sam && wt.snapshot[0].x === ws1.spawn.x, "a late joiner gets a snapshot of everyone already there");
+assert(spread(ws1.spawn, wt.spawn) > 3, "spawn points are spread away from other players");
+tia.say({ t: "s", x: 7, y: 0, z: 8, h: 30, o: 2, user: ID.sam, netId: 1 });
+const ts = await sam.next((m) => m.t === "s" && m.netId === 2);
+assert(ts.id === wt.id && ts.x === 7, "state carries the sender's own netId whatever the client claims");
+tia.say({ t: "respawn" });
+const r1 = await tia.next((m) => m.t === "spawn" && m.reason === "respawn");
+const r2 = await sam.next((m) => m.t === "spawn" && m.reason === "respawn");
+assert(r1.entity.netId === 2 && r2.entity.netId === 2 && r1.entity.x === r2.entity.x && r1.entity.z === r2.entity.z, "respawn is broadcast with the same place to everyone");
+const respawnedAt = r1.entity;
+tia.ws.close();
+const away = await sam.next((m) => m.t === "away");
+assert(away.netId === 2, "a dropped player is marked away, not removed at once");
+const tia2 = client({ t: "hello", token: "tok-tia", room: "spawnyard" });
+const wt2 = await tia2.next((m) => m.t === "welcome");
+const back2 = await sam.next((m) => m.t === "spawn" && m.reason === "rejoin");
+assert(wt2.yourNetId === 2 && back2.entity.netId === 2 && wt2.spawn.x === respawnedAt.x && wt2.spawn.z === respawnedAt.z, "rejoining within the grace keeps the netId and the place");
+const uma = client({ t: "hello", token: "tok-uma", room: "spawnyard" });
+const wu = await uma.next((m) => m.t === "welcome");
+assert(wu.yourNetId === 3 && wu.snapshot.length === 2, "netIds are never reused");
+uma.ws.close();
+const goneUma = await sam.next((m) => m.t === "despawn" && m.netId === 3, 5000);
+assert(goneUma.reason === "disconnected", "after the grace a dropped player despawns as disconnected");
+const sam2 = client({ t: "hello", token: "tok-sam-2", room: "spawnyard" });
+const ws2 = await sam2.next((m) => m.t === "welcome");
+const replaced = await tia2.next((m) => m.t === "despawn" && m.netId === 1);
+assert(replaced.reason === "replaced" && ws2.yourNetId === 4, "signing in again replaces the old entity");
+tia2.say({ t: "leave_server" });
+const leftTia = await sam2.next((m) => m.t === "despawn" && m.netId === 2);
+assert(leftTia.reason === "left", "leaving despawns with the reason left");
+sam2.say({ t: "create", name: "Spawn Test", max: 4 });
+const own = await sam2.next((m) => m.t === "welcome" && m.server?.name === "Spawn Test");
+tia2.say({ t: "join", server: own.server.id });
+const wt3 = await tia2.next((m) => m.t === "welcome" && m.server?.id === own.server.id);
+sam2.say({ t: "kick", id: wt3.id });
+const kickedTia = await sam2.next((m) => m.t === "despawn" && m.netId === wt3.yourNetId);
+assert(kickedTia.reason === "kicked" && own.yourNetId === 1, "a removed player despawns as kicked, and each server counts its own netIds");
+for (const x of [sam2, tia2]) x.ws.close();
 
 // ---- Username or email sign-in over HTTPS (auth.js) ----
 const signIn = (login, password, from = "198.51.100.1", port = PORT) => fetch(`http://127.0.0.1:${port}/auth/login`, {

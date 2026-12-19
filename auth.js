@@ -111,7 +111,7 @@ function confirmedPage(cfg) {
   const settings = JSON.stringify({ url: cfg.url, key: cfg.key }).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Courtyard</title>
+<title>OpenWorld</title>
 <style>
   html,body{margin:0;height:100%;background:#101214;color:#e6e8eb;font:15px/1.5 "Segoe UI",Arial,sans-serif}
   main{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}
@@ -126,7 +126,7 @@ function confirmedPage(cfg) {
   .line{width:48px;height:1px;background:rgba(217,204,176,.6);margin-bottom:20px}
   .bad{color:#eda091} .good{color:#b3dbc2}
 </style></head>
-<body><main><div class="card"><div class="line"></div><div id="view"><h1>Courtyard</h1><p>One moment…</p></div></div></main>
+<body><main><div class="card"><div class="line"></div><div id="view"><h1>OpenWorld</h1><p>One moment…</p></div></div></main>
 <script>
 const cfg = ${settings};
 const view = document.getElementById("view");

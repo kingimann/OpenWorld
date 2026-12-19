@@ -10,7 +10,7 @@ The server runs the server list and every server (world) in memory: players sign
 - `ROOM_LIMIT` (default 24) caps players per server. `SERVER_LIMIT` (default 100) caps servers running at once.
 - `EMPTY_MINUTES` (default 5) is how long an empty player server waits before closing.
 - `PARTY_LIMIT` (default 4) caps players per party. Servers and parties live in memory, so a restart ends player servers and parties.
+- `SUPABASE_SECRET` (optional, Render only): a Supabase secret key. `POST /auth/login` uses it to look up the email for a username with `public.login_email`. Never put it in the game. Without it, only email sign-in works.
+- `GET /confirmed` is where Supabase email links land. Set Supabase **Site URL** to `https://<service>.onrender.com/confirmed` and add `https://<service>.onrender.com/**` to its Redirect URLs.
+- `REJOIN_GRACE_MS` (default 60000) keeps a dropped player's body so a reconnect comes back as the same entity. `SPAWN_POINTS` (`x,y,z,h;...`) and `SERVER_SPAWNS` (JSON keyed by server id) set where players appear. See "Spawning and identity" in `MULTIPLAYER.md`.
 - Friends need `Supabase/friends.sql` (in the Unity project) to have been run in the Supabase SQL editor.
-- Players sign in with their username or email: the game posts to `/auth/login`, and the server looks up the email with `SUPABASE_SECRET` (a Supabase secret key, set only in Render's environment, never in the game). Without it, username sign-in asks for the email instead.
-- `/confirmed` is the page Supabase email links land on. Set it as the Site URL in Supabase (Authentication > URL Configuration).
-- Roles (Owner, Admin, Moderator, Player) come from the `profiles` table. Staff can kick, ban and unban; admins can also set roles and send announcements. The server checks every action, and bans are stored in Supabase.
