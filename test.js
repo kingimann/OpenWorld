@@ -36,6 +36,7 @@ function mockAuth(req, res, reply) {
     reply(400, { error_code: "invalid_credentials", msg: "Invalid login credentials" });
   });
 }
+const blocked = new Set();   // "blocker|blocked"
 const mock = http.createServer(async (req, res) => {
   const reply = (code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
   if (req.url === "/rest/v1/rpc/login_email" || req.url.startsWith("/auth/v1/token")) return mockAuth(req, res, reply);
@@ -60,6 +61,7 @@ const mock = http.createServer(async (req, res) => {
     roles[target] = body.new_role;
     return reply(200, [{ user_id: target, username: names[target], display_name: names[target], role: body.new_role }]);
   }
+  if (req.url === "/rest/v1/rpc/blocked_ids") return reply(200, Object.values(ID).filter((o) => blocked.has(`${who}|${o}`)));
   if (req.url === "/rest/v1/rpc/friend_ids") return reply(200, Object.values(ID).filter((o) => friends.has(`${who}|${o}`)));
   reply(404, {});
 });
@@ -223,6 +225,44 @@ assert(after.leader !== ID.alice, "when the leader leaves, another member leads"
 dan.say({ t: "token", token: "tok-erin" });
 await pause(200);
 
+// ---- Blocking ----
+// Dan leads a party of Dan and Erin, both in the lake. Erin blocks Dan.
+assert(after.leader === ID.dan && after.members.some((x) => x.user === ID.erin), "Dan leads Erin before the block");
+blocked.add(`${ID.erin}|${ID.dan}`);
+erin.drain(); dan.drain();
+erin.say({ t: "blocks", with: ID.dan });
+const split = await erin.next((m) => m.t === "party" && m.id === null);
+assert(split, "blocking someone in your party (not as leader) leaves it");
+await dan.next((m) => m.t === "party" && m.id === null);
+dan.say({ t: "party_invite", to: ID.erin });
+const refused = await dan.next((m) => m.t === "notice" && /can't invite/.test(m.msg));
+assert(refused, "a blocked player cannot invite the player who blocked them");
+erin.say({ t: "party_invite", to: ID.dan });
+const unblockFirst = await erin.next((m) => m.t === "notice" && /Unblock/.test(m.msg));
+assert(unblockFirst, "the blocker is told to unblock first");
+blocked.delete(`${ID.erin}|${ID.dan}`);
+erin.say({ t: "blocks", with: ID.dan });
+await pause(300);
+erin.say({ t: "party_invite", to: ID.dan });
+const ok2 = await dan.next((m) => m.t === "invite" && m.from === ID.erin);
+assert(ok2, "unblocking allows invites again");
+erin.say({ t: "party_cancel", to: ID.dan });
+const un = await dan.next((m) => m.t === "uninvite");
+assert(un.party === ok2.party, "a sent invite can be taken back");
+
+// Pending invites show in the party.
+al2.drain("party");
+al2.say({ t: "party_invite", to: wg.user });
+const pend = await al2.next((m) => m.t === "party" && m.invited?.length === 1);
+assert(pend.invited[0].name === "Gus" && pend.invited[0].seconds > 50 && pend.members.length === 1, "the party lists invites still waiting");
+al2.say({ t: "party_invite", to: wg.user });
+const twice = await al2.next((m) => m.t === "notice" && /already has an invite/.test(m.msg));
+assert(twice, "inviting twice is refused while the first invite waits");
+al2.say({ t: "party_cancel", to: wg.user });
+await gb.next((m) => m.t === "uninvite");
+const ended = await al2.next((m) => m.t === "party" && m.id === null);
+assert(ended, "taking back the only invite ends a party of one");
+
 
 // ---- Server list ----
 const h1 = client({ t: "hello", token: "guest:Hana" });
@@ -321,6 +361,10 @@ fay.say({ t: "create", name: "Fay and Gil", max: 4, password: "secret" });
 await fay.next((m) => m.t === "welcome");
 const fol = await gil.next((m) => m.t === "follow");
 assert(fol.leader === "Fay" && fol.name === "Fay and Gil", "party members are told to follow the leader");
+gil.say({ t: "list" });
+const gl = await gil.next((m) => m.t === "servers" && m.servers.some((x) => x.id === fol.server));
+const fr = gl.servers.find((x) => x.id === fol.server);
+assert(fr.friends === 1 && fr.friendNames.length === 1 && fr.friendNames[0] === "Fay" && gl.servers[0].id === "courtyard", "the list names friends inside each server");
 gil.say({ t: "join", server: fol.server });
 const gin = await gil.next((m) => m.t === "welcome");
 assert(gin.players.some((x) => x.name === "Fay"), "a following member joins without the password");
