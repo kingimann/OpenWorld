@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 import WebSocket from "ws";
 import { checkGraph, NODE_TYPES } from "./scripts.js";
-import { MORE_NODES } from "./script-nodes.js";
+import { MORE_NODES, GAME_NODES } from "./script-nodes.js";
 
 const procs = [];
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); for (const p of procs) p.kill("SIGKILL"); process.exit(1); } console.log("ok  ", msg); };
@@ -14,10 +14,10 @@ const node = (id, type, values = [], x = 0, y = 0) => ({ id, type, x, y, values 
 const graph = (nodes, links = []) => JSON.stringify({ v: 1, nodes, links });
 
 // ---- Graph checks ----
-assert(Object.keys(MORE_NODES).length === 96, "96 extra node types are known");
+assert(Object.keys(MORE_NODES).length === 116 && Object.keys(GAME_NODES).length === 20, "96 extra and 20 ready-made node types are known");
 assert(Object.keys(MORE_NODES).every((t) => NODE_TYPES[t] === MORE_NODES[t]), "every extra type is in NODE_TYPES with the same ports");
 const all = Object.keys(MORE_NODES).map((t, i) => node(i + 1, t));
-assert(!!checkGraph(graph(all)).graph, "a graph using all 96 new nodes (default fields) passes");
+assert(!!checkGraph(graph(all)).graph, "a graph using all 116 new nodes (default fields) passes");
 // Ports: chain Switch's last output (4) into Log, and CallFunction's Result (1) into Log's message.
 const fn = [node(1, "OnStart"), node(2, "Switch", ["", "2"]), node(3, "CallFunction", ["", "Add one", "4"]), node(4, "Function", ["Add one"]), node(5, "Return"), node(6, "Log")];
 const links = [{ a: 1, ap: 0, b: 2, bp: 0 }, { a: 2, ap: 4, b: 3, bp: 0 }, { a: 4, ap: 0, b: 5, bp: 0 }, { a: 4, ap: 1, b: 5, bp: 1 }, { a: 3, ap: 1, b: 6, bp: 1 }];
@@ -36,6 +36,16 @@ assert(/at most 5/.test(checkGraph(graph([node(1, "TakeItem", ["", "Apple", "9"]
 assert(/plain supplies/.test(checkGraph(graph([node(1, "HasItem", ["Hiking pack"])])).error), "Item count only knows plain supplies");
 assert(/Unknown prop/.test(checkGraph(graph([node(1, "SpawnAt", ["", "Tank", ""])])).error), "Spawn prop at only spawns known props");
 assert(/Sunrise or Sunset/.test(checkGraph(graph([node(1, "OnDayNight", ["Noon"])])).error), "On sunrise/sunset needs Sunrise or Sunset");
+
+// Ready-made nodes
+assert(!!checkGraph(graph([node(1, "KeyDoor", ["Open", "Gold key", "Yes", "5"]), node(2, "Pickup", ["1.5", "Apple", "2", "Gold key", "1", "Score", "30"])])).graph, "a locked door and a key pickup pass");
+assert(/plain supplies/.test(checkGraph(graph([node(1, "Pickup", ["1.5", "Hatchet"])])).error), "pickups only give plain supplies");
+assert(/at most 5/.test(checkGraph(graph([node(1, "Pickup", ["1.5", "Apple", "50"])])).error), "pickups give at most 5");
+assert(/Unknown prop/.test(checkGraph(graph([node(1, "Spawner", ["Tank"])])).error), "the spawner only spawns known props");
+assert(/names use letters/.test(checkGraph(graph([node(1, "AddScore", ["", "score<script>/x"])])).error), "score names are plain");
+assert(/names use letters/.test(checkGraph(graph([node(1, "KeyDoor", ["Open", "key;drop"])])).error), "key names are plain");
+assert(/choice/.test(checkGraph(graph([node(1, "Patrol", ["0,0,0; 1,0,0", "2", "1", "Teleport"])])).error), "unknown choices are refused");
+assert(!!checkGraph(graph([node(1, "ResetGame", ["", ""])])).graph, "Reset game with no score name (reset all) passes");
 
 // ---- Event relay (key, hurt) on a real server with a stand-in Supabase ----
 const mock = http.createServer(async (req, res) => {
@@ -97,6 +107,23 @@ sam.say({ t: "script_event", id: plain.id, ev: "key", node: 1 });
 assert(await gus.none((m) => m.t === "script_fire"), "key events for a script without On key are dropped");
 sam.say({ t: "script_event", id: box.id, ev: "keylogger", node: 1 });
 assert(await gus.none((m) => m.t === "script_fire"), "unknown event names are dropped");
+
+// Ready-made events: a Pickup listens for enter, Health for hit, Door (with key) for interact; a Pickup may give its item.
+const kitGraph = graph([node(1, "Pickup", ["1.5", "Apple", "2", "", "1", "Score", "0"]), node(2, "Health", ["30"]), node(3, "KeyDoor", ["Open"])]);
+sam.say({ t: "script_place", kind: "Crate", label: "Kit box", x: at.x + 3, y: at.y, z: at.z, ry: 0, graph: kitGraph });
+const kit = (await gus.next((m) => m.t === "script_thing" && m.thing.label === "Kit box")).thing;
+for (const ev of ["enter", "hit", "interact"]) {
+  sam.say({ t: "script_event", id: kit.id, ev, node: 0, amount: 5 });
+  const f = await gus.next((m) => m.t === "script_fire");
+  assert(f.ev === ev, `${ev} events reach a script that only has ready-made nodes`);
+}
+sam.say({ t: "script_event", id: plain.id, ev: "enter", node: 1 });
+assert(await gus.none((m) => m.t === "script_fire"), "enter events for a script without enter nodes are dropped");
+sam.say({ t: "script_give", id: kit.id, node: 1, item: 2, n: 2 });
+const got = await sam.next((m) => m.t === "script_given" || m.t === "script_error");
+assert(got.t === "script_given" && got.item === 2 && got.n === 2, "a Pickup's item is granted by the server");
+sam.say({ t: "script_give", id: kit.id, node: 2, item: 2, n: 2 });
+assert(await sam.none((m) => m.t === "script_given"), "a give from a node that isn't a Give or Pickup is refused");
 
 sam.close(); gus.close();
 proc.kill("SIGKILL"); mock.close();
