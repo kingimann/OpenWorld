@@ -30,7 +30,7 @@ assert(!!checkGraph(graph([node(1, "QuestGiver", ["Talk", "None", "1", "Coin hun
 assert(/1 to 1000 steps/.test(checkGraph(graph([node(1, "QuestGiver", ["Talk", "Apple", "1", "Q", "G", "5000"])])).error), "a quest needs at most 1000 steps");
 assert(/Score names/.test(checkGraph(graph([node(1, "Challenge", ["Go", "30", "score;drop"])])).error), "challenge score names are plain");
 assert(/5 to 600 seconds/.test(checkGraph(graph([node(1, "Challenge", ["Go", "2", "Coins"])])).error), "a challenge lasts at least 5 seconds");
-assert(isKind("Door") && isKind("Model:Fox") && isKind("Model:Old man_2") && !isKind("Model:") && !isKind("Model:a/b") && !isKind("Tank"), "model kinds are names after Model:");
+assert(isKind("Door") && isKind("Key") && isKind("Model:Fox") && isKind("Model:Old man_2") && !isKind("Model:") && !isKind("Model:a/b") && !isKind("Tank"), "model kinds are names after Model:");
 assert(!isModelKind("Model:" + "x".repeat(33)), "model names are at most 32 letters");
 
 // ---- Event relay (key, hurt) on a real server with a stand-in Supabase ----
