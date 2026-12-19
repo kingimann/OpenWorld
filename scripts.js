@@ -33,6 +33,7 @@
 import { randomBytes } from "node:crypto";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 import { MORE_NODES, checkMoreNode, listensMore, GIVE_NODES, CASH_NODE_MAX } from "./script-nodes.js";   // extra nodes (ScriptNodesMore.cs)
+import { PLUS_NODES, checkPlusNode, listensPlus, PLUS_GIVE_NODES, isModelKind } from "./script-plus.js";   // On load, models, quests, Challenge (ScriptNodesPlus.cs)
 
 export const NODE_TYPES = {
   // Keep in step with ScriptLibrary.cs: type -> [inputs, outputs]
@@ -57,8 +58,12 @@ export const NODE_TYPES = {
   LightOn: [3, 1], LightColor: [3, 1], LightBrightness: [3, 1], LightIsOn: [1, 1], EmitterOn: [3, 1], EmitterRate: [3, 1], EmitterColor: [3, 1], EmitBurst: [3, 1],
   // Math, vectors, flow, functions, variables, events, physics, world, gameplay (script-nodes.js)
   ...MORE_NODES,
+  // On load, model animations, player quests, Challenge (script-plus.js)
+  ...PLUS_NODES,
 };
 export const PROP_KINDS = ["Block", "Door", "Plate", "Lamp", "Crate", "Sign", "Pillar", "Ball"];
+// A placeable kind: one of the props, or a model ("Model:<name>", script-plus.js).
+export const isKind = (kind) => PROP_KINDS.includes(kind) || isModelKind(kind);
 export const GIVE_ITEMS = ["Water flask", "Apple", "Herb sprig", "Firewood", "Stone", "Bandage roll", "Lantern", "Compass", "Twine", "Wooden torch"];
 const EVENTS = { interact: "OnInteract", enter: "OnEnter", exit: "OnExit", hit: "OnHit", ui: "OnUIButton", anim: "OnAnimEvent", key: "OnKey", hurt: "OnPlayerHurt" };
 
@@ -120,6 +125,7 @@ export function checkGraph(raw) {
     if ((n.type === "GetVar" && values[0] != null && !varName(values[0])) || ((n.type === "SetVar" || n.type === "ChangeVar") && values[1] != null && !varName(values[1])))
       return { error: "Variable names use letters, numbers and spaces." };
     const more = checkMoreNode(n.type, values, { giveItems: GIVE_ITEMS, propKinds: PROP_KINDS, maxGive: LIMITS.give }); if (more) return { error: more };
+    const plus = checkPlusNode(n.type, values, { giveItems: GIVE_ITEMS, maxGive: LIMITS.give }); if (plus) return { error: plus };
     const clean = { id, type: n.type, x: round(num(n.x, 20000)), y: round(num(n.y, 20000)), values };
     byId.set(id, clean);
     outNodes.push(clean);
@@ -254,7 +260,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     if (!canBuild(c, world)) return error(c, world.official ? "Only staff can build on official servers." : c.guest ? "Guests can't build. Create an account to build." : "Only the server owner can build here.");
     if (!allowed(c, "place", 1, 3)) return error(c, "Slow down a little.");
     const s = stateOf(world);
-    const kind = PROP_KINDS.includes(m.kind) ? m.kind : null;
+    const kind = isKind(m.kind) ? m.kind : null;
     if (!kind) return error(c, "Unknown object.");
     if (s.things.size >= LIMITS.perServer) return error(c, `This server has the most objects allowed (${LIMITS.perServer}).`);
     let mine = 0;
@@ -331,7 +337,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     if (!t || !Object.hasOwn(EVENTS, m.ev)) return;
     if (!allowed(c, "event", 10, 20)) return;
     if (m.ev !== "ui" && m.ev !== "anim" && c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > 80) return;   // far away: ignore (UI buttons and animation events work from anywhere)
-    const listens = t.graph && (m.ev === "ui" ? /"OnUI(Button|Changed)"/.test(t.graph) : (t.graph.includes(`"${EVENTS[m.ev]}"`) || listensMore(m.ev, t.graph)));
+    const listens = t.graph && (m.ev === "ui" ? /"OnUI(Button|Changed)"/.test(t.graph) : (t.graph.includes(`"${EVENTS[m.ev]}"`) || listensMore(m.ev, t.graph) || listensPlus(m.ev, t.graph)));
     if (!listens) return;
     const amount = m.ev === "hit" ? Math.max(0, Math.min(50, Number(m.amount) || 0))
                  : m.ev === "ui" ? Math.max(-1e6, Math.min(1e6, Number(m.amount) || 0))   // slider / toggle value
@@ -350,7 +356,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     if (!item || !n) return;
     let graph;
     try { graph = JSON.parse(t.graph); } catch { return; }
-    const node = graph.nodes.find((x) => x.id === m.node && GIVE_NODES.includes(x.type));   // Give item, Pickup
+    const node = graph.nodes.find((x) => x.id === m.node && (GIVE_NODES.includes(x.type) || PLUS_GIVE_NODES.includes(x.type)));   // Give item, Pickup, Quest giver
     if (!node || node.values[1] !== GIVE_ITEMS[item - 1] || Number(node.values[2] ?? "1") !== n) return ac?.flag?.(c, "items", `script give that the object's script doesn't have (${t.id})`);
     if (c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > 30) return;
     const now = Date.now();
