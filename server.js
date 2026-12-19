@@ -26,6 +26,7 @@ import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
+import { createSky } from "./sky.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
 import { createUpdates, outdatedMessage } from "./updates.js";
 
@@ -268,6 +269,7 @@ const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, no
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac });
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
+const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
 
 for (const name of OFFICIAL) {
   const title = cleanTitle(name);
@@ -409,6 +411,7 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
   send(client.ws, { t: "welcome", id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
+  sky.entered(client, world);    // time of day and weather (sky.js)
   broadcast(world, { t: "spawn", reason, entity: entity(client) }, client);
   if (reason === "join") broadcast(world, { t: "join", id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, ...client.state }, client);   // older games
   console.log(`${client.name} joined ${world.name} (${world.players.size})`);
@@ -823,6 +826,7 @@ wss.on("connection", (ws) => {
       case "party_lead": return promote(client, m.to);
       default:
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
+        if (sky.handle(client, m)) return;   // sky_set, sky_get (sky.js)
         return play.handle(client, m);   // chat, ping, world items, chests, health, saves (play.js)
       case "party_cancel": return cancelInvite(client, m.to);
     }
@@ -1159,6 +1163,7 @@ async function shutdown() {
   for (const c of byUser.values()) if (c.authed) send(c.ws, { t: "restart", seconds: 5, msg: "The server is restarting. You will be reconnected in a moment." });
   await play.saveAll().catch(() => {});
   community.stop();
+  sky.stop();
   setTimeout(() => {
     for (const ws of wss.clients) ws.close(1012, "Server restarting");
     process.exit(0);
