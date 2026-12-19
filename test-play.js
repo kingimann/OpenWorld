@@ -227,7 +227,7 @@ ann.say({ t: "join", server: listed.id });
 assert(/Update/.test((await ann.next((m) => m.t === "join_failed")).msg), "the main server explains that its id is joined directly");
 const old = client({ t: "hello", token: "guest:Olaf" }, HOST);
 const outdated = await old.next((m) => m.t === "error");
-assert(/out of date/.test(outdated.msg) && outdated.update === true && outdated.latest === 2, "games older than MIN_CLIENT are asked to update");
+assert(/out of date/.test(outdated.msg) && outdated.update === true && outdated.minClient === 2, "games older than MIN_CLIENT are asked to update");
 assert((await (await fetch(`http://127.0.0.1:${HOST}/version`)).json()).minClient === 2, "GET /version tells the updater the minimum build");
 const kim = client({ t: "hello", token: "guest:Kim", v: 2 }, HOST);
 const kw = await kim.next((m) => m.t === "welcome");

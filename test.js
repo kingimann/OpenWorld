@@ -53,6 +53,7 @@ const blocked = new Set();   // "blocker|blocked"
 const mock = http.createServer(async (req, res) => {
   const reply = (code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
   if (req.url === "/rest/v1/rpc/login_email" || req.url.startsWith("/auth/v1/token")) return mockAuth(req, res, reply);
+  if (req.url.startsWith("/manifest.json")) return reply(200, { game: "OpenWorld", build: 9, minBuild: 7, version: "1.0.9", files: [] });
   let raw = ""; for await (const chunk of req) raw += chunk;
   const body = raw ? JSON.parse(raw) : {};
   const who = tokens[(req.headers.authorization || "").replace("Bearer ", "")];
@@ -573,6 +574,25 @@ const erin2 = client({ t: "hello", token: "tok-erin" }, url2);
 assert((await erin2.next((m) => m.t === "lobby")).guest === false, "GUEST_LIMIT does not affect players with accounts");
 for (const x of [wes, vic2, erin2]) x.ws.close();
 proc2.kill();
+
+// ---- Version check (updates.js): MIN_CLIENT plus the published manifest's minBuild ----
+const PORT3 = PORT + 2000;
+const proc3 = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT3), ALLOW_GUESTS: "1", SUPABASE_URL: SUPA, SUPABASE_KEY: "test-key",
+  MIN_CLIENT: "5", UPDATE_MANIFEST: `${SUPA}/manifest.json` }, stdio: ["ignore", "pipe", "inherit"] });
+await new Promise((ok) => proc3.stdout.on("data", (d) => { if (String(d).includes("Listening")) ok(); }));
+let ver = null;
+for (let i = 0; i < 40 && !(ver && ver.latest === 9); i++) { ver = await (await fetch(`http://127.0.0.1:${PORT3}/version`)).json(); if (ver.latest !== 9) await new Promise((r) => setTimeout(r, 50)); }
+assert(ver.minClient === 7 && ver.protocol === 2 && ver.latest === 9 && ver.version === "1.0.9", "GET /version reports the manifest's minBuild over a lower MIN_CLIENT");
+const url3 = `ws://127.0.0.1:${PORT3}/ws`;
+const oldGame = client({ t: "hello", token: "tok-erin", v: 6 }, url3);
+const outdated = await oldGame.next((m) => m.t === "error");
+assert(outdated.update === true && outdated.minClient === 7 && outdated.latest === 9 && /out of date/.test(outdated.msg), "an old build is told to update (update: true)");
+const noVersion = client({ t: "hello", token: "tok-fay" }, url3);
+assert((await noVersion.next((m) => m.t === "error")).update === true, "a game that sends no build number counts as build 0");
+const current = client({ t: "hello", token: "tok-gil", v: 7 }, url3);
+assert((await current.next((m) => m.t === "lobby")).t === "lobby", "the minimum build is let in");
+for (const x of [oldGame, noVersion, current]) x.ws.close();
+proc3.kill();
 
 for (const x of [a, other, c, al, al2, dan, erin, gb]) x.ws.close();
 proc.kill();
