@@ -27,7 +27,7 @@
 
 import { randomBytes } from "node:crypto";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
-import { MORE_NODES, checkMoreNode } from "./script-nodes.js";   // extra nodes (ScriptNodesMore.cs)
+import { MORE_NODES, checkMoreNode, listensMore, GIVE_NODES } from "./script-nodes.js";   // extra nodes (ScriptNodesMore.cs)
 
 export const NODE_TYPES = {
   // Keep in step with ScriptLibrary.cs: type -> [inputs, outputs]
@@ -324,7 +324,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     if (!t || !Object.hasOwn(EVENTS, m.ev)) return;
     if (!allowed(c, "event", 10, 20)) return;
     if (m.ev !== "ui" && m.ev !== "anim" && c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > 80) return;   // far away: ignore (UI buttons and animation events work from anywhere)
-    const listens = t.graph && (m.ev === "ui" ? /"OnUI(Button|Changed)"/.test(t.graph) : t.graph.includes(`"${EVENTS[m.ev]}"`));
+    const listens = t.graph && (m.ev === "ui" ? /"OnUI(Button|Changed)"/.test(t.graph) : (t.graph.includes(`"${EVENTS[m.ev]}"`) || listensMore(m.ev, t.graph)));
     if (!listens) return;
     const amount = m.ev === "hit" ? Math.max(0, Math.min(50, Number(m.amount) || 0))
                  : m.ev === "ui" ? Math.max(-1e6, Math.min(1e6, Number(m.amount) || 0))   // slider / toggle value
@@ -343,7 +343,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     if (!item || !n) return;
     let graph;
     try { graph = JSON.parse(t.graph); } catch { return; }
-    const node = graph.nodes.find((x) => x.id === m.node && x.type === "Give");
+    const node = graph.nodes.find((x) => x.id === m.node && GIVE_NODES.includes(x.type));   // Give item, Pickup
     if (!node || node.values[1] !== GIVE_ITEMS[item - 1] || Number(node.values[2] ?? "1") !== n) return ac?.flag?.(c, "items", `script give that the object's script doesn't have (${t.id})`);
     if (c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > 30) return;
     const now = Date.now();

@@ -43,6 +43,21 @@ export const MORE_NODES = {
     // Objects
     SpawnedCount: [0, 1],};
 
+// Ready-made all-in-one gameplay nodes (the game's ScriptNodesGameplay.cs).
+export const GAME_NODES = {
+  KeyDoor: [4, 3], Pickup: [7, 2], Health: [4, 5], Spawner: [6, 4], Patrol: [5, 2], FollowPlayer: [3, 2], Checkpoint: [4, 4], CapturePoint: [4, 2],
+  AddScore: [4, 1], GetScore: [2, 1], TopPlayer: [1, 2], GiveKey: [3, 1], TakeKey: [3, 1], HasKey: [2, 1], ResetGame: [2, 1],
+  ScoreBoard: [3, 1], WinScore: [4, 2], Countdown: [5, 2], BigMessage: [5, 1], ShowCounter: [5, 1],
+};
+Object.assign(MORE_NODES, GAME_NODES);
+
+// Event nodes besides the classic ones that a relayed player event starts
+// (scripts.js only relays events a script listens for).
+export const EVENT_NODES = { interact: ["KeyDoor"], enter: ["Pickup", "Checkpoint"], hit: ["Health"] };
+export const listensMore = (ev, graph) => (EVENT_NODES[ev] || []).some((type) => graph.includes(`"${type}"`));
+// Nodes that may ask the server for items (script_give): item in values[1], count in values[2].
+export const GIVE_NODES = ["Give", "Pickup"];
+
 export const SCRIPT_KEYS = ["Use", "Jump", "Attack", "Crouch", "Run", "Kick", "Point", "Wave", "Throw", "Drop"];
 export const DAY_NIGHT = ["Sunrise", "Sunset"];
 
@@ -51,6 +66,13 @@ const NAME_FIELDS = {
   GetObjectVar: 1, SetObjectVar: 2, GetSceneVar: 0, SetSceneVar: 1, ChangeSceneVar: 1, ToggleVar: 1,
   GetSaved: 0, SetSaved: 1, Function: 0, CallFunction: 1,
 };
+// Ready-made fields that hold a key, score or race name (empty allowed).
+const KIT_NAMES = {
+  KeyDoor: [1], Pickup: [3, 5], Health: [2], Checkpoint: [3], CapturePoint: [3], AddScore: [1], GetScore: [0], TopPlayer: [0],
+  GiveKey: [1], TakeKey: [1], HasKey: [0], ResetGame: [1], ScoreBoard: [0], WinScore: [0],
+};
+const CHOICES = { KeyDoor: { 2: ["No", "Yes"] }, Checkpoint: { 2: ["No", "Yes"] }, Patrol: { 3: ["Loop", "Back and forth"], 4: ["Yes", "No"] },
+                  ScoreBoard: { 2: ["My score", "Top 3"] }, WinScore: { 3: ["Reset scores", "Keep scores"] } };
 const varName = (s) => typeof s === "string" && /^[A-Za-z0-9 _]{1,24}$/.test(s);
 
 // Returns an error message for a bad field, or null. values are already cleaned text.
@@ -67,6 +89,14 @@ export function checkMoreNode(type, values, { giveItems, propKinds, maxGive = 5 
     if (!Number.isFinite(count) || count < 1 || count > maxGive) return `Take item takes at most ${maxGive}.`;
   }
   if (type === "SpawnAt" && at(1) != null && !propKinds.includes(at(1))) return "Unknown prop to spawn.";
+  for (const i of KIT_NAMES[type] || []) if (at(i) != null && at(i) !== "" && !varName(at(i))) return "Key, score and race names use letters, numbers and spaces.";
+  for (const [i, options] of Object.entries(CHOICES[type] || {})) if (at(i) != null && !options.includes(at(i))) return "That node has a choice it doesn't know.";
+  if (type === "Pickup") {
+    if (at(1) != null && at(1) !== "None" && !giveItems.includes(at(1))) return "Pickups only give plain supplies.";
+    const count = Number(at(2) ?? "1");
+    if (!Number.isFinite(count) || count < 1 || count > maxGive) return `Pickups give at most ${maxGive}.`;
+  }
+  if (type === "Spawner" && at(0) != null && !propKinds.includes(at(0))) return "Unknown prop to spawn.";
   if (type === "OnDayNight" && at(0) != null && !DAY_NIGHT.includes(at(0))) return "On sunrise/sunset needs Sunrise or Sunset.";
   return null;
 }
