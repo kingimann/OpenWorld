@@ -46,6 +46,10 @@ export const defIdOf = (text) => "d" + createHash("sha256").update(text, "ascii"
 // Checks shape text. Returns { name, verts, faces, bytes, images } or { error }.
 // Version 2 models carry advanced materials (Assets/Studio/Materials), checked
 // with opts.checkMaterial (materials.js); without it they are refused.
+// Version 3 adds per-part texture mapping (ModelUV in ModelData.cs): its
+// material block may be empty, then count (1..parts) x 12 bytes: part index,
+// projection (0-6), scale u/v (int16 x100, non-zero, +-32000), offset u/v
+// (int16 x1000, +-32000), rotation (uint16 degrees x100, < 36000).
 export function checkModel(text, opts = {}) {
   const L = MODEL_LIMITS;
   if (typeof text !== "string" || !text.startsWith("m1")) return { error: "That isn't a model." };
@@ -61,7 +65,7 @@ export function checkModel(text, opts = {}) {
   const str = (max) => { const n = u8(); need(n); const s = buf.toString("latin1", at, at + n); at += n; if (!nameOk(s, max)) throw new Error("name"); return s; };
   try {
     const version = u8();
-    if (version !== 1 && version !== 2) return { error: "That model was made by a different game version." };
+    if (version < 1 || version > 3) return { error: "That model was made by a different game version." };
     const name = str(L.name);
     const mats = u8();
     if (mats < 1 || mats > L.mats) return { error: "That model is broken." };
@@ -85,10 +89,10 @@ export function checkModel(text, opts = {}) {
       }
     }
     const images = [];
-    if (version === 2) {
-      if (typeof opts.checkMaterial !== "function") return { error: "This server can't take models with advanced materials yet." };
+    if (version >= 2) {
       const count = u8();
-      if (count < 1 || count > mats) return { error: "That model is broken." };
+      if (count > 0 && typeof opts.checkMaterial !== "function") return { error: "This server can't take models with advanced materials yet." };
+      if ((version === 2 && count < 1) || count > mats) return { error: "That model is broken." };
       const seen = new Set();
       for (let i = 0; i < count; i++) {
         const index = u8(), length = u16();
@@ -99,6 +103,19 @@ export function checkModel(text, opts = {}) {
         at += length;
         if (!checked || checked.error) return { error: `A material in that model is broken${checked?.error ? `: ${checked.error}` : "."}` };
         if (checked.image) images.push(checked.image);
+      }
+    }
+    if (version === 3) {
+      const count = u8();
+      if (count < 1 || count > parts) return { error: "That model is broken." };
+      const seen = new Set();
+      const i16 = () => { need(2); const v = buf.readInt16LE(at); at += 2; return v; };
+      for (let i = 0; i < count; i++) {
+        const index = u8(), projection = u8();
+        const su = i16(), sv = i16(), ou = i16(), ov = i16(), rot = u16();
+        if (index >= parts || seen.has(index) || projection > 6) return { error: "That model is broken." };
+        if (!su || !sv || Math.abs(su) > 32000 || Math.abs(sv) > 32000 || Math.abs(ou) > 32000 || Math.abs(ov) > 32000 || rot >= 36000) return { error: "That model is broken." };
+        seen.add(index);
       }
     }
     if (at !== buf.length) return { error: "That model is broken." };

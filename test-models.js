@@ -17,7 +17,7 @@ assert(/broken/.test(checkModel(again(bytes.subarray(0, bytes.length - 3))).erro
 assert(/broken/.test(checkModel(again(Buffer.concat([bytes, Buffer.from([0])]))).error), "extra bytes are refused");
 const badName = Buffer.from(bytes); badName[2] = 0x3c;   // "<" in the model's name
 assert(/broken/.test(checkModel(again(badName)).error), "rich text in a name is refused");
-const v2 = Buffer.from(bytes); v2[0] = 3;
+const v2 = Buffer.from(bytes); v2[0] = 4;
 assert(/different game version/.test(checkModel(again(v2)).error), "a newer format is refused politely");
 assert(/too big/.test(checkModel("m1" + "A".repeat(MODEL_LIMITS.chars)).error), "oversized text is refused");
 
@@ -35,4 +35,16 @@ assert(!checkModel(again(v2tri), { checkMaterial: (b) => (b.length === 3 ? { ok:
 assert(/material in that model is broken/.test(checkModel(again(v2tri), { checkMaterial: () => ({ error: "bad colour" }) }).error), "a broken advanced material is refused");
 const r2 = checkModel(again(v2tri), { checkMaterial: () => ({ ok: true, image: "i0123456789abcdef" }) });
 assert(r2.images.length === 1, "pictures a material needs are reported so the server can require them");
+// Version 3: texture mapping per part (no advanced materials needed).
+const uvEntry = (part, proj, su, sv, ou, ov, rot) => { const b = Buffer.alloc(12); b[0] = part; b[1] = proj; b.writeInt16LE(su, 2); b.writeInt16LE(sv, 4); b.writeInt16LE(ou, 6); b.writeInt16LE(ov, 8); b.writeUInt16LE(rot, 10); return b; };
+const v3 = (entries, mats = Buffer.from([0])) => Buffer.concat([Buffer.from([3]), tiny.subarray(1), mats, Buffer.from([entries.length]), ...entries]);
+assert(!checkModel(again(v3([uvEntry(0, 4, 150, -100, 250, 0, 9000)]))).error, "texture mapping passes without a material checker");
+assert(/broken/.test(checkModel(again(v3([uvEntry(1, 0, 100, 100, 0, 0, 0)]))).error), "mapping for a part that doesn't exist is refused");
+assert(/broken/.test(checkModel(again(v3([uvEntry(0, 7, 100, 100, 0, 0, 0)]))).error), "an unknown projection is refused");
+assert(/broken/.test(checkModel(again(v3([uvEntry(0, 0, 0, 100, 0, 0, 0)]))).error), "a zero texture scale is refused");
+assert(/broken/.test(checkModel(again(v3([uvEntry(0, 0, 100, 100, 0, 0, 36000)]))).error), "a turn of 360 degrees or more is refused");
+assert(/broken/.test(checkModel(again(v3([]))).error), "version 3 without any mapping is refused");
+assert(/broken/.test(checkModel(again(v3([uvEntry(0, 0, 100, 100, 0, 0, 0), uvEntry(0, 0, 100, 100, 0, 0, 0)]))).error), "the same part mapped twice is refused");
+assert(/advanced materials/.test(checkModel(again(v3([uvEntry(0, 0, 100, 100, 0, 0, 0)], Buffer.from([1, 0, 3, 0, 7, 7, 7])))).error), "version 3 materials still need the checker");
+assert(!checkModel(again(v3([uvEntry(0, 0, 100, 100, 0, 0, 0)], Buffer.from([1, 0, 3, 0, 7, 7, 7]))), { checkMaterial: () => ({ ok: true, image: null }) }).error, "version 3 with materials and mapping passes");
 console.log("models: all checks passed");
