@@ -167,6 +167,25 @@ await pause(500);
 cal.say({ t: "hit", id: deeId, k: 1 });
 const hurt = await dee.next((m) => m.t === "hurt");
 assert(hurt.dmg === 12 && hurt.name === "Cal", "with PvP on, a kick in range hurts");
+assert(!!(await dee.next((m) => m.t === "pvp" && m.pvp === true)), "turning PvP on is announced in the server");
+assert(hurt.hp === 49, "the server keeps health and applies the damage (61 - 12)");
+assert((await cal.next((m) => m.t === "hp" && m.id === deeId && m.hp === 49)).hp === 49, "everyone else sees the new health");
+dee.say({ t: "hp", hp: 100 });
+const fix = await dee.next((m) => m.t === "hp_fix");
+assert(fix.hp === 99, "health can only rise out of the heal budget (49 + 50)");
+dee.say({ t: "hp", hp: 100 });
+assert(await dee.none((m) => m.t === "hp_fix" && m.hp === 100), "an empty heal budget refuses more healing");
+for (let i = 0; i < 4; i++) { await pause(470); cal.say({ t: "hit", id: deeId, k: 2 }); }
+const down = await cal.next((m) => m.t === "downed", 4000);
+assert(down.id === deeId && down.byName === "Cal", "four hatchet hits knock a player out, with credit to the hitter");
+let last = null;
+for (let i = 0; i < 4; i++) last = await dee.next((m) => m.t === "hurt");
+assert(last.hp === 0 && last.k === 2, "the victim is told they are at zero");
+await pause(470);
+cal.say({ t: "hit", id: deeId, k: 0 });
+assert(await dee.none((m) => m.t === "hurt"), "a knocked-out player can't be hit again");
+dee.say({ t: "respawn" });
+assert((await cal.next((m) => m.t === "hp" && m.id === deeId && m.hp === 100)).hp === 100, "a respawn after a knockout restores full health");
 
 // ---- Hatchet on the ground ----
 cal.say({ t: "gear", g: 1, x: 400, y: 0, z: 1, ry: 90 });

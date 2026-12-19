@@ -22,6 +22,11 @@ const CHAT_KEEP = 20;             // messages shown to someone who joins
 const FILTER = (process.env.CHAT_FILTER || "").split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
 const HIT_DAMAGE = [8, 12, 25];   // punch, kick, hatchet
 const HIT_RANGE = [2.4, 2.6, 3.0];
+// Health the game may add on its own (regeneration, a bandage heals 40): a
+// budget that refills over time, so a hacked game can't undo PvP damage.
+const HEAL_PER_SECOND = 1;
+const HEAL_BUDGET = 50;
+const KILL_CREDIT_MS = 10_000;   // a fall or starvation soon after a hit still counts for the hitter
 
 const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
 const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
@@ -104,6 +109,13 @@ export function createPlay(ctx) {
   // The server moved the player (spawn, respawn): the next reports may jump.
   function teleported(client) {
     ac.teleported(client);
+    if ((client.hp ?? 100) <= 0) {   // a respawn after a knockout starts at full health
+      client.hp = 100;
+      client.healAt = Date.now();
+      client.heal = HEAL_BUDGET;
+      const [world] = here(client);
+      if (world) broadcast(world, { t: "hp", id: client.id, hp: 100 }, client);
+    }
   }
 
   function touch(client) {
@@ -271,28 +283,62 @@ export function createPlay(ctx) {
     broadcast(world, { t: "gear", id: client.id, ...(client.gear || { g: 0 }) }, client);
   }
 
+  // Health reports from the game (hunger, thirst, falls, food, bandages).
+  // The server keeps the real number: drops are taken as they come, rises
+  // only out of the heal budget. A report the server corrects is sent back.
   function health(client, m) {
     const hp = int(Math.round(Number(m.hp)), 0, 100, null);
-    if (hp === null || hp === client.hp) return;
-    client.hp = hp;
     const [world] = here(client);
-    if (world) broadcast(world, { t: "hp", id: client.id, hp }, client);
+    if (hp === null || hp === client.hp) return;
+    const now = Date.now();
+    const before = client.hp ?? 100;
+    if (before <= 0) return;   // down until the respawn resets it
+    let next = hp;
+    if (hp > before) {
+      client.heal = Math.min(HEAL_BUDGET, (client.heal ?? HEAL_BUDGET) + (now - (client.healAt || now)) / 1000 * HEAL_PER_SECOND);
+      client.healAt = now;
+      next = Math.min(hp, before + Math.floor(client.heal));
+      client.heal -= next - before;
+      if (next < hp) send(client.ws, { t: "hp_fix", hp: next });
+    }
+    if (next === before) return;
+    client.hp = next;
+    if (world) broadcast(world, { t: "hp", id: client.id, hp: next }, client);
+    if (next <= 0 && world) {
+      const credit = client.lastHitBy && now - (client.lastHitAt || 0) < KILL_CREDIT_MS ? world.players.get(client.lastHitBy) : null;
+      downed(world, client, credit);
+    }
   }
 
-  // PvP hits, only on servers whose owner turned PvP on. The server checks
-  // range and timing; the player who was hit applies the damage.
+  function downed(world, victim, by) {
+    victim.lastHitBy = null;
+    broadcast(world, { t: "downed", id: victim.id, name: victim.name, by: by?.id || "", byName: by?.name || "" });
+    console.log(`${victim.name} was knocked out${by ? ` by ${by.name}` : ""} in ${world.name}`);
+  }
+
+  // PvP hits, only on servers whose owner turned PvP on. The game says what
+  // its blow reached; the server checks range and timing, applies the damage
+  // to the health it keeps, and tells the victim (hurt, with the new health),
+  // everyone else (hp) and, at zero, the whole server (downed).
   function hit(client, m) {
     const [world] = here(client);
     if (!world?.pvp) return;
     const target = world.players.get(String(m.id || ""));
     const k = int(m.k, 0, 2, 0);
-    if (!target || target === client || !client.state || !target.state || (target.hp ?? 100) <= 0) return;
+    if (!target || target === client || !client.state || !target.state) return;
+    if ((client.hp ?? 100) <= 0 || (target.hp ?? 100) <= 0) return;   // the downed can't hit or be hit
     const now = Date.now();
     if (now - (client.hitAt || 0) < 450) return ac.rate(client, "hitting faster than a swing");
     if (!ac.reach(client, "hitting a player", dist(client.state, target.state), HIT_RANGE[k] + 1)) return;
     client.hitAt = now;
     touch(client);
-    send(target.ws, { t: "hurt", by: client.id, name: client.name, dmg: HIT_DAMAGE[k], k });
+    const dmg = HIT_DAMAGE[k];
+    target.hp = Math.max(0, (target.hp ?? 100) - dmg);
+    target.lastHitBy = client.id;
+    target.lastHitAt = now;
+    send(target.ws, { t: "hurt", by: client.id, name: client.name, dmg, k, hp: target.hp });
+    broadcast(world, { t: "hp", id: target.id, hp: target.hp }, target);
+    if (target.hp <= 0) downed(world, target, client);
   }
 
   // ---------------- Ping ----------------

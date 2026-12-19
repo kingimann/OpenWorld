@@ -588,7 +588,7 @@ function serverSettings(client, m) {
   if (Number.isInteger(m.max)) world.max = Math.max(world.players.size, 2, Math.min(ROOM_LIMIT, m.max));
   const title = m.name === undefined ? null : cleanTitle(m.name);
   if (title) world.name = title;
-  if (typeof m.pvp === "boolean") world.pvp = m.pvp;
+  if (typeof m.pvp === "boolean" && m.pvp !== world.pvp) { world.pvp = m.pvp; broadcast(world, { t: "pvp", pvp: world.pvp }); }   // combat (play.js)
   broadcast(world, { t: "server", server: info(world) });
   listChanged();
 }
