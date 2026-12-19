@@ -44,6 +44,7 @@ async function player(name, room = "garage") {
   return c;
 }
 const moveTo = (c, p) => { c.at = { ...p }; c.say({ t: "s", x: p.x, y: p.y, z: p.z, h: 0 }); };
+const close = (a, b) => Math.abs(a - b) < 0.002;   // the server rounds positions to millimetres
 const isVeh = (t, id, pid) => (m) => m.t === t && m.id === id && (!pid || m.pid === pid);
 
 // ---- Arriving and seats ----
@@ -91,7 +92,7 @@ await pause(200);
 const step = { t: "veh", id: V, x: v0.x + 5, y: v0.y, z: v0.z, qx: 0, qy: 0, qz: 0, qw: 1, vx: 10, vy: 0, vz: 0, s: 0.5, g: 1, b: 0, e: 1, l: 1, hp: 100, fu: 90 };
 ann.say(step);
 const seen = await ben.next(isVeh("veh", V));
-assert(seen.pid === ann.id && seen.x === step.x && seen.vx === 10 && seen.s === 0.5 && seen.g === 1 && seen.e === 1 && seen.l === 1 && seen.fu === 90,
+assert(seen.pid === ann.id && close(seen.x, step.x) && seen.vx === 10 && seen.s === 0.5 && seen.g === 1 && seen.e === 1 && seen.l === 1 && seen.fu === 90,
        "the driver's report is relayed to the others with pid");
 assert(await ann.none(isVeh("veh", V), 200), "the driver does not get their own report back");
 await pause(100);
@@ -100,7 +101,7 @@ assert(await ann.none(isVeh("veh", V)), "passengers cannot drive");
 
 ann.say({ ...step, x: v0.x + 500 });
 const fix = await ann.next(isVeh("veh_fix", V));
-assert(fix.x === step.x && fix.qw === 1, "an impossible move is refused with veh_fix (the last accepted pose)");
+assert(close(fix.x, step.x) && fix.qw === 1, "an impossible move is refused with veh_fix (the last accepted pose)");
 assert(await ben.none(isVeh("veh", V)), "an impossible move is not relayed");
 
 await pause(100);
@@ -110,13 +111,13 @@ await pause(100);
 ann.say({ ...step, hp: 95, fu: 100, x: null });
 const healed = await ben.next(isVeh("veh", V));
 assert(healed.hp === 80 && healed.fu === 85, "health and fuel cannot go back up");
-assert(healed.x === step.x, "a missing number keeps the last value");
+assert(close(healed.x, step.x), "a missing number keeps the last value");
 
 // ---- Player movement while seated ----
 await pause(Math.max(0, ann.joinedAt + 3200 - Date.now()) + 1000);   // past the arrival grace
 const far = { x: ann.at.x + 20, y: ann.at.y, z: ann.at.z };
 moveTo(ann, far);
-assert(!!(await ben.next((m) => m.t === "s" && m.id === ann.id && m.x === far.x)), "a seated player may move at vehicle speed");
+assert(!!(await ben.next((m) => m.t === "s" && m.id === ann.id && close(m.x, far.x))), "a seated player may move at vehicle speed");
 moveTo(cal, { x: cal.at.x + 20, y: cal.at.y, z: cal.at.z });
 assert(await ben.none((m) => m.t === "s" && m.id === cal.id), "a player on foot still has the normal speed limit");
 
@@ -127,7 +128,7 @@ assert(out.pid === ann.id && out.seat === 0 && out.n === ann.welcome.yourNetId, 
 await pause(1000);
 const farther = { x: ann.at.x + 20, y: ann.at.y, z: ann.at.z };
 moveTo(ann, farther);
-assert(!!(await ben.next((m) => m.t === "s" && m.id === ann.id && m.x === farther.x)), "the raised limit lasts a few seconds after getting out");
+assert(!!(await ben.next((m) => m.t === "s" && m.id === ann.id && close(m.x, farther.x))), "the raised limit lasts a few seconds after getting out");
 
 ben.say({ t: "hp", hp: 0 });
 const down = await ann.next(isVeh("veh_exit", V, ben.id));
@@ -137,7 +138,7 @@ assert(!!(await ann.next((m) => m.t === "hp" && m.id === ben.id && m.hp === 0)),
 // ---- Arriving later, disconnecting, respawning ----
 const dee = await player("Dee");
 const known = dee.all.list.find((v) => v.id === V);
-assert(known && known.k === 0 && known.x === step.x && known.hp === 80 && known.fu === 85 && known.e === 1 && known.seats.length === 4 && known.seats.every((s) => s === ""),
+assert(known && known.k === 0 && close(known.x, step.x) && known.hp === 80 && known.fu === 85 && known.e === 1 && known.seats.length === 4 && known.seats.every((s) => s === ""),
        "veh_all tells a new arrival about driven vehicles");
 moveTo(dee, { x: step.x, y: step.y, z: step.z });
 await pause(100);
