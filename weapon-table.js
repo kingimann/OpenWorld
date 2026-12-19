@@ -31,8 +31,10 @@ const BY_ID = new Map(WEAPONS.map((w) => [w.id, w]));
 /** The weapon for an ODHash id (16 hex characters), or null. */
 export const weaponById = (hex) => (typeof hex === "string" ? BY_ID.get(hex) || null : null);
 
-/** InventoryModel ids that are ordinary items (ground, chests, shops, saves): 1-44 except the hatchet (28-33 food and drink, 34-41 fishing; 42-43 raw and cooked meat: food-table.js; 44 animal hide). */
-export const ITEM_MAX = 44;   // 34-39 fish, 40 fishing rod, 41 bait worms (fish-table.js); 42-44 meat and hide
+/** InventoryModel ids that are ordinary items (ground, chests, shops, saves): 1-45 except the hatchet (28-33 food and drink, 34-41 fishing; 42-43 raw and cooked meat: food-table.js; 44 animal hide; 45 cash). */
+export const ITEM_MAX = 45;   // 34-39 fish, 40 fishing rod, 41 bait worms (fish-table.js); 42-44 meat and hide; 45 cash
+/** Cash (bank notes). One unit is $1. Its ledger is the purse (shop.js / anticheat.js), stacks hold up to CASH_STACK. */
+export const CASH = 45, CASH_STACK = 10_000;
 export const isItem = (id) => Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16;
 
 /** Shotgun pellets lose force with distance: full to 8 m, 40% at full range (StudioWeapons.Falloff). */

@@ -17,6 +17,7 @@ import { readFileSync } from "node:fs";
 
 const CLAIMS_PER_MINUTE = 6;
 const ITEM_MAX = 15;   // the hatchet (16) is never a reward
+const CASH = 45;       // cash rewards go straight into the purse (anticheat.js useCash)
 
 export function loadQuests(path = new URL("./quests.json", import.meta.url)) {
   const table = new Map();
@@ -26,7 +27,7 @@ export function loadQuests(path = new URL("./quests.json", import.meta.url)) {
       if (typeof q?.id !== "string" || !q.id) continue;
       const rewards = (Array.isArray(q.rewards) ? q.rewards : [])
         .map((r) => ({ item: Number(r?.item), amount: Math.min(20, Math.max(1, Number(r?.amount ?? 1) | 0)) }))
-        .filter((r) => Number.isInteger(r.item) && r.item >= 1 && r.item <= ITEM_MAX);
+        .filter((r) => Number.isInteger(r.item) && ((r.item >= 1 && r.item <= ITEM_MAX) || r.item === CASH));
       const objectives = Array.isArray(q.objectives) ? q.objectives.length : 0;
       table.set(q.id, { id: q.id, rewards, objectives, party: q.party === true, repeatable: q.repeatable === true,
                         cooldownMs: Math.max(0, Number(q.cooldownMinutes ?? 10)) * 60_000 });

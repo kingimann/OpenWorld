@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import WebSocket from "ws";
 import { hash, loadShops } from "./shop.js";
+import { isTeller } from "./bank.js";
 
 const PORT = 24000 + Math.floor(Math.random() * 1000);
 const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT), ALLOW_GUESTS: "1", SUPABASE_URL: "http://127.0.0.1:9", SUPABASE_KEY: "k" },
@@ -53,6 +54,7 @@ const keeper = (i) => `${cx}_${cz}/k${i}`;
 // A shopkeeper whose shop sells something cheap, and one that doesn't sell water (id 1).
 let id = null, other = null;
 for (let i = 0; i < 40 && (!id || !other); i++) {
+  if (isTeller(keeper(i))) continue;   // bank tellers don't run shops (bank.js)
   const s = table.shops[hash(keeper(i)) % table.shops.length];
   if (!id && s.stock.has(2)) id = keeper(i);
   if (!other && !s.stock.has(1)) other = keeper(i);
@@ -69,6 +71,11 @@ coins = res.coins;
 
 res = await trade({ n: id, ...near, sell: [3, 200] });
 assert(!res.ok && res.coins === coins, "selling more than the player could have is refused by the ledger");
+
+if (isTeller(keeper(0))) {
+  res = await trade({ n: keeper(0), ...near, buy: [2, 1] });
+  assert(!res.ok && /bank/.test(res.why), "a bank teller doesn't run a shop");
+}
 
 res = await trade({ n: other, ...near, buy: [1, 1] });
 assert(!res.ok && /doesn't sell/.test(res.why), "items outside the shop's stock are refused");
@@ -88,7 +95,7 @@ assert(!res.ok && /isn't a shopkeeper/.test(res.why), "ids that aren't shopkeepe
 // Weapons and ammo are shop stock (hardware: melee, firearms and rounds; outfitter: the bow and arrows).
 assert(table.prices.get(25)?.buy > 0 && table.shops.some((x) => x.stock.has(25)) && table.shops.some((x) => x.stock.has(17)), "weapons and ammo have prices and a shop that sells them");
 let gun = null;
-for (let i = 0; i < 60 && !gun; i++) if (table.shops[hash(keeper(i)) % table.shops.length].stock.has(18)) gun = keeper(i);
+for (let i = 0; i < 60 && !gun; i++) if (!isTeller(keeper(i)) && table.shops[hash(keeper(i)) % table.shops.length].stock.has(18)) gun = keeper(i);
 res = await trade({ n: gun, ...near, buy: [18, 4] });
 assert(res.ok && res.coins === coins - 4 * table.prices.get(18).buy, "light rounds can be bought where they are stocked");
 coins = res.coins;

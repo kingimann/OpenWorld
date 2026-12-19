@@ -12,7 +12,12 @@
 //     everyone in the server so every game runs the same script the same way;
 //   - grants Give item rewards only when the object's script really has that
 //     node, with per-player rate limits, and records them in the anti-cheat
-//     item ledger so saves accept them.
+//     item ledger so saves accept them;
+//   - moves cash for Take cash / Give cash nodes (script_cash): Take cash
+//     moves dollars from the player's purse into the object's till, Give cash
+//     pays out of the till. Only objects on official servers (built by staff)
+//     may pay out more than their till holds. Tills live in the placed store
+//     (meta "till:<id>").
 //
 // Objects live in the shared placed-object store (placed.js, cat "script",
 // data = graph JSON, state = live state reported by the keeper's game), so
@@ -20,14 +25,14 @@
 // objects as they are now.
 //
 // Messages (game -> server): script_hello, script_place, script_update,
-// script_remove, script_event, script_give, script_rules.
+// script_remove, script_event, script_give, script_cash, script_rules.
 // (server -> game): script_world (rules), placed_world (objects, placed.js),
-// script_thing, script_gone, script_fire, script_given, script_error,
+// script_thing, script_gone, script_fire, script_given, script_cash (answer), script_error,
 // script_rules, placed_state.
 
 import { randomBytes } from "node:crypto";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
-import { MORE_NODES, checkMoreNode, listensMore, GIVE_NODES } from "./script-nodes.js";   // extra nodes (ScriptNodesMore.cs)
+import { MORE_NODES, checkMoreNode, listensMore, GIVE_NODES, CASH_NODE_MAX } from "./script-nodes.js";   // extra nodes (ScriptNodesMore.cs)
 
 export const NODE_TYPES = {
   // Keep in step with ScriptLibrary.cs: type -> [inputs, outputs]
@@ -357,6 +362,51 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     send(c.ws, { t: "script_given", item, n });
   }
 
+  // Take cash / Give cash. {t:"script_cash", id, node, op:"take"|"give", n, r}
+  // The node must be in the object's script with exactly that amount. Take:
+  // the purse must hold it (anti-cheat ledger for cash), it goes into the
+  // object's till. Give: paid from the till, or minted by objects on official
+  // servers (only staff build there). Answer {t:"script_cash", r, ok, why}.
+  const CASH = 45;
+  const tillKey = (t) => "till:" + t.id;
+  function till(world, t) { const v = placed.meta(world, tillKey(t)); return Number.isInteger(v) && v > 0 ? v : 0; }
+  function cash(c, m) {
+    const r = int(m.r, 0, 1e9, 0);
+    const answer = (ok, why) => send(c.ws, { t: "script_cash", r, ok, why: why || undefined, op: m.op === "give" ? "give" : "take" });
+    const world = worldOf(c);
+    const s = world && stateOf(world);
+    const t = s && s.things.get(m.id);
+    if (!t || !t.graph || (m.op !== "take" && m.op !== "give")) return answer(false, "That object can't move cash.");
+    if (c.guest && m.op === "give") return answer(false, "Guests can't be paid. Create an account first.");
+    const n = int(m.n, 1, CASH_NODE_MAX, 0);
+    if (!n) return answer(false, "That amount isn't allowed.");
+    let graph;
+    try { graph = JSON.parse(t.graph); } catch { return answer(false); }
+    const type = m.op === "give" ? "GiveCash" : "TakeCash";
+    const node = (graph.nodes || []).find((x) => x.id === m.node && x.type === type);
+    if (!node || Number(node.values?.[1] ?? "10") !== n) { ac?.flag?.(c, "items", `script cash that the object's script doesn't have (${t.id})`); return answer(false, "That object's script doesn't do that."); }
+    if (c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > LIMITS.reach) return answer(false, "Too far away.");
+    if (!allowed(c, "cash", 1, 5)) return answer(false, "Slow down a little.");
+    if (m.op === "take") {
+      if (!ac?.spend?.(c, CASH, n, "paying a scripted object")) return answer(false, "Not enough cash.");
+      placed.meta(world, tillKey(t), till(world, t) + n);
+      return answer(true);
+    }
+    const now = Date.now();
+    const g = (c.scriptGives ||= { at: [], last: new Map() });
+    g.at = g.at.filter((at) => now - at < 60_000);
+    const key = t.id + ":" + node.id;
+    if (g.at.length >= LIMITS.givesPerMinute || now - (g.last.get(key) || 0) < LIMITS.giveCooldownMs) return answer(false, "That pays out a bit too often. Try again in a moment.");
+    const mint = !!world.official && OFFICIAL_BUILD !== "all";
+    const have = till(world, t);
+    if (!mint && have < n) return answer(false, "This object's till is empty.");
+    g.at.push(now);
+    g.last.set(key, now);
+    if (!mint) placed.meta(world, tillKey(t), have - n);
+    ac?.gained?.(c, CASH, n);   // into the purse; the game follows the wallet
+    answer(true);
+  }
+
   function rules(c, m) {
     const world = worldOf(c);
     if (!world || world.official) return;
@@ -381,6 +431,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
       case "script_remove": remove(c, m); return true;
       case "script_event": event(c, m); return true;
       case "script_give": give(c, m); return true;
+      case "script_cash": cash(c, m); return true;
       case "script_rules": rules(c, m); return true;
     }
     return false;

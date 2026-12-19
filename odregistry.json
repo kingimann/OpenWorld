@@ -149,6 +149,7 @@
     { "id": "edce1648aa2ee20a", "name": "world/cell/cell_0_1", "category": "WorldCell", "flags": 26, "legacy": 0 },
     { "id": "eef000cbdd0f5ba1", "name": "world/cell/cell_-2_-2", "category": "WorldCell", "flags": 26, "legacy": 0 },
     { "id": "ef1aac12470cfdaa", "name": "world/cell/cell_-3_2", "category": "WorldCell", "flags": 26, "legacy": 0 },
+    { "id": "ef34c39dca5336c2", "name": "item/cash", "category": "Item", "flags": 47, "legacy": 45 },
     { "id": "f15a1ec2b78cef7e", "name": "world/cell/cell_2_1", "category": "WorldCell", "flags": 26, "legacy": 0 },
     { "id": "f3fdc3655b19cf2e", "name": "world/cell/cell_-3_-1_far", "category": "WorldCell", "flags": 26, "legacy": 0 },
     { "id": "f49864d1b0fd7118", "name": "world/cell/cell_3_2_far", "category": "WorldCell", "flags": 26, "legacy": 0 },

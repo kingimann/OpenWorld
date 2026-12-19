@@ -17,7 +17,10 @@
 //              or with more pellets than the shot had (weapons.js)
 //   items      a ledger per player: items dropped, stored, fired (ammo,
 //              weapons.js) or eaten (needs.js) must have been picked up, bought, taken from a chest
-//              or part of the starting kit or saved pack
+//              or part of the starting kit or saved pack. Cash (item 45) is the
+//              exception: its ledger is the purse itself (shop.js), so every
+//              drop, pickup, chest move, trade and bank move changes the one
+//              balance the server keeps, with no starting allowance
 //   integrity  light reports from the game itself (time scale, debugger)
 //
 // Online staff get an alert for each action and can read the recent log
@@ -173,14 +176,30 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   // allowance for the starting pack (and saved progress), grows with every item
   // the server sees them take, and shrinks with every drop and store.
 
+  // Cash: set by play.js to the purse (shop.js). get(c) is the balance or null
+  // before it loaded, add(c, n) changes it (n < 0 takes) and tells the game.
+  let cash = null;
+  const CASH = 45;
+  function useCash(hooks) { cash = hooks; }
+  const cashHas = (c, n) => { const have = cash?.get(c); return Number.isInteger(have) && have >= n; };
+
   function ledger(c) {
     const s = score(c);
     return s.ledger;
   }
   const room = (c, id) => STARTER + (ledger(c).get(id) || 0);
-  function gained(c, id, amount) { const l = ledger(c); l.set(id, (l.get(id) || 0) + amount); }
+  function gained(c, id, amount) {
+    if (id === CASH && cash) { if (Number.isInteger(amount) && amount !== 0) cash.add(c, amount); return; }
+    const l = ledger(c); l.set(id, (l.get(id) || 0) + amount);
+  }
   // Returns false (and flags) when the player tries to put out more than they could have.
   function spend(c, id, amount, what) {
+    if (id === CASH && cash) {   // never exempt: money only moves when the purse has it
+      if (!Number.isInteger(amount) || amount < 0) return false;
+      if (!cashHas(c, amount)) { flag(c, "items", `${what}: $${amount} of cash the purse doesn't hold`, { once: 2000, key: "cash" }); return false; }
+      if (amount > 0) cash.add(c, -amount);
+      return true;
+    }
     if (exempt(c)) return true;
     if (room(c, id) < amount) { flag(c, "items", `${what}: ${amount} of item ${id} the server never saw them get`); return false; }
     gained(c, id, -amount);
@@ -191,6 +210,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   // filled before joining) isn't scored for every use: at most one light flag
   // every ten seconds. `label` names what ran out ("food"); ammo by default.
   function consume(c, id, amount, what, label) {
+    if (id === CASH && cash) return spend(c, id, amount, what);
     if (exempt(c)) return true;
     if (room(c, id) < amount) {
       const noun = label ? `${label} (item ${id})` : id === 17 ? "arrows" : "rounds";
@@ -203,18 +223,20 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   // Whether the server saw the player get at least `amount` of an item (fishing.js:
   // the rod). Strict: the starting allowance doesn't count. Never flags.
   function holds(c, id, amount = 1) {
+    if (id === CASH && cash) return cashHas(c, amount);
     if (exempt(c)) return true;
     return (ledger(c).get(id) || 0) >= amount;
   }
   // Saved progress raises the allowance by what the saved pack holds.
   function loadedPack(c, counts) {
-    for (const [id, n] of Object.entries(counts || {})) if (Number.isInteger(+id) && Number.isInteger(n) && n > 0 && n < 1000) gained(c, +id, n);
+    for (const [id, n] of Object.entries(counts || {})) if (+id !== CASH && Number.isInteger(+id) && Number.isInteger(n) && n > 0 && n < 1000) gained(c, +id, n);   // cash comes from save.coins (shop.js)
   }
   // A save may only hold what this player could have: otherwise a made-up
   // pack saved now would come back as real items next time.
   function allowsPack(c, counts) {
     if (!ENABLED || exempt(c)) return true;
     for (const [id, n] of Object.entries(counts || {})) {
+      if (+id === CASH) continue;   // the server writes the purse into every save; the game matches its cash to it
       if (n > room(c, +id)) { flag(c, "items", `save holds ${n} of item ${id}, more than the server saw`, { once: 60_000, key: "save" }); return false; }
     }
     return true;
@@ -255,6 +277,6 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     return false;
   }
 
-  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, holds, loadedPack, allowsPack, flag, banned: bannedNow, handle, enabled: ENABLED,
+  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
            exempt, vehicleSpeed: VEHICLE_SPEED };
 }

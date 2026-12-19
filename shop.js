@@ -1,5 +1,12 @@
-// Shops and the coin purse (Unity: Assets/Studio/Dialogue), wired in through play.js.
+// Shops and the cash purse (Unity: Assets/Studio/Dialogue, Money), wired in through play.js.
 //
+// - Cash: money is a physical item (id 45, bank notes, weapon-table.js CASH)
+//   that lies in the pack, drops on the ground, goes into chests and bags and
+//   can be handed over. The purse below is the one balance behind it: the
+//   anti-cheat ledger for item 45 IS the purse (anticheat.js useCash, set up in
+//   play.js), so every drop, pickup, chest move, quest reward, script gift,
+//   trade and bank move changes it, and the game keeps its cash items equal to
+//   it (Money/StudioCash.cs). On the wire it is still called coins.
 // - The purse: every account has coins. They arrive with the saved progress
 //   (save.coins, SHOP_START for a new account or a guest), the server keeps
 //   the number and writes it into every save the game sends, whatever the game
@@ -23,6 +30,7 @@
 
 import { readFileSync } from "node:fs";
 import { isItem } from "./weapon-table.js";
+import { isTeller } from "./bank.js";   // bank tellers never run a shop
 
 const CELL = 64;                     // StudioCityGen.Cs
 const REACH = 4.5;                   // metres from the shopkeeper
@@ -111,6 +119,7 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     const id = typeof m.n === "string" ? m.n : "";
     const k = KEEPER.exec(id);
     if (!k) { ac.malformed(client, "shop trade with a bad shopkeeper id"); return answer(false, "That isn't a shopkeeper."); }
+    if (isTeller(id)) return answer(false, "This is a bank, not a shop.");
     const shop = shopOf(id);
     if (!shop) return answer(false, "This server has no shops.");
 
@@ -175,6 +184,16 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     return true;
   }
 
+  // Cash in or out of the purse through the item ledger (anticheat.js useCash):
+  // pickups, drops, chests, rewards. Clamped to the purse's limits.
+  function addCash(client, n) {
+    if (!Number.isInteger(n) || n === 0) return;
+    if (!Number.isInteger(client.coins)) client.coins = 0;
+    client.coins = Math.max(0, Math.min(MAX_COINS, client.coins + n));
+    if (client.save && typeof client.save === "object") { client.save.coins = client.coins; client.saveDirty = true; }
+    send(client.ws, { t: "wallet", coins: client.coins });
+  }
+
   // Returns true when the message was a shop message.
   function handle(client, m) {
     if (m.t !== "shop_trade") return false;
@@ -182,5 +201,5 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     return true;
   }
 
-  return { handle, signedIn, stamp, shopOf, charge, table };
+  return { handle, signedIn, stamp, shopOf, charge, addCash, table };
 }

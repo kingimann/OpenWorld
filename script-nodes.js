@@ -41,7 +41,11 @@ export const MORE_NODES = {
     // Quests
     QuestStage: [1, 1], TrackQuest: [3, 1],
     // Objects
-    SpawnedCount: [0, 1],};
+    SpawnedCount: [0, 1],
+    // Cash (Money/StudioCashNodes.cs). The server pays and charges (scripts.js script_cash).
+    GiveCash: [3, 1], TakeCash: [3, 2], HasCash: [2, 2],};
+// Most dollars one Give cash / Take cash node moves at once.
+export const CASH_NODE_MAX = 1000;
 
 // Ready-made all-in-one gameplay nodes (the game's ScriptNodesGameplay.cs).
 export const GAME_NODES = {
@@ -87,6 +91,10 @@ export function checkMoreNode(type, values, { giveItems, propKinds, maxGive = 5 
     if (at(1) != null && !giveItems.includes(at(1))) return "Take item only takes plain supplies.";
     const count = Number(at(2) ?? "1");
     if (!Number.isFinite(count) || count < 1 || count > maxGive) return `Take item takes at most ${maxGive}.`;
+  }
+  if ((type === "GiveCash" || type === "TakeCash") && at(1) != null) {
+    const n = Number(at(1));
+    if (!Number.isInteger(n) || n < 1 || n > CASH_NODE_MAX) return `Cash nodes move $1 to $${CASH_NODE_MAX} at a time.`;
   }
   if (type === "SpawnAt" && at(1) != null && !propKinds.includes(at(1))) return "Unknown prop to spawn.";
   for (const i of KIT_NAMES[type] || []) if (at(i) != null && at(i) !== "" && !varName(at(i))) return "Key, score and race names use letters, numbers and spaces.";
