@@ -75,6 +75,11 @@ const MIN_CLIENT = Number(process.env.MIN_CLIENT) || 0;   // games older than th
 // UPDATE_MANIFEST: the published update list; its minBuild also counts (updates.js, GET /version).
 const updates = createUpdates({ minClient: MIN_CLIENT, manifestUrl: process.env.UPDATE_MANIFEST || "", protocol: PROTOCOL }).start();
 const ACCESS = ["public", "private", "invite"];
+// Map types (the game's StudioMapType.cs): the Courtyard city, endless flat green ground, diggable voxel land.
+const MAPS = ["city", "flat", "voxel"];
+const cleanMap = (v) => (MAPS.includes(v) ? v : "city");
+// OFFICIAL_MAPS "Name=flat,Other=voxel" picks an official server's map; HOST_MAP a player-hosted one's. Default city.
+const OFFICIAL_MAPS = new Map((process.env.OFFICIAL_MAPS || "").split(",").map((x) => x.split("=").map((y) => y.trim())).filter((p) => p.length === 2 && p[0]));
 const REJOIN_GRACE_MS = Number(process.env.REJOIN_GRACE_MS) || PARTY_GRACE_MS;   // a dropped player's body stays this long
 const RESPAWN_MS = 3_000;          // at most one respawn every 3 seconds
 // Spawn points "x,y,z,h;x,y,z,h". Default: around the game's start position (0, 0, 0).
@@ -353,11 +358,11 @@ function fail(ws, msg) {
 
 const cleanAccess = (m) => (ACCESS.includes(m?.access) ? m.access : m?.listed === false ? "private" : "public");
 
-function newServer({ name, max, official = false, owner = null, ownerName = "", password = "", access = "public", pvp = false, id = null }) {
+function newServer({ name, max, official = false, owner = null, ownerName = "", password = "", access = "public", pvp = false, map = "city", id = null }) {
   let key = id || (official ? slug(name) : crypto.randomBytes(3).toString("hex"));
   while (servers.has(key)) key = (official ? slug(name) + "-" : "") + crypto.randomBytes(3).toString("hex");
   const world = { id: key, name, max: Math.max(2, Math.min(ROOM_LIMIT, max || ROOM_LIMIT)), official, owner, ownerName, creator: owner,
-                  secret: password ? hash(password) : null, listed: access === "public", access, pvp: !!pvp, invited: new Map(), created: Date.now(), emptySince: Date.now(),
+                  secret: password ? hash(password) : null, listed: access === "public", access, pvp: !!pvp, map: cleanMap(map), invited: new Map(), created: Date.now(), emptySince: Date.now(),
                   players: new Map(), banned: new Set(),
                   nextNet: 1,             // network ids, never reused while the server runs
                   ghosts: new Map(),      // user -> entity kept after a drop, for REJOIN_GRACE_MS
@@ -441,7 +446,8 @@ const hub = createHub({ rpc: process.env.MASTER_URL ? null : supabaseRpc(SUPABAS
 for (const name of OFFICIAL) {
   const title = cleanTitle(name);
   if (title) newServer({ name: title, max: ROOM_LIMIT, official: true, password: process.env.MASTER_URL ? process.env.HOST_PASSWORD || "" : "",
-                         pvp: process.env.HOST_PVP === "1" });
+                         pvp: process.env.HOST_PVP === "1",
+                         map: cleanMap(process.env.MASTER_URL ? process.env.HOST_MAP : OFFICIAL_MAPS.get(title) ?? OFFICIAL_MAPS.get(name)) });
 }
 
 // May this player download a server's content without joining (subscriptions,
@@ -460,7 +466,7 @@ function info(world, viewer) {
   const friendNames = [];
   if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
   return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
-           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames,
+           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, map: world.map || "city", friends, friendNames,
            template: world.template || "", templateName: world.templateName || "",
            key: placed.keyOf(world) };   // what subscriptions remember (content.js)
 }
@@ -610,7 +616,7 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
     .concat([...world.ghosts.values()].map(ghostEntity));
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
   send(client.ws, { t: "welcome", id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
-                    guest: !!client.guest, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
+                    guest: !!client.guest, map: world.map || "city", spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
   sky.entered(client, world);    // time of day and weather (sky.js)
@@ -711,7 +717,7 @@ function createServer(client, m) {
   for (const w of servers.values()) if (!w.official && w.owner === client.user && w.players.size === 0) closeServer(w, "");
   client.createdAt = now;
   const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
-                            password, access: cleanAccess(m), pvp: m.pvp === true });
+                            password, access: cleanAccess(m), pvp: m.pvp === true, map: cleanMap(m.map) });
   // Made from a published server template (hub.js): the list shows which one. The owner's game builds it.
   if (typeof m.template === "string" && /^c[0-9a-f]{12}$/.test(m.template)) {
     world.template = m.template;
