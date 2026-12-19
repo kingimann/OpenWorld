@@ -41,6 +41,7 @@
 
 import { createNpcs } from "./npc.js";
 import { createShop } from "./shop.js";
+import { CASH, CASH_STACK } from "./weapon-table.js";
 import { createNeeds } from "./needs.js";
 import { createFishing } from "./fishing.js";
 import * as odhash from "./odhash.js";
@@ -83,8 +84,8 @@ function filtered(msg) {
   return msg.replace(/[A-Za-z']+/g, (word) => (FILTER.includes(word.toLowerCase()) ? "*".repeat(word.length) : word));
 }
 
-// Item shapes the game understands: ids 1-44 except 16 (the hatchet is per player),
-// amounts 1-99, bags may carry one level of contents. Games with ODHash name
+// Item shapes the game understands: ids 1-45 except 16 (the hatchet is per player),
+// amounts 1-99 (cash, id 45, up to CASH_STACK dollars a stack), bags may carry one level of contents. Games with ODHash name
 // items by hash ("h"); odhash.js refuses unknown or client-forbidden ids, and
 // every item sent back out carries both the hash and the old id.
 function cleanItem(raw, depth = 0) {
@@ -92,7 +93,7 @@ function cleanItem(raw, depth = 0) {
   const id = odhash.itemId(raw);
   if (!id) return null;
   const h = odhash.wireOf(id);
-  const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, id === CASH ? CASH_STACK : 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
   if (depth === 0 && Array.isArray(raw.inner) && raw.inner.length) {
     item.inner = raw.inner.slice(0, 40).map((i) => cleanItem(i, 1)).filter(Boolean);
   }
@@ -108,7 +109,9 @@ export function createPlay(ctx) {
   let nextItem = Date.now() % 1e12;
   const store = () => ctx.placed?.() || null;   // placed.js, made after play in server.js
   const policy = (world) => world.drops || (world.drops = defaultDrops());
-  const shop = createShop({ send, ac, here, touch });   // shops and the coin purse (shop.js)
+  const shop = createShop({ send, ac, here, touch });   // shops and the cash purse (shop.js)
+  // Cash (item 45): its ledger is the purse, so drops, pickups and chests move the balance (anticheat.js).
+  ac.useCash?.({ get: (c) => (Number.isInteger(c.coins) ? c.coins : null), add: (c, n) => shop.addCash(c, n) });
   const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE,
                             weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) });   // weapon hits on NPCs (weapons.js)
   const weapons = createWeapons({ send, broadcast, ac, here, touch });   // drawn weapons, shots and weapon hits (weapons.js)
@@ -413,7 +416,7 @@ export function createPlay(ctx) {
     client.giveTokens -= 1;
     const id = odhash.itemId({ id: m.id, h: m.h });
     if (!id) return notice(client.user, "That item can't be given.");
-    const a = int(m.a, 1, 99, 1);
+    const a = int(m.a, 1, id === CASH ? CASH_STACK : 99, 1);   // cash: dollars, straight into the purse (the game skips "given" cash and follows the wallet)
     const h = odhash.wireOf(id);
     ac.gained(target, id, a);
     send(target.ws, { t: "given", id, ...(h ? { h } : {}), a, from: client.name });
@@ -562,7 +565,7 @@ export function createPlay(ctx) {
     if (!world) return;
     const item = w.items.get(String(m.n || ""));
     if (!item || (client.state && !ac.reach(client, "grabbing an item", dist(item, client.state), 5))) return send(client.ws, { t: "take_denied", n: String(m.n || "") });
-    const left = int(m.left, 0, 98, 0);   // part of a stack can stay on the ground
+    const left = int(m.left, 0, item.id === CASH ? CASH_STACK - 1 : 98, 0);   // part of a stack can stay on the ground
     if (left > 0 && left < item.a) {
       ac.gained(client, item.id, item.a - left);
       item.a = left;

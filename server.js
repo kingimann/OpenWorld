@@ -21,7 +21,8 @@
 // this server checks rank for kicks, closes and announcements.
 // First: a dedicated server's saved settings go into process.env before the
 // other modules read it (dedicated.js, changed from the dashboard in admin.js).
-import { HOSTING, createLocalStore, adminToken, saveSettings } from "./dedicated.js";
+import path from "node:path";
+import { HOSTING, createLocalStore, adminToken, saveSettings, DATA_DIR } from "./dedicated.js";
 import http from "node:http";
 import crypto from "node:crypto";
 import { WebSocketServer } from "ws";
@@ -60,6 +61,7 @@ import { createUpdates, outdatedMessage } from "./updates.js";
 import { createAdmin } from "./admin.js";
 import * as odhash from "./odhash.js";
 import { cleanDrops, defaultDrops } from "./drops.js";   // what happens to dropped items, per server
+import { createBank, supabaseStore, memoryStore } from "./bank.js";
 
 const PORT = Number(process.env.PORT) || 10000;
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
@@ -444,6 +446,9 @@ const build = createBuild({ servers: editServers, placed, send, broadcast: editB
                             weaponHit: (c, m, metres, what) => play.weaponHit(c, m, metres, what) });   // weapon damage on pieces (weapons.js)
 // Rentable apartments: rent with shop coins, door keys, locker, furniture, respawn at home (apartments.js), kept in the placed store as private cat "apt".
 const apartments = createApartments({ servers, placed, send, ac, partyOf, notice: (u, msg) => notice(u, msg), charge: (c, coins) => play.charge(c, coins) });
+// Banks: accounts per player, deposit/withdraw cash, transfers (bank.js, supabase/bank.sql with the secret key; else a file on player-hosted servers).
+const bank = createBank({ servers, byUser, send, ac, notice: (u, msg) => notice(u, msg),
+                          store: SUPABASE_URL && SUPABASE_SECRET ? supabaseStore(secretCall) : memoryStore(HOSTING ? path.join(DATA_DIR, "bank.json") : null) });
 const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
 const prefabs = createPrefabs({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // prefab instances (prefabs.js)
 // Custom content (models, pictures, sounds): downloaded before joining, and who may import it (content.js).
@@ -1198,7 +1203,8 @@ wss.on("connection", (ws) => {
         if (client.room && drafts.run(client, () => scripts.handle(client, m))) return;   // player-made scripts (scripts.js)
         if (client.room && drafts.run(client, () => ui.handle(client, m))) return;   // player-made interfaces (ui.js)
         if (client.room && drafts.run(client, () => build.handle(client, m))) return;   // base building (build.js)
-        if (apartments.handle(client, m)) return;   // apt_* rented flats (apartments.js)
+        if (apartments.handle(client, m)) return;
+        if (bank.handle(client, m)) return;   // bank_* accounts, deposits, withdrawals, transfers (bank.js)   // apt_* rented flats (apartments.js)
         if (client.room && drafts.run(client, () => prefabs.handle(client, m))) return;   // prefab instances (prefabs.js)
         if (content.handle(client, m)) return;   // content_ready, import permissions (content.js)
         if (client.room && servers.has(client.room) && loading.handle(client, m)) return;   // load_* custom loading screen (loading.js)

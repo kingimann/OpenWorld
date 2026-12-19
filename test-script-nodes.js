@@ -14,7 +14,7 @@ const node = (id, type, values = [], x = 0, y = 0) => ({ id, type, x, y, values 
 const graph = (nodes, links = []) => JSON.stringify({ v: 1, nodes, links });
 
 // ---- Graph checks ----
-assert(Object.keys(MORE_NODES).length === 116 && Object.keys(GAME_NODES).length === 20, "96 extra and 20 ready-made node types are known");
+assert(Object.keys(MORE_NODES).length === 119 && Object.keys(GAME_NODES).length === 20, "96 extra, 3 cash and 20 ready-made node types are known");
 assert(Object.keys(MORE_NODES).every((t) => NODE_TYPES[t] === MORE_NODES[t]), "every extra type is in NODE_TYPES with the same ports");
 const all = Object.keys(MORE_NODES).map((t, i) => node(i + 1, t));
 assert(!!checkGraph(graph(all)).graph, "a graph using all 116 new nodes (default fields) passes");
