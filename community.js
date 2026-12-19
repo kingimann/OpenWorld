@@ -13,9 +13,11 @@ import crypto from "node:crypto";
 import net from "node:net";
 
 const MASTER_URL = (process.env.MASTER_URL || "").replace(/\/+$/, "");
-const PUBLIC_URL = process.env.PUBLIC_URL || "";
-const HOST_OWNER = (process.env.HOST_OWNER || "").toLowerCase();
-const HOST_REGION = String(process.env.HOST_REGION || "").replace(/[^A-Za-z0-9 -]/g, "").slice(0, 16);
+// These can change while the server runs (the dashboard, admin.js), so they are read each time.
+const PUBLIC_URL = () => process.env.PUBLIC_URL || "";
+const HOST_OWNER = () => (process.env.HOST_OWNER || "").toLowerCase();
+const HOST_REGION = () => String(process.env.HOST_REGION || "").replace(/[^A-Za-z0-9 -]/g, "").slice(0, 16);
+const LISTED = () => process.env.HOST_LISTED !== "0";   // "0": not in the server list (players can't find it there)
 // A published server template (hub.js) this host runs. The list shows it, and
 // the host owner's game offers to build it in the empty world.
 const HOST_TEMPLATE = /^c[0-9a-f]{12}$/.test(process.env.HOST_TEMPLATE || "") ? process.env.HOST_TEMPLATE : "";
@@ -125,21 +127,37 @@ export function createCommunity({ servers, byUser, rank, notice, cleanTitle, inf
 
   // ---------------- Host: tell the master we are up ----------------
 
+  // What the dashboard shows about the listing.
+  const listing = { state: hosting ? "starting" : "off", error: "", at: 0, id: "" };
+  const setListing = (state, error = "") => Object.assign(listing, { state, error, at: Date.now() });
+
   async function beat() {
     const world = [...servers.values()].find((w) => w.official);
     if (!world) return;
+    if (!LISTED()) {
+      if (listing.state === "listed") remove();
+      return setListing("unlisted");
+    }
+    if (!PUBLIC_URL()) return setListing("error", "Set the public address (PUBLIC_URL) so players can reach this server.");
     try {
       const r = await fetch(`${MASTER_URL}/community/announce`, {
         method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
-        body: JSON.stringify({ key, name: world.name, url: PUBLIC_URL, players: world.players.size, max: world.max,
-                               locked: !!world.secret, pvp: !!world.pvp, map: world.map || "city", region: HOST_REGION,
+        body: JSON.stringify({ key, name: world.name, url: PUBLIC_URL(), players: world.players.size, max: world.max,
+                               locked: !!world.secret, pvp: !!world.pvp, map: world.map || "city", region: HOST_REGION(),
                                template: world.template || "", templateName: world.templateName || "" }),
       });
       const body = await r.json().catch(() => ({}));
-      if (!r.ok) console.warn(`The server list refused this server: ${body.error || r.status}`);
-      else if (!beat.listed) { beat.listed = true; console.log(`Listed on ${MASTER_URL} as "${world.name}"`); }
+      if (!r.ok) {
+        if (listing.error !== (body.error || String(r.status))) console.warn(`The server list refused this server: ${body.error || r.status}`);
+        setListing("error", body.error || `The server list answered ${r.status}.`);
+      } else {
+        if (listing.state !== "listed") console.log(`Listed on ${MASTER_URL} as "${world.name}"`);
+        listing.id = body.id || "";
+        setListing("listed");
+      }
     } catch (err) {
-      console.warn(`Could not reach the server list at ${MASTER_URL}: ${err.message}`);
+      if (listing.state !== "error") console.warn(`Could not reach the server list at ${MASTER_URL}: ${err.message}`);
+      setListing("error", `Could not reach the server list: ${err.message}`);
     }
   }
 
@@ -162,20 +180,36 @@ export function createCommunity({ servers, byUser, rank, notice, cleanTitle, inf
   function start() {
     if (!hosting) return;
     if (HOST_TEMPLATE) loadTemplate();
-    if (!PUBLIC_URL) console.warn("Set PUBLIC_URL (for example ws://203.0.113.5:10000/ws) so players can reach this server.");
+    if (!PUBLIC_URL()) console.warn("Set PUBLIC_URL (for example ws://203.0.113.5:10000/ws) so players can reach this server.");
     beat();
     timer = setInterval(beat, 30_000);
+  }
+
+  // Settings changed (dashboard): announce now instead of within 30 seconds.
+  // The master refuses announces closer than 10 s apart, so wait for that.
+  let soon = null;
+  function refresh() {
+    if (!hosting || soon) return;
+    const wait = Math.max(0, 11_000 - (Date.now() - listing.at));
+    soon = setTimeout(() => { soon = null; beat(); }, wait);
+    soon.unref?.();
+  }
+
+  function remove() {
+    return fetch(`${MASTER_URL}/community/remove`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key }),
+                                              signal: AbortSignal.timeout(2000) }).catch(() => {});
   }
 
   function stop() {
     if (!hosting) return;
     clearInterval(timer);
-    fetch(`${MASTER_URL}/community/remove`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key }),
-                                              signal: AbortSignal.timeout(2000) }).catch(() => {});
+    clearTimeout(soon);
+    remove();
   }
 
   const health = () => (hosting ? { community: idOf(key) } : { community_servers: listings.size });
-  const isHostOwner = (client) => !!HOST_OWNER && String(client.username || "").toLowerCase() === HOST_OWNER;
+  const isHostOwner = (client) => !!HOST_OWNER() && String(client.username || "").toLowerCase() === HOST_OWNER();
+  const status = () => ({ ...listing, master: MASTER_URL, url: PUBLIC_URL(), listed: LISTED(), region: HOST_REGION(), owner: HOST_OWNER() });
 
-  return { hosting, list, route, hide, start, stop, health, isHostOwner };
+  return { hosting, list, route, hide, start, stop, health, isHostOwner, refresh, status };
 }
