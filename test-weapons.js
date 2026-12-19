@@ -1,0 +1,136 @@
+// Local checks for weapons.js: drawn weapons relayed and listed on arrival,
+// shots relayed with the fire rate enforced, and weapon hits with the server's
+// own damage, range, pellet and drawn-weapon checks. Ammo and weapons as
+// ground items (odhash.js ids 17-27).
+import { spawn } from "node:child_process";
+import WebSocket from "ws";
+import { generate } from "./odhash.js";
+
+const procs = [];
+async function start(port, env) {
+  const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(port), ALLOW_GUESTS: "1", SUPABASE_URL: "", SUPABASE_KEY: "", ...env },
+                                                       stdio: ["ignore", "pipe", "inherit"] });
+  procs.push(proc);
+  await new Promise((ok) => proc.stdout.on("data", (d) => { if (process.env.SHOWLOG) process.stderr.write("[srv] " + d); if (String(d).includes("Listening")) ok(); }));
+  return proc;
+}
+const PORT = 24000 + Math.floor(Math.random() * 1000);
+await start(PORT, {});
+
+function client(first) {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+  const inbox = [];
+  const waiters = [];
+  ws.on("message", (d) => { const m = JSON.parse(d); const w = waiters.findIndex((x) => x.pred(m)); if (w >= 0) waiters.splice(w, 1)[0].ok(m); else inbox.push(m); });
+  ws.on("open", () => ws.send(JSON.stringify(first)));
+  const next = (pred, ms = 3000) => new Promise((ok, no) => {
+    const i = inbox.findIndex(pred); if (i >= 0) return ok(inbox.splice(i, 1)[0]);
+    const w = { pred, ok }; waiters.push(w);
+    setTimeout(() => { const at = waiters.indexOf(w); if (at >= 0) { waiters.splice(at, 1); no(new Error("timeout waiting")); } }, ms);
+  });
+  const none = async (pred, ms = 400) => { try { await next(pred, ms); return false; } catch { return true; } };
+  const say = (m) => ws.send(JSON.stringify(m));
+  return { ws, next, none, say };
+}
+const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); for (const p of procs) p.kill("SIGKILL"); process.exit(1); } console.log("ok  ", msg); };
+const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const guest = async (name) => { const c = client({ t: "hello", token: "guest:" + name, v: 2 }); await c.next((m) => m.t === "lobby"); return c; };
+
+const PISTOL = generate("weapon/wren_pistol"), SHOTGUN = generate("weapon/breaker_shotgun"), MACHETE = generate("weapon/machete");
+const CARBINE = generate("weapon/harrow_carbine"), ARROWS = generate("ammo/arrow");
+
+// ---- A PvP server with two players ----
+const ann = await guest("Ann");
+ann.say({ t: "create", name: "Range", access: "private", password: "" });
+const room = await ann.next((m) => m.t === "welcome");
+const ben = await guest("Ben");
+ben.say({ t: "join", server: room.server.id });
+const benIn = await ben.next((m) => m.t === "welcome");
+const annId = room.id, benId = benIn.id;
+const at = room.spawn || { x: 0, y: 0, z: 0 };
+const place = (c, dx) => { for (let i = 0; i < 3; i++) c.say({ t: "s", x: at.x + dx, y: at.y, z: at.z }); };
+place(ann, 0);
+place(ben, 5);
+ann.say({ t: "server_settings", pvp: true });
+await ben.next((m) => m.t === "pvp" && m.pvp === true);
+await pause(300);
+
+// ---- Drawing ----
+ann.say({ t: "arm", w: PISTOL, aim: true });
+const armed = await ben.next((m) => m.t === "arm");
+assert(armed.id === annId && armed.w === PISTOL && armed.aim === true, "a drawn weapon and its aim reach the others");
+ann.say({ t: "arm", w: "0123456789abcdef" });
+assert(await ben.none((m) => m.t === "arm"), "an unknown weapon is not relayed");
+ann.say({ t: "arm", w: PISTOL, aim: false });
+await ben.next((m) => m.t === "arm" && m.aim === false);
+const cal = await guest("Cal");
+cal.say({ t: "join", server: room.server.id });
+await cal.next((m) => m.t === "welcome");
+const arms = await cal.next((m) => m.t === "arms");
+assert(arms.list.length === 1 && arms.list[0].id === annId && arms.list[0].w === PISTOL, "a player who arrives is told what everyone has drawn");
+
+// ---- Shots and fire rate ----
+const shoot = (c, w, dx = 1) => c.say({ t: "shot", w, x: at.x, y: at.y + 1.4, z: at.z, dx, dy: 0, dz: 0 });
+shoot(ann, PISTOL);
+shoot(ann, PISTOL);
+const seen = await ben.next((m) => m.t === "shot");
+assert(seen.id === annId && seen.w === PISTOL && seen.dx === 1, "a shot is relayed to the others");
+assert(await ben.none((m) => m.t === "shot", 150), "a second pistol shot straight away is refused (fire rate)");
+ann.say({ t: "hit", id: benId, k: 11, w: PISTOL, n: 1 });
+const hurt = await ben.next((m) => m.t === "hurt");
+assert(hurt.dmg === 16 && hurt.k === 11 && hurt.w === PISTOL && hurt.hp === 84, "a pistol hit deals the server's damage and names the weapon");
+ann.say({ t: "hit", id: benId, k: 11, w: PISTOL, n: 1 });
+assert(await ben.none((m) => m.t === "hurt"), "one shot can't hit twice");
+shoot(ann, PISTOL);
+assert(!!(await ben.next((m) => m.t === "shot")), "after the pistol's interval the next shot goes through");
+shoot(ann, CARBINE);
+assert(await ben.none((m) => m.t === "shot"), "a shot from a weapon that isn't drawn is refused");
+
+// ---- Range ----
+place(ben, 75);
+await pause(250);
+shoot(ann, PISTOL);
+await ben.next((m) => m.t === "shot");
+ann.say({ t: "hit", id: benId, k: 11, w: PISTOL, n: 1 });
+assert(await ben.none((m) => m.t === "hurt"), "a pistol hit from 75 m is refused (range 60)");
+
+// ---- Shotgun pellets and falloff ----
+place(ben, 5);
+await pause(250);
+ann.say({ t: "arm", w: SHOTGUN, aim: true });
+await ben.next((m) => m.t === "arm" && m.w === SHOTGUN);
+shoot(ann, SHOTGUN);
+await ben.next((m) => m.t === "shot");
+ann.say({ t: "hit", id: benId, k: 11, w: SHOTGUN, n: 9 });
+assert(await ben.none((m) => m.t === "hurt"), "more pellets than a shell holds are refused");
+ann.say({ t: "hit", id: benId, k: 11, w: SHOTGUN, n: 6 });
+const blast = await ben.next((m) => m.t === "hurt");
+assert(blast.dmg === 42, "six pellets at 5 m deal 6 x 7");
+ann.say({ t: "hit", id: benId, k: 11, w: SHOTGUN, n: 3 });
+assert(await ben.none((m) => m.t === "hurt"), "a shell's pellets can't be used twice");
+
+// ---- Melee weapons ----
+place(ben, 1);
+await pause(950);
+ann.say({ t: "hit", id: benId, k: 10, w: MACHETE });
+assert(await ben.none((m) => m.t === "hurt"), "a machete that isn't drawn deals nothing");
+ann.say({ t: "arm", w: MACHETE });
+await ben.next((m) => m.t === "arm" && m.w === MACHETE);
+ann.say({ t: "hit", id: benId, k: 10, w: MACHETE });
+const cut = await ben.next((m) => m.t === "hurt");
+assert(cut.dmg === 30 && cut.k === 10, "a drawn machete in reach deals 30");
+ann.say({ t: "hit", id: benId, k: 10, w: MACHETE });
+assert(await ben.none((m) => m.t === "hurt"), "a second swing before the swing time is refused");
+ann.say({ t: "shot", w: MACHETE, x: 0, y: 0, z: 0, dx: 1, dy: 0, dz: 0 });
+assert(await ben.none((m) => m.t === "shot"), "a melee weapon can't shoot");
+
+// ---- Ammo and weapons are ground items ----
+ann.say({ t: "drop", ref: 7, h: ARROWS, id: 17, a: 12, x: at.x + .5, y: at.y, z: at.z });
+const arrows = await ben.next((m) => m.t === "item");
+assert(arrows.item.id === 17 && arrows.item.h === ARROWS && arrows.item.a === 12, "arrows can be dropped and seen by others");
+ann.say({ t: "drop", ref: 8, h: generate("weapon/field_hatchet"), id: 16, a: 1, x: at.x + .5, y: at.y, z: at.z });
+assert(await ben.none((m) => m.t === "item"), "the hatchet is still never a ground item");
+
+for (const p of procs) p.kill("SIGKILL");
+console.log("weapons: all checks passed");
+process.exit(0);

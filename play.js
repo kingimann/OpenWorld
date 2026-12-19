@@ -23,6 +23,7 @@
 
 import * as odhash from "./odhash.js";
 import { createShop } from "./shop.js";
+import { createWeapons, K_MELEE, K_SHOT } from "./weapons.js";
 
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
@@ -56,7 +57,7 @@ function filtered(msg) {
   return msg.replace(/[A-Za-z']+/g, (word) => (FILTER.includes(word.toLowerCase()) ? "*".repeat(word.length) : word));
 }
 
-// Item shapes the game understands: ids 1-15 (16, the hatchet, is per player),
+// Item shapes the game understands: ids 1-27 except 16 (the hatchet is per player),
 // amounts 1-99, bags may carry one level of contents. Games with ODHash name
 // items by hash ("h"); odhash.js refuses unknown or client-forbidden ids, and
 // every item sent back out carries both the hash and the old id.
@@ -78,6 +79,7 @@ export function createPlay(ctx) {
   const reports = [];           // the latest reports, newest last (staff see them as they come in)
   let nextItem = 1;
   const shop = createShop({ send, ac, here, touch });   // shops and the coin purse (shop.js)
+  const weapons = createWeapons({ send, broadcast, ac, here, touch });   // drawn weapons, shots and weapon hits (weapons.js)
   let nextBag = 1;
 
   // Per-world state is kept on the world object itself.
@@ -117,9 +119,11 @@ export function createPlay(ctx) {
     if (w.chat.length) send(client.ws, { t: "chat_history", messages: w.chat });
     if (client.hp !== 100) broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
     sendWaypoint(client, world);   // the party's waypoint in this server, if one is set
+    weapons.entered(client, world);   // what everyone has drawn (weapons.js)
   }
 
   function left(client, world) {
+    weapons.left(client);
     client.gear = null;
     client.suspect = null;
   }
@@ -539,12 +543,19 @@ export function createPlay(ctx) {
     const [world] = here(client);
     if (!world?.pvp) return;
     const target = world.players.get(String(m.id || ""));
+    const armed = m.k === K_MELEE || m.k === K_SHOT;   // a weapon from the weapon slots (weapons.js)
     const k = int(m.k, 0, 2, 0);
     if (!target || target === client || !client.state || !target.state) return;
     if ((client.hp ?? 100) <= 0 || (target.hp ?? 100) <= 0) return;   // the downed can't hit or be hit
     const now = Date.now();
     if ((target.shieldUntil || 0) > now) return send(client.ws, { t: "shield", id: target.id, s: Math.ceil((target.shieldUntil - now) / 1000) });
     unshield(client, world);   // attacking ends your own protection
+    if (armed) {
+      const b = weapons.blow(client, target, m, dist(client.state, target.state));
+      if (!b) return;
+      touch(client);
+      return damage(world, client, target, b.dmg, b.k, b.w);
+    }
     if (now - (client.hitAt || 0) < 450) return ac.rate(client, "hitting faster than a swing");
     if (!ac.reach(client, "hitting a player", dist(client.state, target.state), HIT_RANGE[k] + 1)) return;
     client.hitAt = now;
@@ -553,12 +564,13 @@ export function createPlay(ctx) {
   }
 
   // Applies a checked blow (hit() above, run-overs from vehicles.js with k 3).
-  function damage(world, attacker, target, dmg, k) {
+  // w: the weapon's ODHash id for k 10 and 11 (weapons.js), so the victim's game can name it.
+  function damage(world, attacker, target, dmg, k, w) {
     if ((target.shieldUntil || 0) > Date.now()) return;   // just respawned: protected
     target.hp = Math.max(0, (target.hp ?? 100) - dmg);
     target.lastHitBy = attacker.id;
     target.lastHitAt = Date.now();
-    send(target.ws, { t: "hurt", by: attacker.id, name: attacker.name, dmg, k, hp: target.hp });
+    send(target.ws, { t: "hurt", by: attacker.id, name: attacker.name, dmg, k, hp: target.hp, ...(w ? { w } : {}) });
     broadcast(world, { t: "hp", id: target.id, hp: target.hp }, target);
     if (target.hp <= 0) downed(world, target, attacker);
   }
@@ -685,6 +697,7 @@ export function createPlay(ctx) {
 
   function handle(client, m) {
     if (shop.handle(client, m)) return;   // shop_trade (shop.js)
+    if (weapons.handle(client, m)) return;   // arm, shot (weapons.js)
     switch (m.t) {
       case "waypoint": return waypoint(client, m);
       case "chat": return chat(client, m);
