@@ -149,10 +149,29 @@ function send(ws, obj) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
 }
 
+// A client that stops reading (stalled connection) would otherwise buffer every
+// movement frame until the ping sweep drops it. Movement is skipped for such a
+// client (the next state replaces it); every other message still goes out.
+const STATE_BACKLOG = 256 * 1024;
+
 function broadcast(world, obj, except) {
   if (!world) return;
   const text = JSON.stringify(obj);
-  for (const c of world.players.values()) if (c !== except && c.ws.readyState === c.ws.OPEN) c.ws.send(text);
+  const state = obj.t === "s";
+  for (const c of world.players.values()) {
+    if (c === except || c.ws.readyState !== c.ws.OPEN) continue;
+    if (state && c.ws.bufferedAmount > STATE_BACKLOG) continue;
+    c.ws.send(text);
+  }
+}
+
+// The same message to many clients: stringified once.
+function sendAll(clients, obj, filter) {
+  let text = null;
+  for (const c of clients) {
+    if (!c || (filter && !filter(c)) || c.ws.readyState !== c.ws.OPEN) continue;
+    c.ws.send(text ??= JSON.stringify(obj));
+  }
 }
 
 // Ask Supabase who owns the token. Works with both the new asymmetric
@@ -280,17 +299,24 @@ for (const name of OFFICIAL) {
 function info(world, viewer) {
   let friends = 0;
   const friendNames = [];
-  if (viewer) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
+  if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
   return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
            owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames };
 }
 
-function sendList(client) {
+function hasFriendIn(world, client) {
+  if (!client.friends.size) return false;
+  for (const c of world.players.values()) if (client.friends.has(c.user)) return true;
+  return false;
+}
+
+// hosted: community.list(), passed in when sending to many clients at once.
+function sendList(client, hosted = community.list()) {
   const list = [...servers.values()]
-    .filter((w) => w.listed || w.id === client.room || (client.friends.size && [...w.players.values()].some((c) => client.friends.has(c.user))))
+    .filter((w) => w.listed || w.id === client.room || hasFriendIn(w, client))
     .map((w) => info(w, client))
     .sort((a, b) => (b.official - a.official) || (b.friends - a.friends) || (b.players - a.players) || a.name.localeCompare(b.name));
-  list.push(...community.list());   // player-hosted servers, after this server's own
+  list.push(...hosted);   // player-hosted servers, after this server's own
   send(client.ws, { t: "servers", servers: list, limit: ROOM_LIMIT });
 }
 
@@ -299,7 +325,8 @@ function listChanged() {
   if (listTimer) return;
   listTimer = setTimeout(() => {
     listTimer = null;
-    for (const c of byUser.values()) if (c.authed && !c.room) sendList(c);
+    let hosted = null;
+    for (const c of byUser.values()) if (c.authed && !c.room) sendList(c, hosted ??= community.list());
   }, 1000);
 }
 
@@ -680,7 +707,7 @@ async function staffRole(client, m) {
     target.role = row.role;
     notice(target.user, `${client.name} made you ${row.role === "player" ? "a player" : "a " + ROLE_NAME[row.role].toLowerCase()}.`);
   }
-  for (const c of byUser.values()) if (c.authed) send(c.ws, { t: "role", user: row.user_id, role: row.role });
+  sendAll(byUser.values(), { t: "role", user: row.user_id, role: row.role }, (c) => c.authed);
   notice(client.user, `${row.display_name} is now ${ROLE_NAME[row.role]}.`);
 }
 
@@ -692,7 +719,7 @@ function announce(client, text) {
   const now = Date.now();
   if (now - (client.announcedAt || 0) < 10_000) return notice(client.user, "Wait a few seconds between announcements.");
   client.announcedAt = now;
-  for (const c of byUser.values()) if (c.authed) send(c.ws, { t: "announce", from: client.name, role: client.role, msg });
+  sendAll(byUser.values(), { t: "announce", from: client.name, role: client.role, msg }, (c) => c.authed);
   console.log(`Announcement from ${client.name}: ${msg}`);
 }
 
@@ -981,7 +1008,7 @@ function partyView(party) {
 
 function sendParty(party) {
   const view = partyView(party);
-  for (const user of party.members.keys()) { const c = byUser.get(user); if (c) send(c.ws, view); }
+  sendAll(Array.from(party.members.keys(), (user) => byUser.get(user)), view);
 }
 
 function notice(user, msg) {
@@ -1157,7 +1184,7 @@ async function shutdown() {
   if (stopping) return;
   stopping = true;
   console.log("Shutting down");
-  for (const c of byUser.values()) if (c.authed) send(c.ws, { t: "restart", seconds: 5, msg: "The server is restarting. You will be reconnected in a moment." });
+  sendAll(byUser.values(), { t: "restart", seconds: 5, msg: "The server is restarting. You will be reconnected in a moment." }, (c) => c.authed);
   await play.saveAll().catch(() => {});
   community.stop();
   setTimeout(() => {

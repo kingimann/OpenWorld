@@ -55,6 +55,11 @@ export function createPlay(ctx) {
   let nextItem = 1;
 
   // Per-world state is kept on the world object itself.
+  // One message already stringified, to one client.
+  function sendText(c, wire) {
+    if (c?.ws && c.ws.readyState === c.ws.OPEN) c.ws.send(wire);
+  }
+
   function stateOf(world) {
     if (!world.play) world.play = { items: new Map(), chests: new Map(), chat: [], seeded: false, seedBy: null, seedUntil: 0, seedLeft: 0 };
     return world.play;
@@ -132,14 +137,17 @@ export function createPlay(ctx) {
       const w = stateOf(world);
       w.chat.push(out);
       if (w.chat.length > CHAT_KEEP) w.chat.shift();
-      for (const c of world.players.values()) if (!blocks(client, c)) send(c.ws, out);
+      const wire = JSON.stringify(out);
+      for (const c of world.players.values()) if (!blocks(client, c)) sendText(c, wire);
     } else if (ch === "lobby") {
       if (client.room) return;
-      for (const c of byUser.values()) if (c.authed && !c.room && !blocks(client, c)) send(c.ws, out);
+      const wire = JSON.stringify(out);
+      for (const c of byUser.values()) if (c.authed && !c.room && !blocks(client, c)) sendText(c, wire);
     } else if (ch === "party") {
       const party = parties.get(partyOf.get(client.user));
       if (!party) return notice(client.user, "You are not in a party.");
-      for (const user of party.members.keys()) { const c = byUser.get(user); if (c?.authed) send(c.ws, out); }
+      const wire = JSON.stringify(out);
+      for (const user of party.members.keys()) { const c = byUser.get(user); if (c?.authed) sendText(c, wire); }
     } else {
       const target = typeof m.to === "string" ? byUser.get(m.to) : null;
       if (!target?.authed) return notice(client.user, "That player is not online.");
@@ -176,7 +184,8 @@ export function createPlay(ctx) {
     reports.push(entry);
     if (reports.length > 100) reports.shift();
     console.log(`Report from ${client.name} about ${target.name}: ${entry.reason}`);
-    for (const c of byUser.values()) if (c.authed && rank(c) >= 1) send(c.ws, entry);
+    const wire = JSON.stringify(entry);
+    for (const c of byUser.values()) if (c.authed && rank(c) >= 1) sendText(c, wire);
     notice(client.user, `Thanks. Staff have been told about ${target.name}.`);
   }
 
