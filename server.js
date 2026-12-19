@@ -348,7 +348,8 @@ const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), r
                              kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
 const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac,
-                          loaded: (c, saved) => quests.loaded(c, saved) });
+                          loaded: (c, saved) => quests.loaded(c, saved),
+                          skyOf: (world) => sky.stateOf(world) });   // fishing rolls by time of day and weather (fishing.js)
 // Quest rewards (paid once, into the anti-cheat ledger) and party quest progress (quests.js).
 const quests = createQuests({ byUser, parties, partyOf, send, ac });
 // Player-made visual scripts: placed objects, graph checks, events, rewards (scripts.js).

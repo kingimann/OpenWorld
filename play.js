@@ -23,6 +23,7 @@
 //   the player leaves, every few minutes, and before a restart.
 // - Survival needs (needs.js): a hunger and thirst ceiling per player, food
 //   checked against the item ledger, and starvation and thirst damage.
+// - Fishing (fishing.js): the server rolls each fish and checks every catch.
 //
 // The game still runs its own inventory: the server checks shapes, ranges and
 // distances, and decides who gets an item when two players grab it at once.
@@ -30,6 +31,7 @@
 import { createNpcs } from "./npc.js";
 import { createShop } from "./shop.js";
 import { createNeeds } from "./needs.js";
+import { createFishing } from "./fishing.js";
 import * as odhash from "./odhash.js";
 import { createWeapons, K_MELEE, K_SHOT } from "./weapons.js";
 
@@ -65,7 +67,7 @@ function filtered(msg) {
   return msg.replace(/[A-Za-z']+/g, (word) => (FILTER.includes(word.toLowerCase()) ? "*".repeat(word.length) : word));
 }
 
-// Item shapes the game understands: ids 1-33 except 16 (the hatchet is per player),
+// Item shapes the game understands: ids 1-41 except 16 (the hatchet is per player),
 // amounts 1-99, bags may carry one level of contents. Games with ODHash name
 // items by hash ("h"); odhash.js refuses unknown or client-forbidden ids, and
 // every item sent back out carries both the hash and the old id.
@@ -82,7 +84,7 @@ function cleanItem(raw, depth = 0) {
 }
 
 export function createPlay(ctx) {
-  const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME, ac } = ctx;
+  const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME, ac, skyOf } = ctx;
   const mutes = new Map();      // user -> until
   const reports = [];           // the latest reports, newest last (staff see them as they come in)
   let nextItem = 1;
@@ -91,6 +93,7 @@ export function createPlay(ctx) {
                             weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) });   // weapon hits on NPCs (weapons.js)
   const weapons = createWeapons({ send, broadcast, ac, here, touch });   // drawn weapons, shots and weapon hits (weapons.js)
   const needs = createNeeds({ send, ac, here, serverDamage });   // hunger, thirst and food (needs.js)
+  const fishing = createFishing({ send, ac, here, skyOf });   // casts, bites and catches (fishing.js)
   let nextBag = 1;
 
   // Per-world state is kept on the world object itself.
@@ -138,6 +141,7 @@ export function createPlay(ctx) {
   function left(client, world) {
     weapons.left(client);
     needs.left(client);
+    fishing.left(client);
     client.gear = null;
     client.suspect = null;
     npcs.left(client, world);
@@ -736,6 +740,7 @@ export function createPlay(ctx) {
     if (shop.handle(client, m)) return;   // shop_trade (shop.js)
     if (weapons.handle(client, m)) return;   // arm, shot (weapons.js)
     if (needs.handle(client, m)) return;   // needs, eat (needs.js)
+    if (fishing.handle(client, m)) return;   // fish_cast, fish_reel, fish_cancel (fishing.js)
     switch (m.t) {
       case "waypoint": return waypoint(client, m);
       case "chat": return chat(client, m);

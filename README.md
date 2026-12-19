@@ -107,6 +107,22 @@ Messages:
 
 `npm test` runs `test-needs.js` too.
 
+## Fishing
+
+`fishing.js` (wired in through `play.js`) checks catches from the game's fishing rod (`Assets/Studio/Fishing`). The game shows the cast and the reeling minigame; the server decides what bites and whether a catch counts.
+
+- `fish_cast {n, x, y, z, bait}`: cast number `n` landed at x/y/z. The player must be in a world and up, hold a fishing rod (id 40, `tool/fishing_rod`) in the anti-cheat item ledger, cast within 22 m and no sooner than 1.2 s after the last cast. With `bait` one bait (41, `item/bait_worms`) is consumed from the ledger. The server rolls the fish from the world's sky (time of day and weather, see `fish-table.js`, kept in step with the game's `StudioFish.cs`) and answers `fish_bite {n, s, f}`: the bite comes after `s` seconds and the fish fights with strength `f`.
+- `fish_reel {n, ok, s}`: the minigame ended. A catch must match the cast, come at least 1.5 s + 3 s x fight after the bite (sooner flags anti-cheat `fishing` and loses the fish), within 90 s, with the player still within 7 m of where they stood, and under `FISH_PER_10_MIN`. The fish enters the item ledger and the player gets `fish_caught {n, id, h, kg}` (old id, ODHash id, weight). Anything refused gets `fish_lost {n, why}`.
+- `fish_cancel {n}` drops the cast.
+- Fish (ids 34-39: `fish/bluegill`, `fish/carp`, `fish/perch`, `fish/catfish`, `fish/trout`, `fish/golden_koi`) are food in `food-table.js` (`eat`), and fish, rod and bait are ordinary ground items, chest contents, shop stock and saved items. Koi are rare and favour storms and bait, catfish bite best at night and in rain, trout at dawn and in rain or fog.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FISHING` | on | `off` ignores fishing messages (the game then fishes offline-style only when not in a server) |
+| `FISH_PER_10_MIN` | 40 | Most catches a player may land in ten minutes |
+
+`npm test` runs `test-fishing.js` too.
+
 ## Player-made scripts
 
 `scripts.js` keeps the objects players place in each server (logic blocks, doors, plates, lamps, crates, signs, pillars, balls) and the node graphs attached to them. The game builds the graphs in its in-game editor (`Assets/Studio/Scripting`).
