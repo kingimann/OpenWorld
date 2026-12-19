@@ -1,0 +1,181 @@
+{
+  "v": 1,
+  "limits": { "perObject": 16, "colliders": 4, "joints": 2, "bodies": 64, "lights": 32, "particles": 24, "audio": 24, "health": 100, "pickups": 100, "json": 8192, "tags": 32, "layers": 8, "tagLength": 20 },
+  "tags": ["Untagged", "Player", "Enemy", "Pickup", "Platform", "Respawn", "Finish"],
+  "types": [
+    { "type": "Rigidbody", "title": "Rigidbody", "group": "Physics", "max": 1, "budget": "bodies",
+      "help": "Lets physics move the object: gravity, pushes and collisions.",
+      "fields": [
+        { "key": "mass", "label": "Mass", "kind": "num", "def": "1", "min": 0.05, "max": 500 },
+        { "key": "drag", "label": "Drag", "kind": "num", "def": "0", "min": 0, "max": 20 },
+        { "key": "angularDrag", "label": "Angular Drag", "kind": "num", "def": "0.05", "min": 0, "max": 20 },
+        { "key": "gravity", "label": "Use Gravity", "kind": "bool", "def": "true" },
+        { "key": "kinematic", "label": "Is Kinematic", "kind": "bool", "def": "false", "tip": "Moved only by scripts and movers, never pushed." },
+        { "key": "lockRotation", "label": "Freeze Rotation", "kind": "bool", "def": "false" },
+        { "key": "detection", "label": "Collision Detection", "kind": "choice", "def": "Discrete", "options": ["Discrete", "Continuous"] }
+      ] },
+    { "type": "BoxCollider", "title": "Box Collider", "group": "Physics", "family": "collider", "max": 4,
+      "help": "A box shaped solid or trigger area.",
+      "fields": [
+        { "key": "trigger", "label": "Is Trigger", "kind": "bool", "def": "false" },
+        { "key": "material", "label": "Material", "kind": "choice", "def": "Default", "options": ["Default", "Ice", "Rubber", "Wood", "Metal", "Stone", "Bouncy", "Custom"] },
+        { "key": "friction", "label": "Friction", "kind": "num", "def": "0.6", "min": 0, "max": 1, "show": "material=Custom" },
+        { "key": "bounce", "label": "Bounciness", "kind": "num", "def": "0", "min": 0, "max": 1, "show": "material=Custom" },
+        { "key": "center", "label": "Center", "kind": "vec", "def": "0,0.5,0", "min": -20, "max": 20 },
+        { "key": "size", "label": "Size", "kind": "vec", "def": "1,1,1", "min": 0.01, "max": 40 }
+      ] },
+    { "type": "SphereCollider", "title": "Sphere Collider", "group": "Physics", "family": "collider", "max": 4,
+      "help": "A ball shaped solid or trigger area.",
+      "fields": [
+        { "key": "trigger", "label": "Is Trigger", "kind": "bool", "def": "false" },
+        { "key": "material", "label": "Material", "kind": "choice", "def": "Default", "options": ["Default", "Ice", "Rubber", "Wood", "Metal", "Stone", "Bouncy", "Custom"] },
+        { "key": "friction", "label": "Friction", "kind": "num", "def": "0.6", "min": 0, "max": 1, "show": "material=Custom" },
+        { "key": "bounce", "label": "Bounciness", "kind": "num", "def": "0", "min": 0, "max": 1, "show": "material=Custom" },
+        { "key": "center", "label": "Center", "kind": "vec", "def": "0,0.5,0", "min": -20, "max": 20 },
+        { "key": "radius", "label": "Radius", "kind": "num", "def": "0.5", "min": 0.01, "max": 20 }
+      ] },
+    { "type": "CapsuleCollider", "title": "Capsule Collider", "group": "Physics", "family": "collider", "max": 4,
+      "help": "A pill shaped solid or trigger area.",
+      "fields": [
+        { "key": "trigger", "label": "Is Trigger", "kind": "bool", "def": "false" },
+        { "key": "material", "label": "Material", "kind": "choice", "def": "Default", "options": ["Default", "Ice", "Rubber", "Wood", "Metal", "Stone", "Bouncy", "Custom"] },
+        { "key": "friction", "label": "Friction", "kind": "num", "def": "0.6", "min": 0, "max": 1, "show": "material=Custom" },
+        { "key": "bounce", "label": "Bounciness", "kind": "num", "def": "0", "min": 0, "max": 1, "show": "material=Custom" },
+        { "key": "center", "label": "Center", "kind": "vec", "def": "0,1,0", "min": -20, "max": 20 },
+        { "key": "radius", "label": "Radius", "kind": "num", "def": "0.5", "min": 0.01, "max": 20 },
+        { "key": "height", "label": "Height", "kind": "num", "def": "2", "min": 0.01, "max": 40 },
+        { "key": "direction", "label": "Direction", "kind": "choice", "def": "Y-Axis", "options": ["X-Axis", "Y-Axis", "Z-Axis"] }
+      ] },
+    { "type": "MeshCollider", "title": "Mesh Collider", "group": "Physics", "family": "collider", "max": 1,
+      "help": "A convex hull wrapped around the object's own shape.",
+      "fields": [
+        { "key": "trigger", "label": "Is Trigger", "kind": "bool", "def": "false" },
+        { "key": "material", "label": "Material", "kind": "choice", "def": "Default", "options": ["Default", "Ice", "Rubber", "Wood", "Metal", "Stone", "Bouncy", "Custom"] },
+        { "key": "friction", "label": "Friction", "kind": "num", "def": "0.6", "min": 0, "max": 1, "show": "material=Custom" },
+        { "key": "bounce", "label": "Bounciness", "kind": "num", "def": "0", "min": 0, "max": 1, "show": "material=Custom" }
+      ] },
+    { "type": "HingeJoint", "title": "Hinge Joint", "group": "Joints", "family": "joint", "max": 2, "needs": ["Rigidbody"],
+      "help": "Swings around an axis, like a door or a wheel.",
+      "fields": [
+        { "key": "connect", "label": "Connected Object", "kind": "object", "def": "", "len": 32, "tip": "Name of another of your objects with a Rigidbody. Empty: fixed to the world." },
+        { "key": "anchor", "label": "Anchor", "kind": "vec", "def": "0,0,0", "min": -20, "max": 20 },
+        { "key": "axis", "label": "Axis", "kind": "vec", "def": "0,1,0", "min": -1, "max": 1 },
+        { "key": "limits", "label": "Use Limits", "kind": "bool", "def": "false" },
+        { "key": "min", "label": "Min Angle", "kind": "num", "def": "-90", "min": -180, "max": 180, "show": "limits=true" },
+        { "key": "maxAngle", "label": "Max Angle", "kind": "num", "def": "90", "min": -180, "max": 180, "show": "limits=true" },
+        { "key": "motor", "label": "Use Motor", "kind": "bool", "def": "false" },
+        { "key": "speed", "label": "Motor Speed", "kind": "num", "def": "90", "min": -1000, "max": 1000, "show": "motor=true" },
+        { "key": "force", "label": "Motor Force", "kind": "num", "def": "50", "min": 0, "max": 1000, "show": "motor=true" },
+        { "key": "breakForce", "label": "Break Force", "kind": "num", "def": "0", "min": 0, "max": 100000, "tip": "0 never breaks." }
+      ] },
+    { "type": "FixedJoint", "title": "Fixed Joint", "group": "Joints", "family": "joint", "max": 2, "needs": ["Rigidbody"],
+      "help": "Holds the object rigidly to another one or to the world.",
+      "fields": [
+        { "key": "connect", "label": "Connected Object", "kind": "object", "def": "", "len": 32 },
+        { "key": "breakForce", "label": "Break Force", "kind": "num", "def": "0", "min": 0, "max": 100000, "tip": "0 never breaks." }
+      ] },
+    { "type": "SpringJoint", "title": "Spring Joint", "group": "Joints", "family": "joint", "max": 2, "needs": ["Rigidbody"],
+      "help": "Pulls the object back toward another one or a point, like a spring.",
+      "fields": [
+        { "key": "connect", "label": "Connected Object", "kind": "object", "def": "", "len": 32 },
+        { "key": "anchor", "label": "Anchor", "kind": "vec", "def": "0,0,0", "min": -20, "max": 20 },
+        { "key": "spring", "label": "Spring", "kind": "num", "def": "50", "min": 0, "max": 1000 },
+        { "key": "damper", "label": "Damper", "kind": "num", "def": "2", "min": 0, "max": 100 },
+        { "key": "minDistance", "label": "Min Distance", "kind": "num", "def": "0", "min": 0, "max": 20 },
+        { "key": "maxDistance", "label": "Max Distance", "kind": "num", "def": "0.5", "min": 0, "max": 20 },
+        { "key": "breakForce", "label": "Break Force", "kind": "num", "def": "0", "min": 0, "max": 100000, "tip": "0 never breaks." }
+      ] },
+    { "type": "ConstantForce", "title": "Constant Force", "group": "Motion", "max": 1, "needs": ["Rigidbody"],
+      "help": "Pushes and turns the body all the time.",
+      "fields": [
+        { "key": "force", "label": "Force", "kind": "vec", "def": "0,0,0", "min": -1000, "max": 1000 },
+        { "key": "torque", "label": "Torque", "kind": "vec", "def": "0,0,0", "min": -1000, "max": 1000 },
+        { "key": "relative", "label": "Relative To Object", "kind": "bool", "def": "false" }
+      ] },
+    { "type": "Spin", "title": "Spin", "group": "Motion", "max": 1,
+      "help": "Turns the object at a steady speed (degrees per second).",
+      "fields": [
+        { "key": "speed", "label": "Degrees / Second", "kind": "vec", "def": "0,45,0", "min": -720, "max": 720 },
+        { "key": "local", "label": "Local Axes", "kind": "bool", "def": "true" }
+      ] },
+    { "type": "Mover", "title": "Mover", "group": "Motion", "max": 1,
+      "help": "Moves the object to an offset and back, in step for every player.",
+      "fields": [
+        { "key": "offset", "label": "Offset", "kind": "vec", "def": "0,2,0", "min": -32, "max": 32 },
+        { "key": "seconds", "label": "Travel Time", "kind": "num", "def": "3", "min": 0.2, "max": 60 },
+        { "key": "pause", "label": "Pause", "kind": "num", "def": "0.5", "min": 0, "max": 30 },
+        { "key": "mode", "label": "Mode", "kind": "choice", "def": "Ping-pong", "options": ["Ping-pong", "Loop"] },
+        { "key": "ease", "label": "Ease", "kind": "choice", "def": "Smooth", "options": ["Smooth", "Linear"] },
+        { "key": "running", "label": "Running", "kind": "bool", "def": "true" }
+      ] },
+    { "type": "AudioSource", "title": "Audio Source", "group": "Audio", "max": 1, "budget": "audio",
+      "help": "Plays one of the game's sounds from the object.",
+      "fields": [
+        { "key": "sound", "label": "Sound", "kind": "choice", "def": "amb_wind", "options": ["amb_wind", "amb_bird", "amb_city", "amb_courtyard", "amb_horn", "box_open", "box_close", "drop", "hit_wood", "hit_stone", "hit_soft", "impact_item_hard", "impact_item_soft", "impact_item_wood", "pickup", "throw", "use_light", "use_drink", "use_eat", "veh_engine", "veh_horn", "ui_confirm", "ui_click"] },
+        { "key": "volume", "label": "Volume", "kind": "num", "def": "0.8", "min": 0, "max": 1 },
+        { "key": "pitch", "label": "Pitch", "kind": "num", "def": "1", "min": 0.5, "max": 2 },
+        { "key": "loop", "label": "Loop", "kind": "bool", "def": "true" },
+        { "key": "onStart", "label": "Play On Start", "kind": "bool", "def": "true" },
+        { "key": "range", "label": "Max Distance", "kind": "num", "def": "20", "min": 2, "max": 60 }
+      ] },
+    { "type": "Light", "title": "Light", "group": "Rendering", "max": 1, "budget": "lights",
+      "help": "A point or spot light.",
+      "fields": [
+        { "key": "mode", "label": "Type", "kind": "choice", "def": "Point", "options": ["Point", "Spot", "Area"] },
+        { "key": "color", "label": "Color", "kind": "color", "def": "#FFE2B8" },
+        { "key": "intensity", "label": "Intensity", "kind": "num", "def": "1.5", "min": 0, "max": 8 },
+        { "key": "range", "label": "Range", "kind": "num", "def": "8", "min": 0.5, "max": 40 },
+        { "key": "angle", "label": "Spot Angle", "kind": "num", "def": "45", "min": 10, "max": 160, "show": "mode=Spot" },
+        { "key": "when", "label": "When", "kind": "choice", "def": "Always", "options": ["Always", "Night", "Day"] },
+        { "key": "flicker", "label": "Flicker", "kind": "bool", "def": "false" },
+        { "key": "offset", "label": "Offset", "kind": "vec", "def": "0,1,0", "min": -20, "max": 20 },
+        { "key": "on", "label": "On", "kind": "bool", "def": "true" }
+      ] },
+    { "type": "Particles", "title": "Particle Emitter", "group": "Rendering", "max": 1, "budget": "particles",
+      "help": "Sparks, smoke, fire and other small effects.",
+      "fields": [
+        { "key": "preset", "label": "Preset", "kind": "choice", "def": "Sparks", "options": ["Sparks", "Smoke", "Fire", "Embers", "Steam", "Exhaust", "Dust", "Leaves", "Fireflies", "Droplets", "Debris", "WoodChips"] },
+        { "key": "color", "label": "Color", "kind": "color", "def": "#FFC266" },
+        { "key": "rate", "label": "Rate / Second", "kind": "num", "def": "20", "min": 0, "max": 200 },
+        { "key": "size", "label": "Size", "kind": "num", "def": "0.15", "min": 0.02, "max": 1.5 },
+        { "key": "lifetime", "label": "Lifetime", "kind": "num", "def": "1.5", "min": 0.1, "max": 10 },
+        { "key": "speed", "label": "Speed", "kind": "num", "def": "2", "min": 0, "max": 20 },
+        { "key": "offset", "label": "Offset", "kind": "vec", "def": "0,0.5,0", "min": -20, "max": 20 },
+        { "key": "on", "label": "Playing", "kind": "bool", "def": "true" }
+      ] },
+    { "type": "Health", "title": "Health", "group": "Gameplay", "max": 1, "budget": "health",
+      "help": "Players can damage and break the object. The server keeps the count.",
+      "fields": [
+        { "key": "max", "label": "Max Health", "kind": "num", "def": "100", "min": 1, "max": 10000 },
+        { "key": "respawn", "label": "Respawn (s)", "kind": "num", "def": "10", "min": 0, "max": 600, "tip": "0 never comes back until the server restarts." },
+        { "key": "whenZero", "label": "When Broken", "kind": "choice", "def": "Hide", "options": ["Hide", "Nothing"] },
+        { "key": "bar", "label": "Show Health Bar", "kind": "bool", "def": "true" }
+      ] },
+    { "type": "Pickup", "title": "Pickup", "group": "Gameplay", "max": 1, "budget": "pickups",
+      "help": "Players press the interact key to take an item. The server hands it out.",
+      "fields": [
+        { "key": "item", "label": "Item", "kind": "choice", "def": "Apple", "options": ["Water flask", "Apple", "Herb sprig", "Firewood", "Stone", "Bandage roll", "Lantern", "Compass", "Twine", "Wooden torch"] },
+        { "key": "count", "label": "Count", "kind": "num", "def": "1", "min": 1, "max": 5, "step": 1 },
+        { "key": "respawn", "label": "Respawn (s)", "kind": "num", "def": "30", "min": 5, "max": 3600 },
+        { "key": "prompt", "label": "Prompt", "kind": "text", "def": "Pick up", "len": 24 }
+      ] },
+    { "type": "Interactable", "title": "Interactable", "group": "Gameplay", "max": 1,
+      "help": "Players press the interact key to do something.",
+      "fields": [
+        { "key": "prompt", "label": "Prompt", "kind": "text", "def": "Use", "len": 24 },
+        { "key": "range", "label": "Range", "kind": "num", "def": "3", "min": 1, "max": 6 },
+        { "key": "cooldown", "label": "Cooldown (s)", "kind": "num", "def": "0.5", "min": 0, "max": 60 },
+        { "key": "action", "label": "Action", "kind": "choice", "def": "Script event", "options": ["Script event", "Play sound", "Toggle light", "Toggle particles", "Toggle mover", "Push"] },
+        { "key": "sound", "label": "Sound", "kind": "choice", "def": "ui_confirm", "show": "action=Play sound", "options": ["ui_confirm", "ui_click", "box_open", "box_close", "pickup", "drop", "hit_wood", "hit_stone", "use_light", "veh_horn"] }
+      ] },
+    { "type": "SoundEmitter", "title": "Sound Emitter", "group": "Audio", "max": 1, "virtual": true,
+      "help": "A sound from the Sound browser that rides on this object (made in the Sounds tool).",
+      "fields": [] },
+    { "type": "Animator", "title": "Animator", "group": "Animation", "max": 1, "virtual": true,
+      "help": "Animate this object on a timeline (opens the Animation tab).",
+      "fields": [] },
+    { "type": "Script", "title": "Script", "group": "Scripting", "max": 1, "only": "script", "virtual": true,
+      "help": "The object's visual script (scripted objects only).",
+      "fields": [] }
+  ]
+}

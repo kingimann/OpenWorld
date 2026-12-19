@@ -1,0 +1,342 @@
+// Base building (the game's Assets/Studio/Base).
+//
+// Players place pieces on a 3 m grid: foundations, walls, doorways, windows,
+// doors, floors, stairs, roofs, storage boxes and claim posts. The game does
+// the snapping and the support checks; the server checks what matters for
+// fairness and keeps the pieces:
+//   - who may build: never guests; staff always; official servers allow
+//     everyone unless BUILD_OFFICIAL=staff; player servers follow the owner
+//     and the same "Everyone can build" switch as scripts;
+//   - claims: within CLAIM_RADIUS of a claim post only players authorized at
+//     that post may build, remove, repair, open doors and use boxes; claim
+//     posts keep 1.26 radii apart; anyone at a post can authorize themselves;
+//   - reach, rate, per-player and per-server piece limits, overlapping pieces,
+//     doors only in empty doorways;
+//   - costs: unless the server is set to free building, each piece costs
+//     materials, taken through the anti-cheat item ledger (the game takes
+//     them from the pack when the piece appears); removing gives half back;
+//   - damage: blows (punch/kick/hatchet, the same HIT_DAMAGE as players) on
+//     your own pieces, or anyone's when the server has PvP on. Melee weapons
+//     (k 10 with w, weapon-table.js) deal their damage times the weapon's
+//     `pieces` factor (the crowbar pries, a blade glances off); the drawn
+//     weapon and swing time are checked by weapons.js when the server has it
+//     (ctx.weaponHit). Arrows and bullets (k 11) never break pieces. A destroyed
+//     storage box leaves its contents in a bag (play.js spawnBag);
+//   - storage boxes work like death bags: rev, ledger, refused changes get
+//     the server's contents back.
+// Pieces live in the shared placed-object store (placed.js, cat "build"), so
+// they are saved to Supabase and sent with every placed_world snapshot.
+//
+// Messages (game -> server): build_hello, build_place, build_remove,
+// build_repair, build_door, build_auth, build_hit, build_box, build_free.
+// (server -> game): build_rules, build_piece, build_gone, build_state,
+// build_refund, build_repaired, build_error.
+
+const FIREWOOD = 4, STONE = 5, TWINE = 9;
+// Keep in step with StudioBase.Kinds in Assets/Studio/Base/StudioBase.cs.
+export const KINDS = {
+  "Foundation": { slot: "cell", hp: 500, cost: [FIREWOOD, 4, STONE, 2] },
+  "Wall": { slot: "edge", hp: 400, cost: [FIREWOOD, 3] },
+  "Doorway": { slot: "edge", hp: 350, cost: [FIREWOOD, 3] },
+  "Window": { slot: "edge", hp: 300, cost: [FIREWOOD, 3] },
+  "Door": { slot: "door", hp: 250, cost: [FIREWOOD, 2, TWINE, 1] },
+  "Floor": { slot: "cell", hp: 300, cost: [FIREWOOD, 3] },
+  "Stairs": { slot: "stairs", hp: 300, cost: [FIREWOOD, 4] },
+  "Roof": { slot: "cell", hp: 300, cost: [FIREWOOD, 3] },
+  "Storage box": { slot: "free", hp: 150, cost: [FIREWOOD, 4], box: 6 * 4 },
+  "Large box": { slot: "free", hp: 220, cost: [FIREWOOD, 6, TWINE, 1], box: 8 * 6 },
+  "Claim post": { slot: "free", hp: 300, cost: [FIREWOOD, 2, STONE, 2] },
+};
+const HIT_DAMAGE = [8, 12, 25];   // punch, kick, hatchet (play.js)
+export const CLAIM_RADIUS = 25;
+const LIMITS = {
+  perPlayer: Number(process.env.BUILD_PIECES_PER_PLAYER) || 400,
+  perServer: Number(process.env.BUILD_PIECES_PER_SERVER) || 4000,
+  reach: 32, useReach: 5.5, hitReach: 5, auth: 16, stateMax: 4000, repairWaitMs: 30_000,
+};
+const OFFICIAL_BUILD = (process.env.BUILD_OFFICIAL || "all").toLowerCase();   // "all" or "staff"
+const FREE_DEFAULT = process.env.BUILD_FREE === "1";
+
+const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
+const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
+const round = (v) => Math.round(v * 1000) / 1000;
+const parse = (s, fallback) => { try { const v = JSON.parse(s || ""); return v && typeof v === "object" ? v : fallback; } catch { return fallback; } };
+
+// Same shape as play.js cleanItem: what a box may hold.
+function cleanItem(raw, depth = 0) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = odhash.itemId(raw);   // same rule as play.js: every item the game knows (food, ammo, weapons), not just 1-15
+  if (!id) return null;
+  const h = odhash.wireOf(id);
+  const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, id === CASH ? CASH_STACK : 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  if (depth === 0 && Array.isArray(raw.inner) && raw.inner.length) item.inner = raw.inner.slice(0, 40).map((i) => cleanItem(i, 1)).filter(Boolean);
+  return item;
+}
+
+import { K_MELEE, K_SHOT, weaponById, plainMelee, CASH, CASH_STACK } from "./weapon-table.js";
+import * as odhash from "./odhash.js";
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
+
+export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag, weaponHit }) {
+  let seq = 0;
+  const worldOf = (c) => (c.room ? servers.get(c.room) : null);
+  const error = (c, msg) => send(c.ws, { t: "build_error", msg });
+  const pieces = (world) => placed.list(world, "build");
+  const free = (world) => { const v = placed.meta(world, "build.free"); return v === undefined ? FREE_DEFAULT : v === true; };
+  const everyone = (world) => placed.meta(world, "scripts.everyone") !== false;   // the scripts switch (scripts.js)
+  const stateOf = (r) => { const s = parse(r.state, {}); if (!Number.isInteger(s.hp)) s.hp = KINDS[r.kind]?.hp ?? 100; return s; };
+  const dataOf = (r) => parse(r.data, {});
+  const flat = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const centre = (r) => ({ x: r.x, y: r.y + (KINDS[r.kind]?.slot === "free" ? 0.5 : 1.4), z: r.z });
+  const override = (c, world) => !c.guest && (rank(c) >= 1 || allows(world, c, "edit", placed));
+
+  function allowed(c, kind, perSecond, burst) {
+    const now = Date.now();
+    const b = (c.buildRate ||= {})[kind] ||= { tokens: burst, at: now };
+    b.tokens = Math.min(burst, b.tokens + ((now - b.at) / 1000) * perSecond);
+    b.at = now;
+    if (b.tokens < 1) return false;
+    b.tokens -= 1;
+    return true;
+  }
+
+  function canBuild(c, world) {
+    if (c.guest) return false;
+    if (rank(c) >= 1 || world.owner === c.user) return true;
+    if (world.official) return OFFICIAL_BUILD === "all";
+    return allows(world, c, "build", placed);
+  }
+
+  function claimsAt(world, at) {
+    return pieces(world).filter((r) => r.kind === "Claim post" && flat(r, at) <= CLAIM_RADIUS);
+  }
+  const authorizedOn = (claim, user) => claim.owner === user || (dataOf(claim).auth || []).includes(user);
+  const authorized = (world, at, user) => claimsAt(world, at).every((cl) => authorizedOn(cl, user));
+  // Remove or repair: staff and the server owner; otherwise authorized here and
+  // either the piece's owner or inside a claim (shared bases).
+  const mayEdit = (c, world, r) => override(c, world) || (authorized(world, r, c.user) && (r.owner === c.user || claimsAt(world, r).length > 0));
+  const mayUse = (c, world, r) => override(c, world) || authorized(world, r, c.user);
+  // Create mode edit locks (placed.js): whoever may edit a piece may hold its lock,
+  // and nobody else removes, repairs or clears it while someone holds it.
+  placed.editable?.("build", mayEdit);
+  function busy(c, world, r) {
+    const l = placed.lockedFor?.(world, r.id, c);
+    if (!l) return false;
+    error(c, `${l.name || "Someone"} is editing this right now.`);
+    return true;
+  }
+
+  function wire(r) {
+    return { id: r.id, kind: r.kind, owner: r.owner || "", ownerName: r.ownerName || "", x: r.x, y: r.y, z: r.z, ry: r.ry, data: r.data || "", state: r.state || "" };
+  }
+  function setState(world, r, s) {
+    const text = JSON.stringify(s);
+    if (text.length > LIMITS.stateMax) return false;
+    placed.setState(world, r.id, text);
+    broadcast(world, { t: "build_state", id: r.id, state: text });
+    return true;
+  }
+
+  // Pays for a piece from the player's item ledger (false when they don't have it).
+  function pay(c, world, cost, share = 1) {
+    if (free(world)) return true;
+    const take = [];
+    for (let i = 0; i + 1 < cost.length; i += 2) take.push([cost[i], Math.ceil(cost[i + 1] * share)]);
+    if (!ac?.spend) return true;
+    const done = [];
+    for (const [id, n] of take) {
+      if (n <= 0) continue;
+      if (!ac.spend(c, id, n, "building")) { for (const [did, dn] of done) ac.gained(c, did, dn); return false; }
+      done.push([id, n]);
+    }
+    return true;
+  }
+  function refund(c, world, r) {
+    if (free(world)) return;
+    const cost = KINDS[r.kind].cost;
+    for (let i = 0; i + 1 < cost.length; i += 2) { const n = Math.floor(cost[i + 1] * 0.5); if (n > 0) ac?.gained?.(c, cost[i], n); }
+    send(c.ws, { t: "build_refund", kind: r.kind, share: 0.5 });
+  }
+
+  function hello(c, world) {
+    send(c.ws, { t: "build_rules", free: free(world), officialAll: OFFICIAL_BUILD === "all" });
+  }
+
+  function place(c, world, m) {
+    const kind = Object.hasOwn(KINDS, m.kind) ? m.kind : null;
+    if (!kind) return error(c, "Unknown piece.");
+    const def = KINDS[kind];
+    if (!canBuild(c, world)) return error(c, c.guest ? "Guests can't build. Create an account to build." : world.official ? "Only staff can build on this server." : "Only the server owner can build here.");
+    if (!allowed(c, "place", 4, 8)) return error(c, "Slow down a little.");
+    const at = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
+    if (c.state && dist(at, c.state) > LIMITS.reach) return error(c, "Too far away.");
+    const all = pieces(world);
+    if (all.length >= LIMITS.perServer) return error(c, `This server has the most pieces allowed (${LIMITS.perServer}).`);
+    if (rank(c) < 1 && all.filter((r) => r.owner === c.user).length >= LIMITS.perPlayer) return error(c, `You have placed the most pieces allowed (${LIMITS.perPlayer}).`);
+    if (!authorized(world, at, c.user)) return error(c, "That's inside someone else's claim.");
+    if (kind === "Claim post" && all.some((r) => r.kind === "Claim post" && flat(r, at) < CLAIM_RADIUS * 1.26)) return error(c, "Too close to another claim.");
+    // One piece per spot of each kind of slot.
+    const sameSpot = (r) => KINDS[r.kind]?.slot === def.slot && dist(r, at) < 0.3;
+    if (def.slot !== "free" && all.some(sameSpot)) return error(c, "Something is already there.");
+    if (def.slot === "door" && !all.some((r) => r.kind === "Doorway" && dist(r, at) < 0.3)) return error(c, "Doors go in a doorway.");
+    if (!pay(c, world, def.cost)) return error(c, "You don't have the materials for that.");
+    const id = "b" + Date.now().toString(36) + (seq++ % 1296).toString(36).padStart(2, "0");
+    const data = kind === "Claim post" ? JSON.stringify({ auth: [c.user], names: [c.name || ""] }) : "";
+    const r = placed.put(world, { id, cat: "build", kind, owner: c.user, ownerName: c.name || "", label: kind, ...at,
+                                  ry: round(((num(m.ry, 1e6) % 360) + 360) % 360), data, state: JSON.stringify({ hp: def.hp }) });
+    broadcast(world, { t: "build_piece", piece: wire(r), by: c.id, ref: int(m.r, 0, 1e9, 0) });
+  }
+
+  function remove(c, world, m) {
+    const r = placed.get(world, String(m.id || ""));
+    if (!r || r.cat !== "build") return;
+    if (!mayEdit(c, world, r)) return error(c, "Only players authorized here can remove this.");
+    if (busy(c, world, r)) return;
+    if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
+    if (KINDS[r.kind].box && (stateOf(r).items || []).length) return error(c, `Empty the ${r.kind.toLowerCase()} first.`);
+    // A door comes out with its doorway.
+    if (r.kind === "Doorway") for (const d of pieces(world)) if (d.kind === "Door" && dist(d, r) < 0.3) { placed.drop(world, d.id); broadcast(world, { t: "build_gone", id: d.id }); refund(c, world, d); }
+    placed.drop(world, r.id);
+    broadcast(world, { t: "build_gone", id: r.id });
+    refund(c, world, r);
+  }
+
+  function repair(c, world, m) {
+    const r = placed.get(world, String(m.id || ""));
+    if (!r || r.cat !== "build") return;
+    if (!mayEdit(c, world, r)) return error(c, "Only players authorized here can repair this.");
+    if (busy(c, world, r)) return;
+    if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
+    const s = stateOf(r), max = KINDS[r.kind].hp;
+    if (s.hp >= max) return;
+    if (Date.now() - (s.hurtAt || 0) < LIMITS.repairWaitMs) return error(c, "It was damaged moments ago. Repair it in a little while.");
+    const wood = free(world) ? 0 : Math.ceil(4 * (1 - s.hp / max));
+    if (wood && !pay(c, world, [FIREWOOD, wood])) return error(c, `Repairing needs ${wood} firewood.`);
+    s.hp = max;
+    setState(world, r, s);
+    if (wood) send(c.ws, { t: "build_repaired", wood });
+  }
+
+  function door(c, world, m) {
+    const r = placed.get(world, String(m.id || ""));
+    if (!r || r.kind !== "Door") return;
+    if (c.state && dist(centre(r), c.state) > LIMITS.useReach) return;
+    if (!allowed(c, "door", 4, 6)) return;
+    if (!mayUse(c, world, r)) return error(c, "Locked.");
+    const s = stateOf(r);
+    s.open = !s.open;
+    setState(world, r, s);
+  }
+
+  function auth(c, world, m) {
+    const r = placed.get(world, String(m.id || ""));
+    if (!r || r.kind !== "Claim post" || c.guest) return;
+    if (c.state && dist(centre(r), c.state) > LIMITS.useReach) return error(c, "Get closer to the post.");
+    const d = dataOf(r);
+    let ids = Array.isArray(d.auth) ? d.auth.filter((x) => typeof x === "string") : [];
+    let names = Array.isArray(d.names) ? d.names.map((x) => String(x ?? "").slice(0, 40)) : [];
+    while (names.length < ids.length) names.push("");
+    if (m.clear === true) {
+      if (!authorizedOn(r, c.user) && !override(c, world)) return error(c, "Only authorized players can clear the list.");
+      if (busy(c, world, r)) return;
+      ids = []; names = [];
+    } else {
+      const at = ids.indexOf(c.user);
+      if (m.on === true && at < 0) {
+        if (ids.length >= LIMITS.auth) return error(c, `A claim post holds at most ${LIMITS.auth} players.`);
+        ids.push(c.user); names.push(c.name || "");
+      } else if (m.on !== true && at >= 0) { ids.splice(at, 1); names.splice(at, 1); }
+    }
+    const next = placed.put(world, { ...r, data: JSON.stringify({ auth: ids, names }) });
+    broadcast(world, { t: "build_piece", piece: wire(next), by: c.id, ref: 0 });
+  }
+
+  function hit(c, world, m) {
+    const r = placed.get(world, String(m.id || ""));
+    if (!r || r.cat !== "build") return;
+    if (m.k === K_SHOT) return;   // arrows and bullets don't break pieces
+    const k = m.k === K_MELEE ? K_MELEE : int(m.k, 0, 2, -1);
+    if (k < 0) return;
+    const now = Date.now();
+    if (now - (c.buildHitAt || 0) < 450) return ac?.rate?.(c, "hitting buildings faster than a swing");
+    c.buildHitAt = now;
+    if (c.state && dist(centre(r), c.state) > LIMITS.hitReach) return;
+    if (!world.pvp && !mayEdit(c, world, r)) return;   // others' pieces only with PvP on
+    let dmg = k === K_MELEE ? 0 : HIT_DAMAGE[k];
+    if (k === K_MELEE) {
+      // Reach was checked against the piece above (pieces are big), so the weapon check gets 0 m.
+      const w = weaponById(String(m.w || ""));
+      if (!w || w.kind !== "melee") return ac?.malformed?.(c, "a building hit with something that isn't a melee weapon");
+      const ok = weaponHit ? !!weaponHit(c, m, 0, "a building") : plainMelee(c, w, 0, ac, "hitting a building") > 0;
+      if (!ok) return;
+      dmg = Math.round(w.damage * w.pieces);
+    }
+    const s = stateOf(r);
+    s.hp = Math.max(0, s.hp - dmg);
+    s.hurtAt = now;
+    if (s.hp > 0) { setState(world, r, s); return; }
+    // Destroyed: a door goes with its doorway, a box leaves its contents behind.
+    if (r.kind === "Doorway") for (const d of pieces(world)) if (d.kind === "Door" && dist(d, r) < 0.3) { placed.drop(world, d.id); broadcast(world, { t: "build_gone", id: d.id }); }
+    const items = KINDS[r.kind].box ? s.items || [] : [];
+    placed.drop(world, r.id);
+    broadcast(world, { t: "build_gone", id: r.id });
+    if (items.length) spawnBag?.(world, { x: r.x, y: r.y, z: r.z }, `${r.kind} contents`, items);
+  }
+
+  // Taking from or putting into a box works like a death bag (rev, item ledger).
+  function box(c, world, m) {
+    const r = placed.get(world, String(m.id || ""));
+    if (!r || !KINDS[r.kind]?.box || !Array.isArray(m.items)) return;
+    const s = stateOf(r);
+    const refuse = () => send(c.ws, { t: "build_state", id: r.id, state: JSON.stringify(s), refused: true });
+    if (int(m.rev, 0, 1e9, -1) !== (s.rev || 0)) return refuse();
+    if (!mayUse(c, world, r)) return refuse();
+    if (c.state && dist(centre(r), c.state) > LIMITS.useReach) return refuse();
+    const items = m.items.slice(0, KINDS[r.kind].box).map((i) => cleanItem(i)).filter(Boolean);
+    const delta = new Map();
+    const count = (list, sign) => { for (const i of list) { delta.set(i.id, (delta.get(i.id) || 0) + sign * i.a); for (const j of i.inner || []) delta.set(j.id, (delta.get(j.id) || 0) + sign * j.a); } };
+    count(items, 1); count(s.items || [], -1);
+    if (ac?.spend) {
+      const spent = [];
+      for (const [id, n] of delta) if (n > 0) {
+        if (!ac.spend(c, id, n, "store in a box")) { for (const [sid, sn] of spent) ac.gained(c, sid, sn); return refuse(); }
+        spent.push([id, n]);
+      }
+      for (const [id, n] of delta) if (n < 0) ac.gained(c, id, -n);
+    }
+    const next = { ...s, items, rev: (s.rev || 0) + 1 };
+    if (!setState(world, r, next)) return refuse();
+  }
+
+  function setFree(c, world, m) {
+    if (world.official ? rank(c) < 2 : world.owner !== c.user && rank(c) < 2) return error(c, "Only the server owner can change building costs.");
+    placed.meta(world, "build.free", m.free === true);
+    broadcast(world, { t: "build_rules", free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
+  }
+
+  function run(c, world, m) {
+    switch (m.t) {
+      case "build_hello": hello(c, world); return true;
+      case "build_place": place(c, world, m); return true;
+      case "build_remove": remove(c, world, m); return true;
+      case "build_repair": repair(c, world, m); return true;
+      case "build_door": door(c, world, m); return true;
+      case "build_auth": auth(c, world, m); return true;
+      case "build_hit": hit(c, world, m); return true;
+      case "build_box": box(c, world, m); return true;
+      case "build_free": setFree(c, world, m); return true;
+    }
+    return true;
+  }
+
+  function handle(c, m) {
+    if (typeof m.t !== "string" || !m.t.startsWith("build_")) return false;
+    const world = worldOf(c);
+    if (!world) return true;
+    if (!world.placedLoaded) { placed.ready(world).then(() => { if (c.room === world.id) run(c, world, m); }); return true; }
+    return run(c, world, m);
+  }
+
+  return { handle, KINDS, LIMITS };
+}

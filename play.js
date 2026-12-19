@@ -1,0 +1,936 @@
+// In-game systems that sit on top of the server list (server.js):
+//
+// - Chat: server, lobby, party and whispers, with a spam limit, an optional
+//   word filter, staff mutes and player reports.
+// - Ping: the game measures its round trip; everyone in a server sees each
+//   player's ping every few seconds.
+// - Anti-cheat hooks (anticheat.js): movement, reach, hit timing and the item
+//   ledger. Idle players are moved to the list after AFK_MINUTES.
+// - World: items on the ground, chests, building doors, the dropped hatchet and
+//   health are shared by everyone in the same server. Optional PvP (set by the owner).
+// - NPCs (npc.js): records of the NPCs players fought or that one player's
+//   game drives, their health, and NPC blows on players.
+// - Shops (shop.js): the coin purse kept with the account, and trades with
+//   shopkeeper NPCs checked against prices, stock, reach and the item ledger.
+// - Wildlife (wildlife.js): the same for animals (birds, strays, deer):
+//   who drives a scared animal, health, kills, respawns and dog bites.
+// - Death and respawn: death bags (the dead player's pack, lootable by anyone,
+//   gone when empty or after BAG_MINUTES), one sleeping bag per player per
+//   server, respawn at a spawn point, the sleeping bag or a party member, and
+//   a few seconds of respawn protection.
+// - Party waypoint: one map waypoint per party, shared with the members in
+//   the same server.
+// - Saved progress: the game sends its inventory, vitals and position; the
+//   server keeps the latest and writes it to Supabase (save_player_state) when
+//   the player leaves, every few minutes, and before a restart.
+// - Survival needs (needs.js): a hunger and thirst ceiling per player, food
+//   checked against the item ledger, and starvation and thirst damage.
+// - Fishing (fishing.js): the server rolls each fish and checks every catch.
+// - Campfires and cooking (camp.js): fires built from firewood, raw meat
+//   cooked into cooked meat. Animals drop meat and hide (wildlife.js LOOT)
+//   as ground items through spawnItem.
+// - Rented flats (apartments.js, through ctx hooks): a rented flat's door stays
+//   shut for players without a key (ctx.mayOpenDoor), respawn at:"home"
+//   (ctx.homeSpot), and the coin purse for rent and furniture (charge).
+// - Dropped items (drops.js): the owner picks whether ground items are saved
+//   (placed store, cat "drop", restored by restoreDrops after placed.ready),
+//   disappear after some minutes, or are destroyed when dropped (setDrops).
+//
+// The game still runs its own inventory: the server checks shapes, ranges and
+// distances, and decides who gets an item when two players grab it at once.
+
+import { createNpcs } from "./npc.js";
+import { createShop } from "./shop.js";
+import { CASH, CASH_STACK } from "./weapon-table.js";
+import { createNeeds } from "./needs.js";
+import { createFishing } from "./fishing.js";
+import * as odhash from "./odhash.js";
+import { createWeapons, K_MELEE, K_SHOT } from "./weapons.js";
+import { createWildlife } from "./wildlife.js";
+import { createCamp } from "./camp.js";
+import { DROP_CAT, defaultDrops, dropsText } from "./drops.js";
+
+const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
+const SAVE_MS = 3 * 60_000;
+const MAX_ITEMS = 300;            // items lying around in one server
+const SAVED_MAX = Number(process.env.DROP_SAVE_MAX) || 600;   // the same when the owner saves dropped items (drops.js)
+const DROP_MINUTE_MS = Number(process.env.DROP_MINUTE_MS) || 60_000;   // one minute of a drop timer (tests make it short)
+const MAX_DOORS = 2000;           // open doors remembered in one server (closed ones are forgotten)
+const DOOR_ID = /^[A-Za-z0-9_\-\/.:]{1,72}$/;   // the game's door ids, e.g. "c3_-2/b1/d0" (flat doors: unit id + "/door", apartments.js)
+const CHAT_KEEP = 20;             // messages shown to someone who joins
+const FILTER = (process.env.CHAT_FILTER || "").split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
+const HIT_DAMAGE = [8, 12, 25];   // punch, kick, hatchet
+const HIT_RANGE = [2.4, 2.6, 3.0];
+// Health the game may add on its own (regeneration, a bandage heals 40): a
+// budget that refills over time, so a hacked game can't undo PvP damage.
+const HEAL_PER_SECOND = 1;
+const HEAL_BUDGET = 50;
+const KILL_CREDIT_MS = 10_000;   // a fall or starvation soon after a hit still counts for the hitter
+const BAG_MS = (Number(process.env.BAG_MINUTES) || 10) * 60_000;   // death bags last this long
+const MAX_BAGS = 60;              // death bags lying around in one server
+const BAG_ITEMS = 80;             // stacks in one bag (8 x 10 grid)
+const SHIELD_MS = 8_000;          // respawn protection
+const DEAD_MS = 4_000;            // shortest time between a knockout and the respawn
+
+const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
+const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
+const round = (v) => Math.round(v * 1000) / 1000;
+const text = (raw, max) => String(raw ?? "").replace(/[\u0000-\u001f\u007f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+const blocks = (a, b) => !!(a?.blocked?.has(b?.user) || b?.blocked?.has(a?.user));   // blocking (server.js, social.sql)
+
+function filtered(msg) {
+  if (!FILTER.length) return msg;
+  return msg.replace(/[A-Za-z']+/g, (word) => (FILTER.includes(word.toLowerCase()) ? "*".repeat(word.length) : word));
+}
+
+// Item shapes the game understands: ids 1-45 except 16 (the hatchet is per player),
+// amounts 1-99 (cash, id 45, up to CASH_STACK dollars a stack), bags may carry one level of contents. Games with ODHash name
+// items by hash ("h"); odhash.js refuses unknown or client-forbidden ids, and
+// every item sent back out carries both the hash and the old id.
+function cleanItem(raw, depth = 0) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = odhash.itemId(raw);
+  if (!id) return null;
+  const h = odhash.wireOf(id);
+  const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, id === CASH ? CASH_STACK : 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  if (depth === 0 && Array.isArray(raw.inner) && raw.inner.length) {
+    item.inner = raw.inner.slice(0, 40).map((i) => cleanItem(i, 1)).filter(Boolean);
+  }
+  return item;
+}
+
+// The starting set the game lays down (StudioInventory.PlaceStarters), item id ->
+// amount: the only items seed drops may put out without the ledger, each once.
+// Never cash. The spare pack (15) may hold only its usual contents. Before, a seed
+// could be any item (cash too), so the first player in a new server could make
+// items and money from nothing (two-client test).
+// STARTER_ITEMS "id=amount,..." replaces it (tests; a server with its own starting set).
+const parseStarters = (v) => new Map(String(v).split(",").map((p) => p.split("=").map(Number)).filter(([id, a]) => id > 0 && id !== 45 && a > 0));
+export const STARTER_SET = process.env.STARTER_ITEMS ? parseStarters(process.env.STARTER_ITEMS)
+  : new Map([[2, 2], [3, 3], [4, 2], [9, 1], [5, 2], [13, 1], [15, 1], [24, 1], [17, 12], [25, 1], [18, 12], [21, 1]]);
+const STARTER_BAG = new Map([[2, 4], [1, 1], [6, 2]]);
+const starterLeft = (w, item) => (w.seedItems?.get(item.id) ?? 0) >= item.a &&
+  (item.inner || []).every((i) => (STARTER_BAG.get(i.id) ?? 0) >= i.a);
+
+export function createPlay(ctx) {
+  const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME, ac, skyOf } = ctx;
+  const mutes = new Map();      // user -> until
+  const reports = [];           // the latest reports, newest last (staff see them as they come in)
+  // Ground item ids ("i" + base 36). Saved items keep theirs across restarts, so
+  // a new run starts from the clock instead of 1.
+  let nextItem = Date.now() % 1e12;
+  const store = () => ctx.placed?.() || null;   // placed.js, made after play in server.js
+  const policy = (world) => world.drops || (world.drops = defaultDrops());
+  const shop = createShop({ send, ac, here, touch });   // shops and the cash purse (shop.js)
+  // Cash (item 45): its ledger is the purse, so drops, pickups and chests move the balance (anticheat.js).
+  ac.useCash?.({ get: (c) => (Number.isInteger(c.coins) ? c.coins : null), add: (c, n) => shop.addCash(c, n) });
+  const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE,
+                            weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) });   // weapon hits on NPCs (weapons.js)
+  const weapons = createWeapons({ send, broadcast, ac, here, touch });   // drawn weapons, shots and weapon hits (weapons.js)
+  const wildlife = createWildlife({ servers, send, broadcast, ac, here, downed, touch, spawnItem });   // animals, their loot (wildlife.js)
+  const camp = createCamp({ servers, send, broadcast, ac, here, touch, rank });   // campfires and cooking (camp.js)
+  const needs = createNeeds({ send, ac, here, serverDamage });   // hunger, thirst and food (needs.js)
+  const fishing = createFishing({ send, ac, here, skyOf });   // casts, bites and catches (fishing.js)
+  let nextBag = 1;
+
+  // Per-world state is kept on the world object itself.
+  // One message already stringified, to one client.
+  function sendText(c, wire) {
+    if (c?.ws && c.ws.readyState === c.ws.OPEN) c.ws.send(wire);
+  }
+
+  function stateOf(world) {
+    if (!world.play) world.play = { items: new Map(), at: new Map(), chests: new Map(), bags: new Map(), beds: new Map(), doors: new Map(), chat: [], seeded: false, seedBy: null, seedUntil: 0, seedLeft: 0 };
+    return world.play;
+  }
+
+  // ---------------- Joining and leaving ----------------
+
+  function entered(client, world) {
+    const w = stateOf(world);
+    ac.teleported(client);   // arrive anywhere
+    client.activeAt = Date.now();
+    client.afkWarned = false;
+    client.hp = client.hp ?? 100;
+    const others = [...world.players.values()].filter((c) => c !== client);
+    // Saved ground items may still be loading: they include the starting items, so don't seed twice.
+    const canSeed = !w.seeded && !(policy(world).mode === "save" && !world.placedLoaded);
+    send(client.ws, {
+      t: "world", pvp: !!world.pvp, seed: canSeed, drops: policy(world).mode, dropMinutes: policy(world).minutes,
+      items: [...w.items.values()],
+      chests: [...w.chests.entries()].map(([c, v]) => ({ c, rev: v.rev, items: v.items })),
+      bags: [...w.bags.values()].map(bagNote),
+      bed: w.beds.get(client.user) || null,
+      shields: others.filter((c) => (c.shieldUntil || 0) > Date.now()).map((c) => ({ id: c.id, s: Math.ceil((c.shieldUntil - Date.now()) / 1000) })),
+      doors: [...w.doors.keys()], doorStates: [...w.doors.values()].map((d) => d.s),   // parallel arrays (Unity JsonUtility)
+      gear: others.filter((c) => c.gear).map((c) => ({ id: c.id, ...c.gear })),
+      health: others.map((c) => ({ id: c.id, hp: c.hp ?? 100 })),
+      pings: others.map((c) => ({ id: c.id, ms: c.ms || 0 })),
+    });
+    if (canSeed) { w.seedBy = client.user; w.seedUntil = Date.now() + 15_000; w.seedLeft = STARTER_SET.size; w.seedItems = new Map(STARTER_SET); w.seeded = true; }   // the first player in uploads the starting items (seed: true), once
+    if (w.chat.length) send(client.ws, { t: "chat_history", messages: w.chat });
+    if (client.hp !== 100) broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
+    npcs.entered(client, world);
+    sendWaypoint(client, world);   // the party's waypoint in this server, if one is set
+    weapons.entered(client, world);   // what everyone has drawn (weapons.js)
+    wildlife.entered(client, world);
+    camp.entered(client, world);   // burning campfires (camp.js)
+    needs.entered(client);   // tells the game this server runs hunger and thirst (needs.js)
+  }
+
+  function left(client, world) {
+    weapons.left(client);
+    needs.left(client);
+    fishing.left(client);
+    client.gear = null;
+    client.suspect = null;
+    npcs.left(client, world);
+    wildlife.left(client, world);
+    camp.left(client, world);
+  }
+
+  function closed(world) {
+    world.play = null;
+    npcs.closed(world);
+    wildlife.closed(world);
+    camp.closed(world);
+  }
+
+  // ---------------- Movement checks ----------------
+
+  // Returns false when a move is impossible (anticheat.js decides).
+  function moved(client, next) {
+    const prev = client.state;
+    if (next.mx || next.my || (prev && next.f !== prev.f)) touch(client);
+    return ac.moved(client, prev, next);
+  }
+
+  // The server moved the player (spawn, respawn): the next reports may jump.
+  function teleported(client) {
+    ac.teleported(client);
+    if ((client.hp ?? 100) <= 0) {   // a respawn after a knockout starts at full health
+      client.hp = 100;
+      client.healAt = Date.now();
+      client.heal = HEAL_BUDGET;
+      const [world] = here(client);
+      if (world) broadcast(world, { t: "hp", id: client.id, hp: 100 }, client);
+      needs.reset(client);   // fed and watered again (needs.js)
+    }
+  }
+
+  // ---------------- Death and respawn ----------------
+
+  const bagNote = (b) => ({ b: b.b, rev: b.rev, x: b.x, y: b.y, z: b.z, name: b.name, items: b.items });
+
+  // The game empties its pack into a bag where the player died. Every stack
+  // must be something the server saw them get; anything else is left out.
+  function bagDrop(client, m) {
+    const [world, w] = here(client);
+    if (!world || !Array.isArray(m.items)) return;
+    const pos = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
+    if (client.state && !ac.reach(client, "dropping a death bag", dist(pos, client.state), 6)) return;
+    const now = Date.now();
+    if (now - (client.bagAt || 0) < 3000) return ac.rate(client, "dropping death bags too fast");
+    client.bagAt = now;
+    const items = m.items.slice(0, BAG_ITEMS).map((i) => cleanItem(i)).filter(Boolean)
+      .filter((i) => ac.spend(client, i.id, i.a, "death bag") && (i.inner || []).every((j) => ac.spend(client, j.id, j.a, "death bag")));
+    const ref = int(m.ref, 0, 1e9, 0);
+    if (!items.length) return send(client.ws, { t: "bag", b: "", ref, refused: true });
+    const bag = { b: "b" + (nextBag++).toString(36), rev: 1, ...pos, name: `${client.name}'s bag`, owner: client.user, items, until: now + BAG_MS };
+    w.bags.set(bag.b, bag);
+    if (w.bags.size > MAX_BAGS) removeBag(world, w, w.bags.keys().next().value);
+    broadcast(world, { t: "bag", ...bagNote(bag), by: client.id, ref });
+  }
+
+  // Taking from or putting into a bag works like a chest (rev, item ledger).
+  function bagSet(client, m) {
+    const [world, w] = here(client);
+    if (!world || !Array.isArray(m.items)) return;
+    const bag = w.bags.get(String(m.b || ""));
+    if (!bag) return send(client.ws, { t: "bag_gone", b: String(m.b || "") });
+    const refuse = () => send(client.ws, { t: "bag", ...bagNote(bag), refused: true });
+    if (int(m.rev, 0, 1e9, -1) !== bag.rev) return refuse();
+    if (client.state && !ac.reach(client, "using a bag", dist(bag, client.state), 4)) return refuse();
+    const items = m.items.slice(0, BAG_ITEMS).map((i) => cleanItem(i)).filter(Boolean);
+    const delta = new Map();
+    const count = (list, sign) => { for (const i of list) { delta.set(i.id, (delta.get(i.id) || 0) + sign * i.a); for (const j of i.inner || []) delta.set(j.id, (delta.get(j.id) || 0) + sign * j.a); } };
+    count(items, 1); count(bag.items, -1);
+    for (const [id, n] of delta) if (n > 0 && !ac.spend(client, id, n, "store in a bag")) return refuse();
+    for (const [id, n] of delta) if (n < 0) ac.gained(client, id, -n);
+    touch(client);
+    if (!items.length) return removeBag(world, w, bag.b);
+    bag.items = items;
+    bag.rev++;
+    broadcast(world, { t: "bag", ...bagNote(bag), by: client.id });
+  }
+
+  function removeBag(world, w, b) {
+    if (!w.bags.delete(b)) return;
+    broadcast(world, { t: "bag_gone", b });
+  }
+
+  // One sleeping bag per player in each server; placing another moves it.
+  function bed(client, m) {
+    const [world, w] = here(client);
+    if (!world) return;
+    if (m.remove === true) { w.beds.delete(client.user); return send(client.ws, { t: "bed", bed: null }); }
+    const pos = { set: true, x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)), h: round(num(m.h, 360)) };
+    if (client.state && !ac.reach(client, "placing a sleeping bag", dist(pos, client.state), 4)) return send(client.ws, { t: "bed", bed: w.beds.get(client.user) || null });
+    w.beds.set(client.user, pos);
+    send(client.ws, { t: "bed", bed: pos });
+  }
+
+  // Where a respawn should put the player when they picked a place (server.js
+  // falls back to a spawn point when this returns null).
+  function respawnSpot(client, world, m) {
+    const w = stateOf(world);
+    if (m?.at === "home") {   // the player's rented flat (apartments.js; it says why when there is none)
+      const home = ctx.homeSpot?.(client, world);
+      if (home) return home;
+    }
+    if (m?.at === "bed") {
+      const b = w.beds.get(client.user);
+      if (b) return { x: b.x, y: b.y + 0.05, z: b.z, h: b.h, near: "bed" };
+      notice(client.user, "Your sleeping bag is gone. You woke at a spawn point.");
+    }
+    if (m?.at === "party") {
+      const party = parties.get(partyOf.get(client.user));
+      const mates = party ? [...party.members.keys()].map((u) => byUser.get(u))
+        .filter((c) => c && c !== client && c.room === world.id && c.state && (c.hp ?? 100) > 0) : [];
+      const mate = mates.find((c) => c.user === party.leader) || mates[0];
+      if (mate) {
+        const a = Math.random() * Math.PI * 2;
+        return { x: round(mate.state.x + Math.sin(a) * 1.5), y: mate.state.y, z: round(mate.state.z + Math.cos(a) * 1.5), h: mate.state.h, near: "party" };
+      }
+      notice(client.user, "No one from your party is up in this server. You woke at a spawn point.");
+    }
+    return null;
+  }
+
+  // Milliseconds until a knocked-out player may respawn (0: now).
+  function respawnWait(client) {
+    if ((client.hp ?? 100) > 0 || !client.downAt) return 0;
+    return Math.max(0, DEAD_MS - (Date.now() - client.downAt));
+  }
+
+  // After the respawn: a few seconds when no one can hurt them (ends early if they attack).
+  function respawned(client) {
+    const [world] = here(client);
+    client.downAt = 0;
+    client.shieldUntil = Date.now() + SHIELD_MS;
+    if (world) broadcast(world, { t: "shield", id: client.id, s: SHIELD_MS / 1000 });
+  }
+
+  function unshield(client, world) {
+    if (!client.shieldUntil) return;
+    client.shieldUntil = 0;
+    broadcast(world, { t: "shield", id: client.id, s: 0 });
+  }
+
+  function touch(client) {
+    client.activeAt = Date.now();
+    client.afkWarned = false;
+  }
+
+  // ---------------- Chat ----------------
+
+  function chat(client, m) {
+    const msg = filtered(text(m.text, 200));
+    if (!msg) return;
+    const now = Date.now();
+    const until = mutes.get(client.user);
+    if (until && until > now) return notice(client.user, `You are muted for ${Math.ceil((until - now) / 60_000)} more minute(s).`);
+    client.chatTokens = Math.min(5, (client.chatTokens ?? 5) + (now - (client.chatAt || now)) / 1500);
+    client.chatAt = now;
+    if (client.chatTokens < 1) return notice(client.user, "You are sending messages too fast.");
+    client.chatTokens -= 1;
+    touch(client);
+    const ch = ["server", "lobby", "party", "whisper"].includes(m.ch) ? m.ch : client.room ? "server" : "lobby";
+    const out = { t: "chat", ch, from: client.user, id: client.id, name: client.name, role: client.role, text: msg, at: now };
+    if (ch === "server") {
+      const world = servers.get(client.room);
+      if (!world) return notice(client.user, "Join a server to chat there.");
+      const w = stateOf(world);
+      w.chat.push(out);
+      if (w.chat.length > CHAT_KEEP) w.chat.shift();
+      const wire = JSON.stringify(out);
+      for (const c of world.players.values()) if (!blocks(client, c)) sendText(c, wire);
+    } else if (ch === "lobby") {
+      if (client.room) return;
+      const wire = JSON.stringify(out);
+      for (const c of byUser.values()) if (c.authed && !c.room && !blocks(client, c)) sendText(c, wire);
+    } else if (ch === "party") {
+      const party = parties.get(partyOf.get(client.user));
+      if (!party) return notice(client.user, "You are not in a party.");
+      const wire = JSON.stringify(out);
+      for (const user of party.members.keys()) { const c = byUser.get(user); if (c?.authed) sendText(c, wire); }
+    } else {
+      const target = typeof m.to === "string" ? byUser.get(m.to) : null;
+      if (!target?.authed) return notice(client.user, "That player is not online.");
+      if (target === client) return;
+      if (blocks(client, target)) return notice(client.user, "You can't message that player.");
+      const whisper = { ...out, to: target.user, toName: target.name };
+      send(target.ws, whisper);
+      send(client.ws, whisper);
+    }
+  }
+
+  // Moderators and up mute players they outrank, from 1 minute to a day (0 unmutes).
+  function mute(client, m) {
+    if (rank(client) < 1) return;
+    const target = typeof m.to === "string" ? byUser.get(m.to) : null;
+    if (!target?.authed) return notice(client.user, "That player is not online.");
+    if (!outranks(client, target)) return notice(client.user, `${target.name} has the same or a higher role than you.`);
+    const minutes = int(m.minutes, 0, 1440, 10);
+    if (minutes === 0) { mutes.delete(target.user); notice(target.user, "You can chat again."); return notice(client.user, `Unmuted ${target.name}.`); }
+    mutes.set(target.user, Date.now() + minutes * 60_000);
+    notice(target.user, `${ROLE_NAME[client.role]} ${client.name} muted you for ${minutes} minute(s).`);
+    notice(client.user, `Muted ${target.name} for ${minutes} minute(s).`);
+  }
+
+  // Anyone can report a player; online staff get it straight away.
+  function report(client, m) {
+    const target = typeof m.to === "string" ? byUser.get(m.to) : null;
+    if (!target || target === client) return;
+    const now = Date.now();
+    if (now - (client.reportedAt || 0) < 30_000) return notice(client.user, "Wait a little before sending another report.");
+    client.reportedAt = now;
+    const entry = { t: "report", from: client.name, fromUser: client.user, about: target.name, aboutUser: target.user,
+                    reason: text(m.reason, 200), server: servers.get(target.room)?.name || "", at: now };
+    reports.push(entry);
+    if (reports.length > 100) reports.shift();
+    console.log(`Report from ${client.name} about ${target.name}: ${entry.reason}`);
+    const wire = JSON.stringify(entry);
+    for (const c of byUser.values()) if (c.authed && rank(c) >= 1) sendText(c, wire);
+    notice(client.user, `Thanks. Staff have been told about ${target.name}.`);
+  }
+
+  // ---------------- Staff commands (chat /give, /heal) ----------------
+
+  // A player in the same server as the staff member, by user id; no id means
+  // the staff member themselves.
+  function sameServer(client, to) {
+    const target = typeof to === "string" && to ? byUser.get(to) : client;
+    return target?.authed && target.room && target.room === client.room ? target : null;
+  }
+
+  // Admins hand items to someone in their server (or themselves). The items go
+  // on that player's ledger, so dropping or storing them later is allowed.
+  function give(client, m) {
+    if (rank(client) < 2) return notice(client.user, "Only admins can give items.");
+    if (!client.room) return notice(client.user, "Join a server first.");
+    const target = sameServer(client, m.to);
+    if (!target) return notice(client.user, "That player is not in this server.");
+    const now = Date.now();
+    client.giveTokens = Math.min(5, (client.giveTokens ?? 5) + (now - (client.giveAt || now)) / 1000);
+    client.giveAt = now;
+    if (client.giveTokens < 1) return notice(client.user, "Slow down a little.");
+    client.giveTokens -= 1;
+    const id = odhash.itemId({ id: m.id, h: m.h });
+    if (!id) return notice(client.user, "That item can't be given.");
+    const a = int(m.a, 1, id === CASH ? CASH_STACK : 99, 1);   // cash: dollars, straight into the purse (the game skips "given" cash and follows the wallet)
+    const h = odhash.wireOf(id);
+    ac.gained(target, id, a);
+    send(target.ws, { t: "given", id, ...(h ? { h } : {}), a, from: client.name });
+    if (target !== client) notice(client.user, `Gave ${target.name} ${a} of item ${id}.`);
+    console.log(`${client.name} gave ${target.name} ${a} of item ${id}`);
+  }
+
+  // Moderators and up bring a player (or themselves) back to full health.
+  // A knocked-out player has to respawn instead.
+  function staffHeal(client, m) {
+    if (rank(client) < 1) return notice(client.user, "Only staff can heal players.");
+    if (!client.room) return notice(client.user, "Join a server first.");
+    const target = sameServer(client, m.to);
+    if (!target) return notice(client.user, "That player is not in this server.");
+    if ((target.hp ?? 100) <= 0) return notice(client.user, `${target.name} is knocked out and has to respawn.`);
+    const now = Date.now();
+    if (now - (client.healCmdAt || 0) < 1000) return;
+    client.healCmdAt = now;
+    target.hp = 100;
+    target.heal = HEAL_BUDGET;
+    target.healAt = now;
+    send(target.ws, { t: "healed", hp: 100, from: client.name });
+    needs.reset(target);   // full hunger and thirst too (needs.js)
+    const [world] = here(target);
+    if (world) broadcast(world, { t: "hp", id: target.id, hp: 100 }, target);
+    notice(client.user, target === client ? "Healed." : `Healed ${target.name}.`);
+  }
+
+  // ---------------- World items ----------------
+
+  function here(client) {
+    const world = servers.get(client.room);
+    return world ? [world, stateOf(world)] : [null, null];
+  }
+
+  function drop(client, m) {
+    const [world, w] = here(client);
+    if (!world) return;
+    const item = cleanItem(m);
+    if (!item) return;
+    const pos = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
+    // Thrown items can land a little way off; starting items are spread around the arrival point.
+    const seeding = m.seed === true && w.seedBy === client.user && Date.now() < w.seedUntil && w.seedLeft > 0 && starterLeft(w, item);
+    if (client.state && !ac.reach(client, "dropping an item", dist(pos, client.state), seeding ? 14 : 12)) return;
+    if (seeding) { w.seedLeft--; w.seedItems.set(item.id, w.seedItems.get(item.id) - item.a); }
+    else if (!ac.spend(client, item.id, item.a, "drop") || !(item.inner || []).every((i) => ac.spend(client, i.id, i.a, "drop in a bag"))) return;
+    // The owner chose to destroy dropped items: it left the pack (ledger charged above) and is gone.
+    if (!seeding && policy(world).mode === "destroy") return send(client.ws, { t: "item_destroyed", ref: int(m.ref, 0, 1e9, 0) });
+    const n = "i" + (nextItem++).toString(36);
+    const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.inner ? { inner: item.inner } : {}), ...pos, ry: round(num(m.ry, 360)) };
+    addGround(world, w, placed);
+    broadcast(world, { t: "item", item: placed, by: client.id, ref: int(m.ref, 0, 1e9, 0) });
+  }
+
+  // ---- The ground store: every ground item goes in and out through these ----
+
+  const recId = (n) => "d:" + n;
+  // Saved mode: the item's record in the placed store (written within a few seconds).
+  function remember(world, item) {
+    const p = store();
+    if (!p || policy(world).mode !== "save") return;
+    p.put(world, { id: recId(item.n), cat: DROP_CAT, kind: String(item.id), x: item.x, y: item.y, z: item.z, ry: item.ry,
+                   data: JSON.stringify({ n: item.n, id: item.id, h: item.h, a: item.a, inner: item.inner }) });
+  }
+  function forget(world, n) {
+    const p = store();
+    if (p?.get(world, recId(n))) p.drop(world, recId(n));
+  }
+  function addGround(world, w, item) {
+    w.items.set(item.n, item);
+    w.at.set(item.n, Date.now());
+    remember(world, item);
+    const cap = policy(world).mode === "save" ? SAVED_MAX : MAX_ITEMS;
+    while (w.items.size > cap) removeGround(world, w, w.items.keys().next().value);   // the oldest goes
+  }
+  function removeGround(world, w, n, by, except) {
+    if (!w.items.delete(n)) return false;
+    w.at.delete(n);
+    forget(world, n);
+    broadcast(world, { t: "item_gone", n, ...(by ? { by } : {}) }, except);
+    return true;
+  }
+
+  // After placed.ready(world) (server.js): saved ground items come back. When the
+  // server no longer saves them (changed while it was down), they come back once
+  // and go after the timer.
+  function restoreDrops(world) {
+    const p = store();
+    if (!p || !servers.has(world.id) || servers.get(world.id) !== world) return 0;
+    const w = stateOf(world);
+    const saving = policy(world).mode === "save";
+    let restored = 0;
+    for (const r of p.list(world, DROP_CAT)) {
+      let d = null;
+      try { d = JSON.parse(r.data); } catch {}
+      const item = d && cleanItem(d);
+      const n = typeof d?.n === "string" && /^i[0-9a-z]{1,16}$/.test(d.n) ? d.n : null;
+      if (!item || !n || w.items.has(n)) { if (!item || !n) p.drop(world, r.id); continue; }
+      const back = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.inner ? { inner: item.inner } : {}),
+                     x: round(num(r.x, 5000)), y: round(num(r.y, 5000)), z: round(num(r.z, 5000)), ry: round(num(r.ry, 360)) };
+      w.items.set(n, back);
+      w.at.set(n, Date.now());
+      if (!saving) p.drop(world, r.id);
+      if (world.players.size) broadcast(world, { t: "item", item: back });
+      restored++;
+    }
+    if (restored && saving) w.seeded = true;   // the starting items are among them
+    if (restored) console.log(`Restored ${restored} dropped item(s) in ${world.name}`);
+    return restored;
+  }
+
+  // The owner (server.js server_settings) or the dashboard (admin.js) changed the policy.
+  function setDrops(world, next) {
+    const was = policy(world);
+    world.drops = { mode: next.mode, minutes: next.minutes };
+    const w = world.play;
+    const p = store();
+    if (w && next.mode === "save" && was.mode !== "save") for (const it of w.items.values()) remember(world, it);
+    if (next.mode !== "save") {
+      if (w && was.mode === "save") for (const n of w.at.keys()) w.at.set(n, Date.now());   // the timer starts now
+      if (p) for (const r of p.list(world, DROP_CAT)) p.drop(world, r.id);
+    }
+    if (was.mode === next.mode && was.minutes === next.minutes) return false;
+    broadcast(world, { t: "drops", drops: next.mode, dropMinutes: next.minutes, text: dropsText(next) });
+    return true;
+  }
+
+  // An item the server itself puts on the ground (animal loot: wildlife.js).
+  // Same store, ids and eviction as drop(); `by` is the client id credited
+  // (the killer), and no ref. Returns the item's n, or null.
+  function spawnItem(world, id, amount, at, by) {
+    const w = stateOf(world);
+    const item = cleanItem({ id, a: amount });
+    if (!item) return null;
+    const n = "i" + (nextItem++).toString(36);
+    const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a,
+                     x: round(num(at.x, 5000)), y: round(num(at.y, 5000)), z: round(num(at.z, 5000)), ry: round(Math.random() * 360) };
+    addGround(world, w, placed);
+    broadcast(world, { t: "item", item: placed, by: by || "" });
+    return n;
+  }
+
+  // First grab wins. The loser is told so the game can hand the item back.
+  function take(client, m) {
+    const [world, w] = here(client);
+    if (!world) return;
+    const item = w.items.get(String(m.n || ""));
+    if (!item || (client.state && !ac.reach(client, "grabbing an item", dist(item, client.state), 5))) return send(client.ws, { t: "take_denied", n: String(m.n || "") });
+    const left = int(m.left, 0, item.id === CASH ? CASH_STACK - 1 : 98, 0);   // part of a stack can stay on the ground
+    if (left > 0 && left < item.a) {
+      ac.gained(client, item.id, item.a - left);
+      item.a = left;
+      remember(world, item);
+      broadcast(world, { t: "item", item });
+      return;
+    }
+    ac.gained(client, item.id, item.a);
+    for (const i of item.inner || []) ac.gained(client, i.id, i.a);
+    send(client.ws, { t: "took", n: item.n });
+    removeGround(world, w, item.n, client.id, client);
+  }
+
+  // Chests are built the same way in every game (same places, same starting loot).
+  // Once someone changes one, the server keeps its contents. `rev` stops two
+  // players overwriting each other: a stale change gets the current contents back.
+  function chest(client, m) {
+    const [world, w] = here(client);
+    if (!world) return;
+    const c = int(m.c, 0, 31, -1);
+    if (c < 0 || !Array.isArray(m.items)) return;
+    const current = w.chests.get(c) || { rev: 0, items: null, at: null };
+    if (int(m.rev, 0, 1e9, -1) !== current.rev) {
+      return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items, refused: true });
+    }
+    // The first change also says where the chest stands and what it held (every
+    // game builds the same chests); after that the server knows both.
+    const at = current.at || (Number.isFinite(m.px) ? { x: num(m.px, 5000), y: num(m.py, 5000), z: num(m.pz, 5000) } : null);
+    if (at && client.state && !ac.reach(client, "using a chest", dist(at, client.state), 4)) {
+      return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items, refused: true });
+    }
+    const before = current.items || (Array.isArray(m.before) ? m.before.slice(0, 40).map((i) => cleanItem(i)).filter(Boolean) : []);
+    const items = m.items.slice(0, 40).map((i) => cleanItem(i)).filter(Boolean);
+    // Items that left the chest went to this player; items that arrived must be theirs to give.
+    const delta = new Map();
+    const count = (list, sign) => { for (const i of list) { delta.set(i.id, (delta.get(i.id) || 0) + sign * i.a); for (const j of i.inner || []) delta.set(j.id, (delta.get(j.id) || 0) + sign * j.a); } };
+    count(items, 1); count(before, -1);
+    for (const [id, n] of delta) if (n > 0 && !ac.spend(client, id, n, "store in a chest")) {
+      return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items, refused: true });
+    }
+    for (const [id, n] of delta) if (n < 0) ac.gained(client, id, -n);
+    const next = { rev: current.rev + 1, items, at };
+    w.chests.set(c, next);
+    broadcast(world, { t: "chest", c, rev: next.rev, items, by: client.id });
+  }
+
+  // A building door (World/StudioDoor.cs in the game): s = 0 shut, 1 or -1 open
+  // to either side. Ids come from the city generator, so every game agrees on
+  // them. Open doors are kept and sent to players who join later.
+  function door(client, m) {
+    const [world, w] = here(client);
+    if (!world || typeof m.id !== "string" || !DOOR_ID.test(m.id)) return;
+    const s = int(m.s, -1, 1, null);
+    if (s === null) return;
+    const now = Date.now();
+    client.doorTimes = (client.doorTimes || []).filter((t) => now - t < 2000);
+    if (client.doorTimes.length >= 8) return;   // no door spam
+    client.doorTimes.push(now);
+    const known = w.doors.get(m.id);
+    // A rented flat's door opens only for players with a key (apartments.js).
+    if (ctx.mayOpenDoor && !ctx.mayOpenDoor(client, world, m.id)) return send(client.ws, { t: "door", id: m.id, s: known ? known.s : 0, by: "" });
+    const at = known?.at || (Number.isFinite(m.px) ? { x: num(m.px, 1e6), y: num(m.py, 1e6), z: num(m.pz, 1e6) } : null);
+    if (at && client.state && !ac.reach(client, "opening a door", dist(at, client.state), 5)) {
+      return send(client.ws, { t: "door", id: m.id, s: known ? known.s : 0, by: "" });   // put it back for them
+    }
+    if (s === 0) w.doors.delete(m.id);
+    else if (known || w.doors.size < MAX_DOORS) w.doors.set(m.id, { s, at });
+    broadcast(world, { t: "door", id: m.id, s, by: client.id });
+  }
+
+  // The hatchet lying on the ground (g: 1) or back with its owner (g: 0).
+  function gear(client, m) {
+    const [world] = here(client);
+    if (!world) return;
+    client.gear = m.g ? { g: 1, x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)),
+                          rx: round(num(m.rx, 360)), ry: round(num(m.ry, 360)), rz: round(num(m.rz, 360)) } : null;
+    broadcast(world, { t: "gear", id: client.id, ...(client.gear || { g: 0 }) }, client);
+  }
+
+  // Health reports from the game (hunger, thirst, falls, food, bandages).
+  // The server keeps the real number: drops are taken as they come, rises
+  // only out of the heal budget. A report the server corrects is sent back.
+  function health(client, m) {
+    const hp = int(Math.round(Number(m.hp)), 0, 100, null);
+    const [world] = here(client);
+    if (hp === null || hp === client.hp) return;
+    const now = Date.now();
+    const before = client.hp ?? 100;
+    if (before <= 0) return;   // down until the respawn resets it
+    let next = hp;
+    if (hp > before) {
+      client.heal = Math.min(HEAL_BUDGET, (client.heal ?? HEAL_BUDGET) + (now - (client.healAt || now)) / 1000 * HEAL_PER_SECOND);
+      client.healAt = now;
+      next = Math.min(hp, before + Math.floor(client.heal));
+      client.heal -= next - before;
+      if (next < hp) send(client.ws, { t: "hp_fix", hp: next });
+    }
+    if (next === before) return;
+    client.hp = next;
+    if (world) broadcast(world, { t: "hp", id: client.id, hp: next }, client);
+    if (next <= 0 && world) downed(world, client, killCredit(world, client));
+  }
+
+  // Who gets the knockout when no blow did it (a fall, starvation): the last
+  // player to hit them, if that was recent.
+  function killCredit(world, client) {
+    return client.lastHitBy && Date.now() - (client.lastHitAt || 0) < KILL_CREDIT_MS ? world.players.get(client.lastHitBy) : null;
+  }
+
+  // Damage the server itself decides (starvation and thirst: needs.js). The
+  // player hears it with their needs; everyone else gets the new health.
+  function serverDamage(client, points, why) {
+    const [world] = here(client);
+    const before = client.hp ?? 100;
+    if (!world || before <= 0 || !(points > 0)) return;
+    client.hp = Math.max(0, before - Math.floor(points));
+    broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
+    send(client.ws, { t: "needs", ...needs.values(client), hp: client.hp, why });
+    if (client.hp <= 0) downed(world, client, killCredit(world, client));
+  }
+
+  // `byName` without `by`: knocked out by an NPC (npc.js).
+  function downed(world, victim, by, byName = by?.name || "") {
+    victim.lastHitBy = null;
+    victim.downAt = Date.now();
+    victim.shieldUntil = 0;
+    broadcast(world, { t: "downed", id: victim.id, name: victim.name, by: by?.id || "", byName });
+    console.log(`${victim.name} was knocked out${byName ? ` by ${byName}` : ""} in ${world.name}`);
+  }
+
+  // PvP hits, only on servers whose owner turned PvP on. The game says what
+  // its blow reached; the server checks range and timing, applies the damage
+  // to the health it keeps, and tells the victim (hurt, with the new health),
+  // everyone else (hp) and, at zero, the whole server (downed).
+  function hit(client, m) {
+    const [world] = here(client);
+    if (!world?.pvp) return;
+    const target = world.players.get(String(m.id || ""));
+    const armed = m.k === K_MELEE || m.k === K_SHOT;   // a weapon from the weapon slots (weapons.js)
+    const k = int(m.k, 0, 2, 0);
+    if (!target || target === client || !client.state || !target.state) return;
+    if ((client.hp ?? 100) <= 0 || (target.hp ?? 100) <= 0) return;   // the downed can't hit or be hit
+    const now = Date.now();
+    if ((target.shieldUntil || 0) > now) return send(client.ws, { t: "shield", id: target.id, s: Math.ceil((target.shieldUntil - now) / 1000) });
+    unshield(client, world);   // attacking ends your own protection
+    if (armed) {
+      const b = weapons.blow(client, target, m, dist(client.state, target.state));
+      if (!b) return;
+      touch(client);
+      return damage(world, client, target, b.dmg, b.k, b.w);
+    }
+    if (now - (client.hitAt || 0) < 450) return ac.rate(client, "hitting faster than a swing");
+    if (!ac.reach(client, "hitting a player", dist(client.state, target.state), HIT_RANGE[k] + 1)) return;
+    client.hitAt = now;
+    touch(client);
+    damage(world, client, target, HIT_DAMAGE[k], k);
+  }
+
+  // Applies a checked blow (hit() above, run-overs from vehicles.js with k 3).
+  // w: the weapon's ODHash id for k 10 and 11 (weapons.js), so the victim's game can name it.
+  function damage(world, attacker, target, dmg, k, w) {
+    if ((target.shieldUntil || 0) > Date.now()) return;   // just respawned: protected
+    target.hp = Math.max(0, (target.hp ?? 100) - dmg);
+    target.lastHitBy = attacker.id;
+    target.lastHitAt = Date.now();
+    send(target.ws, { t: "hurt", by: attacker.id, name: attacker.name, dmg, k, hp: target.hp, ...(w ? { w } : {}) });
+    broadcast(world, { t: "hp", id: target.id, hp: target.hp }, target);
+    if (target.hp <= 0) downed(world, target, attacker);
+  }
+
+  // ---------------- Ping ----------------
+
+  function ping(client, m) {
+    send(client.ws, { t: "pong", c: Number.isFinite(m.c) ? m.c : 0, now: Date.now() });
+    if (Number.isInteger(m.ms) && m.ms >= 0 && m.ms < 10_000) client.ms = m.ms;
+  }
+
+  // ---------------- Saved progress ----------------
+
+  async function signedIn(client) {
+    if (client.guest || !client.token || String(client.token).startsWith("guest:")) { shop.signedIn(client, null); needs.signedIn(client, null); return send(client.ws, { t: "saved", data: null }); }   // guests start fresh
+    const data = await rest(client.token, "rpc/load_player_state", {});
+    if (client.ws.readyState !== client.ws.OPEN) return;
+    const saved = data && typeof data === "object" ? data : null;
+    if (saved) { ac.loadedPack(client, packCounts(saved)); ctx.loaded?.(client, saved); }   // quests.js: rewards already paid
+    // The loaded save is the starting point until the game sends its own: the
+    // purse is the server's (cash drops, pickups, bank, shops), so a change to it
+    // is written even if the game never saves. Otherwise cash put in a bank or
+    // dropped for someone else came back with the old purse at the next sign-in.
+    if (!client.save) client.save = saved ? { ...saved } : {};
+    shop.signedIn(client, saved);   // the coin purse (shop.js)
+    needs.signedIn(client, saved);   // hunger and thirst (needs.js)
+    send(client.ws, { t: "saved", data: saved });
+  }
+
+  function keep(client, m) {
+    if (!m.data || typeof m.data !== "object") return;
+    const raw = JSON.stringify(m.data);
+    if (raw.length > 12_000) return;
+    if (!savedHashesKnown(m.data)) return ac.malformed(client, "unknown item id in a save");
+    if (!ac.allowsPack(client, packCounts(m.data))) return;
+    shop.stamp(client, m.data);   // the server's purse, whatever the game sent (shop.js)
+    needs.stamp(client, m.data);   // hunger and thirst no higher than the server allows (needs.js)
+    client.save = m.data;
+    client.saveDirty = true;
+  }
+
+  // Item totals in a saved pack: { id: count }. Worn clothes count once each.
+  function packCounts(data) {
+    const counts = {};
+    const add = (id, n) => { if (Number.isInteger(id) && id > 0 && id < 64 && Number.isInteger(n) && n > 0) counts[id] = (counts[id] || 0) + Math.min(n, 999); };
+    const hashed = (list, max) => (odhash.current() && Array.isArray(list) && list.length ? list.slice(0, max).map(odhash.savedItem) : null);
+    const ids = hashed(data?.hi, 200) ?? (Array.isArray(data?.ids) ? data.ids.slice(0, 200) : []);
+    const amounts = Array.isArray(data?.amounts) ? data.amounts : [];
+    ids.forEach((id, i) => add(id, amounts[i]));
+    for (const id of hashed(data?.hw, 8) ?? (Array.isArray(data?.worn) ? data.worn.slice(0, 8) : [])) add(id, 1);
+    return counts;
+  }
+
+  // Every hash in a save must be a known networked item (aliases count).
+  function savedHashesKnown(data) {
+    if (!odhash.current()) return true;
+    for (const key of ["hi", "hw"]) {
+      const list = data[key];
+      if (list === undefined || list === null) continue;
+      if (!Array.isArray(list) || list.length > 200) return false;
+      if (list.some((h) => !odhash.savedItem(h))) return false;
+    }
+    return true;
+  }
+
+  async function save(client) {
+    if (client.guest || !client.saveDirty || !client.save || !client.token || String(client.token).startsWith("guest:")) return;
+    client.saveDirty = false;
+    needs.stamp(client, client.save);   // hunger and thirst may have dropped since the game saved (needs.js)
+    const ok = await rest(client.token, "rpc/save_player_state", { state: client.save });
+    if (ok === null) client.saveDirty = true;   // try again later (for example before the SQL ran)
+  }
+
+  function offline(client) {
+    save(client).catch(() => {});
+  }
+
+  async function saveAll() {
+    await Promise.all([...byUser.values()].map((c) => save(c).catch(() => {})));
+  }
+
+  // ---------------- Timers ----------------
+
+  setInterval(() => {
+    const now = Date.now();
+    for (const world of servers.values()) {
+      const list = [];
+      for (const c of world.players.values()) {
+        list.push({ id: c.id, ms: c.ms || 0 });
+        if (!AFK_MS || !c.activeAt) continue;
+        const idle = now - c.activeAt;
+        if (idle > AFK_MS) leaveServer(c, "You were moved to the server list for being idle.");
+        else if (idle > AFK_MS - 60_000 && !c.afkWarned) { c.afkWarned = true; notice(c.user, "You seem to be away. Move within a minute to stay in this server."); }
+      }
+      if (list.length > 1) broadcast(world, { t: "pings", list });
+      const w = world.play;
+      if (w) for (const bag of [...w.bags.values()]) if (bag.until < now) removeBag(world, w, bag.b);
+      // Ground items go after the owner's time, unless they are saved (drops.js).
+      if (w?.at.size && policy(world).mode !== "save") {
+        const limit = policy(world).minutes * DROP_MINUTE_MS;
+        for (const [n, t] of [...w.at]) if (now - t > limit) removeGround(world, w, n);
+      }
+    }
+  }, 5000);
+
+  setInterval(() => { saveAll().catch(() => {}); }, SAVE_MS);
+
+  // ---------------- Party waypoint (map) ----------------
+  // One waypoint per party: when a member sets or clears it, the members in the
+  // same server get the same mark (Network/StudioMapNet.cs). It is kept on the
+  // party, so a member who joins the server later gets it too.
+  function waypoint(client, m) {
+    const party = parties.get(partyOf.get(client.user));
+    if (!party || !client.room) return;
+    const now = Date.now();
+    client.wpTokens = Math.min(4, (client.wpTokens ?? 4) + (now - (client.wpAt || now)) / 1000);
+    client.wpAt = now;
+    if (client.wpTokens < 1) return;
+    client.wpTokens -= 1;
+    const clear = m.clear === true;
+    const x = round(num(m.x, 100000)), z = round(num(m.z, 100000));
+    party.waypoint = clear ? null : { x, z, from: client.user, name: client.name, room: client.room };
+    const out = { t: "waypoint", from: client.user, name: client.name, x, z, clear };
+    for (const user of party.members.keys()) {
+      const c = byUser.get(user);
+      if (c?.authed && c !== client && c.room === client.room && !blocks(client, c)) send(c.ws, out);
+    }
+  }
+
+  function sendWaypoint(client, world) {
+    const party = parties.get(partyOf.get(client.user));
+    const w = party?.waypoint;
+    if (!w || w.room !== world.id || w.from === client.user) return;
+    send(client.ws, { t: "waypoint", from: w.from, name: w.name, x: w.x, z: w.z, clear: false });
+  }
+
+  function handle(client, m) {
+    if (npcs.handle(client, m)) return;   // npc_* messages (npc.js)
+    if (shop.handle(client, m)) return;   // shop_trade (shop.js)
+    if (weapons.handle(client, m)) return;   // arm, shot (weapons.js)
+    if (wildlife.handle(client, m)) return;   // wild_* messages (wildlife.js)
+    if (needs.handle(client, m)) return;   // needs, eat (needs.js)
+    if (fishing.handle(client, m)) return;   // fish_cast, fish_reel, fish_cancel (fishing.js)
+    if (camp.handle(client, m)) return;   // fire_build, fire_out, cook, cooked (camp.js)
+    switch (m.t) {
+      case "waypoint": return waypoint(client, m);
+      case "chat": return chat(client, m);
+      case "mute": return mute(client, m);
+      case "report": return report(client, m);
+      case "staff_give": return give(client, m);
+      case "staff_heal": return staffHeal(client, m);
+      case "ping": return ping(client, m);
+      case "drop": return drop(client, m);
+      case "take": return take(client, m);
+      case "chest": return chest(client, m);
+      case "door": return door(client, m);
+      case "gear": return gear(client, m);
+      case "hp": return health(client, m);
+      case "hit": return hit(client, m);
+      case "save": return keep(client, m);
+      case "bag_drop": return bagDrop(client, m);
+      case "bag_set": return bagSet(client, m);
+      case "bed": return bed(client, m);
+    }
+  }
+
+  // Staff mutes cover voice too (voice.js).
+  function isMuted(user) {
+    const until = mutes.get(user);
+    return !!until && until > Date.now();
+  }
+
+  // A bag left by the server itself, e.g. the contents of a destroyed storage box (build.js).
+  function spawnBag(world, at, name, items) {
+    const w = stateOf(world);
+    const list = (items || []).slice(0, BAG_ITEMS).map((i) => cleanItem(i)).filter(Boolean);
+    if (!list.length) return null;
+    const bag = { b: "b" + (nextBag++).toString(36), rev: 1, x: round(num(at.x, 5000)), y: round(num(at.y, 5000)), z: round(num(at.z, 5000)),
+                  name: String(name || "Bag").slice(0, 40), owner: null, items: list, until: Date.now() + BAG_MS };
+    w.bags.set(bag.b, bag);
+    if (w.bags.size > MAX_BAGS) removeBag(world, w, w.bags.keys().next().value);
+    broadcast(world, { t: "bag", ...bagNote(bag) });
+    return bag.b;
+  }
+
+  return { handle, entered, left, closed, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
+           weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what),   // build.js and npc.js weapon hits
+           charge: (c, coins) => shop.charge(c, coins) };   // the coin purse for other modules (apartments.js)
+}
