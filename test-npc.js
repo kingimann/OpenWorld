@@ -107,6 +107,19 @@ assert((await ann.next((m) => m.t === "npc_own" && m.id === "wild/deer")).owner 
 const up = await ben.next((m) => m.t === "npc_up", 5000);
 assert(up.id === "wild/deer", "a down NPC gets back up after NPC_RESPAWN_SECONDS");
 
+// ---- Weapons on NPCs (this server has no weapons.js: melee by the table only) ----
+await pause(500);
+ben.say({ t: "npc_hit", id: "wild/boar", k: 10, w: "18d6904e45d13b94", max: 100 });   // machete
+const mh = await ann.next((m) => m.t === "npc_hp" && m.id === "wild/boar");
+assert(mh.hp === 70 && mh.k === 10, "a machete takes 30 off an NPC");
+ben.say({ t: "npc_hit", id: "wild/boar", k: 10, w: "18d6904e45d13b94" });
+assert(await ann.none((m) => m.t === "npc_hp" && m.id === "wild/boar"), "a second machete swing straight away is refused");
+await pause(900);
+ben.say({ t: "npc_hit", id: "wild/boar", k: 11, w: "4013a010fe11cbc5" });
+assert(await ann.none((m) => m.t === "npc_hp" && m.id === "wild/boar"), "without weapons.js shots can't be checked, so they deal nothing");
+ben.say({ t: "npc_hit", id: "wild/boar", k: 10, w: "4013a010fe11cbc5" });
+assert(await ann.none((m) => m.t === "npc_hp" && m.id === "wild/boar"), "a pistol isn't a melee weapon");
+
 // ---- NPC blows on players (PvP off) ----
 ann.say({ t: "npc_claim", id: "camp/bandit", max: 80, x: B.x + 1, y: B.y, z: B.z, h: 0 });
 await ben.next((m) => m.t === "npc_own" && m.id === "camp/bandit");
@@ -137,7 +150,7 @@ const cal = await guest("Cal");
 cal.say({ t: "join", server: aw.server.id });
 const snap = await cal.next((m) => m.t === "npcs");
 const guard = snap.list.find((n) => n.id === "town/guard:1");
-assert(snap.list.length === 2 && guard.owner === null && guard.ph === 12.5 && guard.max === 300 && guard.hp === 300 && !guard.down && Number.isFinite(guard.x),
+assert(snap.list.filter((n) => n.id !== "wild/boar").length === 2 && guard.owner === null && guard.ph === 12.5 && guard.max === 300 && guard.hp === 300 && !guard.down && Number.isFinite(guard.x),
        "a joining player gets the NPC records");
 
 for (const c of [ann, ben, cal]) c.ws.close();

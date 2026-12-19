@@ -85,6 +85,16 @@ assert(!res.ok && /isn't here/.test(res.why), "a shopkeeper outside their own st
 res = await trade({ n: "town/guard:1", ...near, buy: [2, 1] });
 assert(!res.ok && /isn't a shopkeeper/.test(res.why), "ids that aren't shopkeepers are refused");
 
+// Weapons and ammo are shop stock (hardware: melee, firearms and rounds; outfitter: the bow and arrows).
+assert(table.prices.get(25)?.buy > 0 && table.shops.some((x) => x.stock.has(25)) && table.shops.some((x) => x.stock.has(17)), "weapons and ammo have prices and a shop that sells them");
+let gun = null;
+for (let i = 0; i < 60 && !gun; i++) if (table.shops[hash(keeper(i)) % table.shops.length].stock.has(18)) gun = keeper(i);
+res = await trade({ n: gun, ...near, buy: [18, 4] });
+assert(res.ok && res.coins === coins - 4 * table.prices.get(18).buy, "light rounds can be bought where they are stocked");
+coins = res.coins;
+res = await trade({ n: gun, ...near, buy: [25, 1] });
+assert(!res.ok && /afford/.test(res.why), "a pistol costs more than a starting purse");
+
 res = await trade({ n: id, ...near, buy: [16, 1] });
 assert(!res.ok && /couldn't read/.test(res.why), "the hatchet and unknown items are refused");
 
