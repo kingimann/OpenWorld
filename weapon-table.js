@@ -31,8 +31,8 @@ const BY_ID = new Map(WEAPONS.map((w) => [w.id, w]));
 /** The weapon for an ODHash id (16 hex characters), or null. */
 export const weaponById = (hex) => (typeof hex === "string" ? BY_ID.get(hex) || null : null);
 
-/** InventoryModel ids that are ordinary items (ground, chests, shops, saves): 1-27 except the hatchet. */
-export const ITEM_MAX = 27;
+/** InventoryModel ids that are ordinary items (ground, chests, shops, saves): 1-33 except the hatchet (28-33 food and drink, food-table.js). */
+export const ITEM_MAX = 33;
 export const isItem = (id) => Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16;
 
 /** Shotgun pellets lose force with distance: full to 8 m, 40% at full range (StudioWeapons.Falloff). */

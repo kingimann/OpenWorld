@@ -26,11 +26,17 @@
     { "id": 24, "buy": 60, "sell": 24 },
     { "id": 25, "buy": 120, "sell": 45 },
     { "id": 26, "buy": 260, "sell": 100 },
-    { "id": 27, "buy": 200, "sell": 80 }
+    { "id": 27, "buy": 200, "sell": 80 },
+    { "id": 28, "buy": 6, "sell": 2 },
+    { "id": 29, "buy": 4, "sell": 1 },
+    { "id": 30, "buy": 5, "sell": 2 },
+    { "id": 31, "buy": 4, "sell": 1 },
+    { "id": 32, "buy": 5, "sell": 2 },
+    { "id": 33, "buy": 9, "sell": 3 }
   ],
   "shops": [
-    { "key": "general", "name": "General store", "stock": [ 1, 2, 6, 9, 10, 7 ] },
-    { "key": "provisions", "name": "Provisions", "stock": [ 1, 2, 3, 6 ] },
+    { "key": "general", "name": "General store", "stock": [ 1, 2, 6, 9, 10, 7, 28, 31, 32 ] },
+    { "key": "provisions", "name": "Provisions", "stock": [ 1, 2, 3, 6, 28, 29, 30, 31, 32, 33 ] },
     { "key": "hardware", "name": "Hardware", "stock": [ 4, 5, 9, 10, 7, 8, 21, 22, 23, 25, 26, 27, 18, 19, 20 ] },
     { "key": "outfitter", "name": "Outfitter", "stock": [ 11, 12, 13, 14, 15, 24, 17 ] }
   ]
