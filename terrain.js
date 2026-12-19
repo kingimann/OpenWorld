@@ -16,6 +16,7 @@
 // Messages (game -> server): terrain_set {id, y, data}, terrain_clear {id}.
 // (server -> game): terrain_tile {tile}, terrain_gone {id}, terrain_error {msg}.
 // A refused edit is answered with the stored tile so the game puts it back.
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 const CLAIM_RADIUS = 25;   // same as build.js (claim posts)
 
@@ -99,7 +100,7 @@ export function createTerrain({ servers, send, broadcast, rank, placed }) {
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "terrain_error", msg });
   const wire = (r) => ({ id: r.id, cat: CAT, owner: r.owner, ownerName: r.ownerName, x: r.x, y: r.y, z: r.z, data: r.data });
-  const override = (c, world) => !c.guest && (world.owner === c.user || rank(c) >= 1);
+  const override = (c, world) => !c.guest && (rank(c) >= 1 || allows(world, c, "terrain", placed));
 
   function allowed(c, perSecond, burst) {
     const now = Date.now();

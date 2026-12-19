@@ -17,6 +17,7 @@
 // so the per-server caps don't fill up for good.
 
 import { createHash } from "node:crypto";
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 export const SOUND_LIMITS = {
   rateMin: 4000, rateMax: 48000,
@@ -70,7 +71,7 @@ export function createImports({ servers, send, broadcast, rank, placed, mayImpor
     if (c.guest) return false;
     if (rank(c) >= 1) return true;
     if (world.official) return OFFICIAL_BUILD === "all";
-    return world.owner === c.user || placed.meta(world, "scripts.everyone") !== false;
+    return allows(world, c, "build", placed);
   }
 
   // Drops sounds nothing names any more (and old enough to not be on their way into an emitter).

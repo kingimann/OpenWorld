@@ -130,6 +130,21 @@ Messages:
 | `SCRIPTS_OFFICIAL` | `staff` | `all` lets every account build on official servers |
 | `PLACED_FLUSH_MS` | 5000 | How often changed placed objects are written to Supabase |
 
+## Server permissions and world editing
+
+`perms.js` decides who may do what on a player's server. The player who made the server (and whoever owns it now) may do everything; staff may do everything everywhere; guests get nothing; on official servers only staff (and a community host) get anything from here, and each module keeps its own official-server rule.
+
+- **Flags:** `build` (place new objects), `edit` (change or delete other players' objects), `world` (edit the generated city), `terrain` (shape ground without a claim), `scripts` (write visual scripts), `import.model`, `import.texture`, `import.sound` (`import` = all three), `kick` (remove, ban and unban players), `manage` (change other players' permissions; only the owner hands out `manage`).
+- **Roles** are presets: player (nothing extra), builder, moderator, admin. **Everyone** defaults per flag (build and scripts on, the rest off; `build` for everyone is the old scripts switch).
+- **Kick and ban:** `perm_kick` removes a player now; with `ban` (minutes, 0 = for good) they can't come back. Bans are kept with the server. Nobody removes the owner or the player who made the server.
+- Kept per server in the placed store (meta `perms`), nothing new to run in Supabase. Modules ask with `allows(world, c, flag)`.
+
+`worldedit.js` keeps the owner's changes to the generated city: every moved, turned, resized, deleted or added building, tree, lamp, bench, fountain, planter, sign, parked vehicle, fuel pump or loot spot, and the Courtyard's own objects, as one record per object in the placed store (`cat: "wedit"`, ids `w:<cx>_<cz>/<kind><n>`). The city is still generated from the seed; joining players get the changes in `placed_world` and the game applies them. Needs the `world` flag; Create mode holds an edit lock on the selected object.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WORLD_EDITS_PER_SERVER` | 6000 | Changed city objects one server may keep |
+
 ## Base building
 
 `build.js` keeps the bases players build (foundations, walls, doorways, doors, windows, floors, stairs, roofs, storage boxes, claim posts) in the same placed-object store as scripts (`cat: "build"`), so they persist the same way (`Supabase/placed.sql`, nothing new to run). The game side is `Assets/Studio/Base`.
@@ -193,7 +208,7 @@ Like Garry's Mod: a game that joins a server first downloads the custom content 
 - The game sends `cv: 1` in its hello. When it joins (join, create, match, party follow, or a player-hosted server's hello) and passes every check, the server answers `content_manifest {server, name, items, bytes, path, token}` instead of `welcome`.
 - The game downloads what it doesn't have over HTTP: `GET /content/<server>/<id>?t=<token>` (raw bytes, Range supported, token valid 30 minutes for that player and server). Ids are the SHA-256 of the bytes, so the game checks every file and caches it on disk across sessions and servers. Then it sends `content_ready {server}` and enters (`welcome`). `content_cancel` gives up.
 - `placed_world` leaves out the bytes of everything in that manifest; the game fills them from its cache. Content added while playing still arrives live. Games without `cv` join as before.
-- Import rights: the server's admin (owner, the player who made it, a player-hosted server's host, or staff) decides who may add new models, textures and sounds, per player (`content_perm {user, kind, on}`) or for everyone (`content_everyone {kind, on}`). Nobody else can by default; guests never. Kinds: `model`, `texture`, `sound`. The server sends `content_perms {admin, mine, everyone, users}` on entering and on every change. Kept in the placed store (meta `content.perms`).
+- Import rights come from server permissions (perms.js): flags `import.model`, `import.texture`, `import.sound` (or `import` for all three), given by the owner per player, role or everyone with `perm_set` / `perm_role` / `perm_everyone`. Off by default; guests never; official servers staff only (unless `SCRIPTS_OFFICIAL=all`). models.js, materials.js and imports.js check them when new content is created.
 - Only those three data formats exist, each checked byte by byte by models.js, materials.js and imports.js. There is no way to upload code, DLLs or script files; player scripts are node graphs from the whitelisted node list (scripts.js).
 - Env: `CONTENT_PENDING_MS` (how long a join waits for the download, default 15 minutes).
 

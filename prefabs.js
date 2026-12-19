@@ -18,6 +18,7 @@
 // Messages (game -> server): prefab_put {id, def, label, data, x, y, z, rx, ry, rz, sx, sy, sz},
 // prefab_remove {id}. (server -> game): prefab_inst {inst}, prefab_gone {id},
 // prefab_error {msg, id}. Instances also come in placed_world (placed.js).
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 export const PREFAB_LIMITS = {
   members: 40,
@@ -96,9 +97,9 @@ export function createPrefabs({ servers, send, broadcast, rank, placed }) {
     if (c.guest) return false;
     if (rank(c) >= 1) return true;
     if (world.official) return OFFICIAL_BUILD === "all";
-    return world.owner === c.user || placed.meta(world, "scripts.everyone") !== false;
+    return allows(world, c, "build", placed);
   }
-  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || world.owner === c.user || rank(c) >= 1);
+  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || rank(c) >= 1 || allows(world, c, "edit", placed));
 
   function near(c, x, y, z) {
     const s = c.state;

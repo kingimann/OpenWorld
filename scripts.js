@@ -26,6 +26,7 @@
 // script_rules, placed_state.
 
 import { randomBytes } from "node:crypto";
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 export const NODE_TYPES = {
   // Keep in step with ScriptLibrary.cs: type -> [inputs, outputs]
@@ -182,11 +183,11 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     if (c.guest) return false;
     if (rank(c) >= 1) return true;
     if (world.official) return OFFICIAL_BUILD === "all";
-    return world.owner === c.user || everyone(world);
+    return allows(world, c, "build", placed);
   }
-  const canEdit = (c, world, t) => !c.guest && (t.owner === c.user || world.owner === c.user || rank(c) >= 1);
+  const canEdit = (c, world, t) => !c.guest && (t.owner === c.user || rank(c) >= 1 || allows(world, c, "edit", placed));
   placed.editable?.(CAT, canEdit);   // who may hold the edit lock (placed.js)
-  const override = (c, world) => !c.guest && (world.owner === c.user || rank(c) >= 1);
+  const override = (c, world) => !c.guest && (rank(c) >= 1 || allows(world, c, "edit", placed));
 
   // Base building claim posts (cat "build", build.js): inside someone else's
   // claim only players authorized at that post (or staff / the server owner) build.
@@ -245,6 +246,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     const x = num(m.x, 5000), y = num(m.y, 5000), z = num(m.z, 5000);
     if (!near(c, x, y, z)) return error(c, "Place objects close to you.");
     if (claimed(c, world, x, z)) return error(c, "That's inside someone else's claim.");
+    if (typeof m.graph === "string" && m.graph && m.graph !== starter(kind) && !allows(world, c, "scripts", placed)) return error(c, "The server owner hasn't let you write scripts here.");
     const checked = checkGraph(typeof m.graph === "string" ? m.graph : "");
     if (checked.error) return error(c, checked.error);
     const t = { id: idFor(world, m.id), kind, label: text(m.label, LIMITS.name) || kind, owner: c.user, ownerName: c.name || "",
@@ -266,6 +268,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     let graph = t.graph;
     const newGraph = typeof m.graph === "string" && m.graph !== t.graph;
     if (newGraph) {
+      if (!allows(world, c, "scripts", placed)) { resync(c, world, t); return error(c, "The server owner hasn't let you write scripts here."); }
       const r = revs(world).get(t.id);
       if (Number.isInteger(m.base) && m.base > 0 && r && m.base !== r.rev && r.by !== c.user) {
         resync(c, world, t);

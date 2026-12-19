@@ -27,6 +27,7 @@
 
 import { readFileSync } from "node:fs";
 import { NODE_TYPES } from "./scripts.js";
+import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 export const SCHEMA = JSON.parse(readFileSync(new URL("./components-schema.json", import.meta.url), "utf8"));
 export const LIMITS = { ...SCHEMA.limits };
@@ -161,7 +162,7 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "comp_error", msg });
   const tagsOf = (world) => cleanTags(placed.meta(world, "comp.tags"));
-  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || world.owner === c.user || rank(c) >= 1);
+  const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || rank(c) >= 1 || allows(world, c, "edit", placed));
 
   // Live state per world (not stored: bodies go home and health refills after a restart).
   function liveOf(world) {
