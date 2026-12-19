@@ -6,6 +6,7 @@ The server runs the server list and every server (world) in memory: players sign
 
 - `npm test` runs local checks of the server list, servers, relay, online friends and parties, with guests and a stand-in for Supabase.
 - `ALLOW_GUESTS=1 npm start` runs a local server without Supabase. Never enable it on Render.
+- Guest play uses Supabase anonymous sign-in (turn on **Allow anonymous sign-ins** in Supabase). Tokens whose user has `is_anonymous` are guests (`guest.js`): they can list, join and play and join parties in the same server, but can't create servers, use friends or block. `lobby`, `welcome` and entities carry `guest: true`. `GUEST_LIMIT` (default 0 = no separate cap) caps guests online at once.
 - `OFFICIAL_SERVERS` (default `Courtyard`) lists always-running servers, comma-separated.
 - `ROOM_LIMIT` (default 24) caps players per server. `SERVER_LIMIT` (default 100) caps servers running at once.
 - `EMPTY_MINUTES` (default 5) is how long an empty player server waits before closing.

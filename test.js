@@ -23,6 +23,14 @@ Object.assign(ID, { sam: "00000000-0000-0000-0000-000000000031", tia: "00000000-
 Object.assign(tokens, { "tok-sam": ID.sam, "tok-sam-2": ID.sam, "tok-tia": ID.tia, "tok-uma": ID.uma });
 Object.assign(names, { [ID.sam]: "Sam", [ID.tia]: "Tia", [ID.uma]: "Uma" });
 
+// Guests: Supabase anonymous sign-in (is_anonymous). tok-vic-account is the same
+// user after they added an email and password.
+Object.assign(ID, { vic: "00000000-0000-0000-0000-000000000041", wes: "00000000-0000-0000-0000-000000000042" });
+Object.assign(tokens, { "tok-vic": ID.vic, "tok-vic-account": ID.vic, "tok-wes": ID.wes });
+Object.assign(names, { [ID.vic]: "Victor", [ID.wes]: "Wes" });
+const anonTokens = new Set(["tok-vic", "tok-wes"]);
+const guestNames = { "tok-vic": "Visitor_1", "tok-wes": "<b>Wes</b>" };
+
 // Username sign-in: login_email needs the secret key; two accounts, one unconfirmed.
 const emails = { iman: "iman@x.com", newbie: "newbie@x.com" };
 function mockAuth(req, res, reply) {
@@ -49,7 +57,9 @@ const mock = http.createServer(async (req, res) => {
   const body = raw ? JSON.parse(raw) : {};
   const who = tokens[(req.headers.authorization || "").replace("Bearer ", "")];
   if (!who) return reply(401, { msg: "bad token" });
-  if (req.url === "/auth/v1/user") return reply(200, { id: who, email: names[who].toLowerCase() + "@x.com", user_metadata: { username: "meta" } });
+  const tokenUsed = (req.headers.authorization || "").replace("Bearer ", "");
+  if (req.url === "/auth/v1/user" && anonTokens.has(tokenUsed)) return reply(200, { id: who, email: "", is_anonymous: true, user_metadata: { name: guestNames[tokenUsed], guest: true } });
+  if (req.url === "/auth/v1/user") return reply(200, { id: who, email: names[who].toLowerCase() + "@x.com", is_anonymous: false, user_metadata: { username: "meta" } });
   if (req.url.startsWith("/rest/v1/profiles")) return reply(200, [{ username: names[who], display_name: who === ID.dan ? "  Dan the\n <i>Man</i>  " : null, role: roles[who] || "player" }]);
   if (req.url === "/rest/v1/rpc/my_ban") return reply(200, bans[who] ? [bans[who]] : []);
   const denied = () => reply(400, { code: "P0001", message: "You do not have permission to do that." });
@@ -78,8 +88,8 @@ const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, POR
 await new Promise((ok) => proc.stdout.on("data", (d) => { if (String(d).includes("Listening")) ok(); }));
 
 const url = `ws://127.0.0.1:${PORT}/ws`;
-function client(first) {
-  const ws = new WebSocket(url);
+function client(first, to = url) {
+  const ws = new WebSocket(to);
   const inbox = [];
   const waiters = [];
   ws.on("message", (d) => { const m = JSON.parse(d); const w = waiters.findIndex((x) => x.pred(m)); if (w >= 0) waiters.splice(w, 1)[0].ok(m); else inbox.push(m); });
@@ -495,6 +505,34 @@ const kickedTia = await sam2.next((m) => m.t === "despawn" && m.netId === wt3.yo
 assert(kickedTia.reason === "kicked" && own.yourNetId === 1, "a removed player despawns as kicked, and each server counts its own netIds");
 for (const x of [sam2, tia2]) x.ws.close();
 
+// ---- Guest play (Supabase anonymous sign-in) ----
+const vic = client({ t: "hello", token: "tok-vic" });
+const lvic = await vic.next((m) => m.t === "lobby");
+assert(lvic.guest === true && lvic.user === ID.vic && lvic.name === "Visitor_1", "an anonymous Supabase token is accepted and flagged as a guest");
+vic.say({ t: "create", name: "Guest Place", max: 4 });
+const noHost = await vic.next((m) => m.t === "notice" && /host/.test(m.msg));
+assert(noHost.msg === "Guests can join servers. Create an account to host one.", "guests cannot create servers");
+vic.say({ t: "friends", with: ID.alice });
+const noFriends = await vic.next((m) => m.t === "notice" && /friends/.test(m.msg));
+assert(noFriends.msg === "Create an account to add friends.", "guests cannot use friends");
+const host = client({ t: "hello", token: "tok-uma", room: "guestyard" });
+const lh = await host.next((m) => m.t === "lobby");
+const wh = await host.next((m) => m.t === "welcome");
+assert(lh.guest === false && wh.guest === false, "a player with an account is not a guest");
+vic.say({ t: "join", server: "guestyard" });
+const wv = await vic.next((m) => m.t === "welcome");
+const seenVic = await host.next((m) => m.t === "spawn" && m.entity.user === ID.vic);
+assert(wv.guest === true && seenVic.entity.guest === true && seenVic.entity.name === "Visitor_1", "guests can join a server, and others see them marked as guests");
+host.say({ t: "party_invite", to: ID.vic });
+const gInv = await vic.next((m) => m.t === "invite");
+vic.say({ t: "party_accept", party: gInv.party });
+const gParty = await host.next((m) => m.t === "party" && m.members?.length === 2);
+assert(gParty.members.some((x) => x.user === ID.vic), "guests can join a party in the same server");
+vic.say({ t: "token", token: "tok-vic-account" });
+const acct = await vic.next((m) => m.t === "account");
+assert(acct.guest === false && acct.name === "Victor", "a guest who makes an account keeps their user id and loses the guest limits");
+for (const x of [vic, host]) x.ws.close();
+
 // ---- Username or email sign-in over HTTPS (auth.js) ----
 const signIn = (login, password, from = "198.51.100.1", port = PORT) => fetch(`http://127.0.0.1:${port}/auth/login`, {
   method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": `${from}, 10.0.0.1` }, body: JSON.stringify({ login, password }) })
@@ -519,11 +557,21 @@ const html = await page.text();
 assert(page.status === 200 && html.includes("Email confirmed") && !html.includes("test-secret"), "confirmation page served without the secret");
 
 const PORT2 = PORT + 1000;
-const proc2 = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT2), ALLOW_GUESTS: "1", SUPABASE_URL: SUPA, SUPABASE_KEY: "test-key", SUPABASE_SECRET: "" }, stdio: ["ignore", "pipe", "inherit"] });
+const proc2 = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT2), ALLOW_GUESTS: "1", SUPABASE_URL: SUPA, SUPABASE_KEY: "test-key", SUPABASE_SECRET: "", GUEST_LIMIT: "1" }, stdio: ["ignore", "pipe", "inherit"] });
 await new Promise((ok) => proc2.stdout.on("data", (d) => { if (String(d).includes("Listening")) ok(); }));
 const noSecret = await signIn("iman", "right-password", "198.51.100.3", PORT2);
 assert(noSecret.status === 503 && /email/i.test(noSecret.body.error), "username sign-in without SUPABASE_SECRET asks for the email");
 assert((await signIn("iman@x.com", "right-password", "198.51.100.3", PORT2)).status === 200, "email sign-in works without the secret");
+const url2 = `ws://127.0.0.1:${PORT2}/ws`;
+const wes = client({ t: "hello", token: "tok-wes" }, url2);
+const lw = await wes.next((m) => m.t === "lobby");
+assert(lw.guest === true && lw.name === "bWesb", "guest names from metadata are cleaned like other names");
+const vic2 = client({ t: "hello", token: "tok-vic" }, url2);
+const capped = await vic2.next((m) => m.t === "error");
+assert(/Guest spots are full/.test(capped.msg), "GUEST_LIMIT caps guests online");
+const erin2 = client({ t: "hello", token: "tok-erin" }, url2);
+assert((await erin2.next((m) => m.t === "lobby")).guest === false, "GUEST_LIMIT does not affect players with accounts");
+for (const x of [wes, vic2, erin2]) x.ws.close();
 proc2.kill();
 
 for (const x of [a, other, c, al, al2, dan, erin, gb]) x.ws.close();
