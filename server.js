@@ -24,6 +24,7 @@ import crypto from "node:crypto";
 import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
+import { createVehicles } from "./vehicles.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
@@ -267,6 +268,7 @@ const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), r
                              kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
 const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac });
+const vehicles = createVehicles({ servers, send, broadcast, ac });   // vehicle seats and driving (vehicles.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 
@@ -365,6 +367,7 @@ function respawn(client) {
   const now = Date.now();
   if (now - (client.respawnAt || 0) < RESPAWN_MS) return;
   client.respawnAt = now;
+  vehicles.left(client, world);   // out of any seat (vehicles.js)
   play.teleported(client);
   placeAt(client, pickSpawn(world, client, { nearParty: false }), { o: client.state?.o });
   broadcast(world, { t: "spawn", reason: "respawn", entity: entity(client) });   // the player too: everyone sees the same place
@@ -409,6 +412,7 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
   send(client.ws, { t: "welcome", id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
+  vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
   broadcast(world, { t: "spawn", reason, entity: entity(client) }, client);
   if (reason === "join") broadcast(world, { t: "join", id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, ...client.state }, client);   // older games
@@ -432,6 +436,7 @@ function leaveServer(client, why, reason = why === null ? "disconnected" : "left
   if (world && world.players.get(client.id) === client) {
     world.players.delete(client.id);
     play.left(client, world);
+    vehicles.left(client, world);   // frees the seat, veh_exit (vehicles.js)
     if ((reason === "disconnected" || reason === "timeout") && client.user && client.state) {
       const g = { netId: client.netId, id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, guest: !!client.guest, state: { ...client.state, vx: 0, vz: 0, mx: 0, my: 0, f: client.state.f & 96 } };
       g.timer = setTimeout(() => despawnGhost(world, g.user, reason), REJOIN_GRACE_MS);
@@ -468,6 +473,7 @@ function closeServer(world, why) {
   world.ghosts.clear();
   servers.delete(world.id);
   play.closed(world);
+  vehicles.closed(world);
   listChanged();
   console.log(`Closed ${world.name}`);
 }
@@ -824,6 +830,7 @@ wss.on("connection", (ws) => {
       case "party_lead": return promote(client, m.to);
       default:
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
+        if (vehicles.handle(client, m)) return;   // veh_enter, veh_exit, veh (vehicles.js)
         return play.handle(client, m);   // chat, ping, world items, chests, health, saves (play.js)
       case "party_cancel": return cancelInvite(client, m.to);
     }
