@@ -100,6 +100,19 @@ function cleanItem(raw, depth = 0) {
   return item;
 }
 
+// The starting set the game lays down (StudioInventory.PlaceStarters), item id ->
+// amount: the only items seed drops may put out without the ledger, each once.
+// Never cash. The spare pack (15) may hold only its usual contents. Before, a seed
+// could be any item (cash too), so the first player in a new server could make
+// items and money from nothing (two-client test).
+// STARTER_ITEMS "id=amount,..." replaces it (tests; a server with its own starting set).
+const parseStarters = (v) => new Map(String(v).split(",").map((p) => p.split("=").map(Number)).filter(([id, a]) => id > 0 && id !== 45 && a > 0));
+export const STARTER_SET = process.env.STARTER_ITEMS ? parseStarters(process.env.STARTER_ITEMS)
+  : new Map([[2, 2], [3, 3], [4, 2], [9, 1], [5, 2], [13, 1], [15, 1], [24, 1], [17, 12], [25, 1], [18, 12], [21, 1]]);
+const STARTER_BAG = new Map([[2, 4], [1, 1], [6, 2]]);
+const starterLeft = (w, item) => (w.seedItems?.get(item.id) ?? 0) >= item.a &&
+  (item.inner || []).every((i) => (STARTER_BAG.get(i.id) ?? 0) >= i.a);
+
 export function createPlay(ctx) {
   const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME, ac, skyOf } = ctx;
   const mutes = new Map();      // user -> until
@@ -155,7 +168,7 @@ export function createPlay(ctx) {
       health: others.map((c) => ({ id: c.id, hp: c.hp ?? 100 })),
       pings: others.map((c) => ({ id: c.id, ms: c.ms || 0 })),
     });
-    if (canSeed) { w.seedBy = client.user; w.seedUntil = Date.now() + 15_000; w.seedLeft = 20; w.seeded = true; }   // the first player in uploads the starting items (seed: true), once
+    if (canSeed) { w.seedBy = client.user; w.seedUntil = Date.now() + 15_000; w.seedLeft = STARTER_SET.size; w.seedItems = new Map(STARTER_SET); w.seeded = true; }   // the first player in uploads the starting items (seed: true), once
     if (w.chat.length) send(client.ws, { t: "chat_history", messages: w.chat });
     if (client.hp !== 100) broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
     npcs.entered(client, world);
@@ -459,9 +472,9 @@ export function createPlay(ctx) {
     if (!item) return;
     const pos = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
     // Thrown items can land a little way off; starting items are spread around the arrival point.
-    const seeding = m.seed === true && w.seedBy === client.user && Date.now() < w.seedUntil && w.seedLeft > 0;
+    const seeding = m.seed === true && w.seedBy === client.user && Date.now() < w.seedUntil && w.seedLeft > 0 && starterLeft(w, item);
     if (client.state && !ac.reach(client, "dropping an item", dist(pos, client.state), seeding ? 14 : 12)) return;
-    if (seeding) w.seedLeft--;
+    if (seeding) { w.seedLeft--; w.seedItems.set(item.id, w.seedItems.get(item.id) - item.a); }
     else if (!ac.spend(client, item.id, item.a, "drop") || !(item.inner || []).every((i) => ac.spend(client, i.id, i.a, "drop in a bag"))) return;
     // The owner chose to destroy dropped items: it left the pack (ledger charged above) and is gone.
     if (!seeding && policy(world).mode === "destroy") return send(client.ws, { t: "item_destroyed", ref: int(m.ref, 0, 1e9, 0) });

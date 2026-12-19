@@ -97,9 +97,18 @@ assert(w1.seed === true && w1.items.length === 0, "the first player in a new ser
 const w2 = await dee.next((m) => m.t === "world");
 assert(w2.seed === false, "later players are not");
 const at = quiet.spawn || { x: 0, y: 0, z: 0 };   // drops happen next to the player
+cal.say({ t: "drop", ref: 3, id: 3, a: 3, x: at.x + 1, y: at.y, z: at.z, seed: true });
+const seeded = await dee.next((m) => m.t === "item");
+await cal.next((m) => m.t === "item" && m.ref === 3);
+assert(seeded.item.id === 3 && seeded.item.a === 3, "the first player in seeds an item of the starting set");
+cal.say({ t: "drop", ref: 4, id: 4, a: 50, x: at.x + 1, y: at.y, z: at.z + 1, seed: true });
+assert(await dee.none((m) => m.t === "item"), "a seed that isn't part of the starting set goes through the item ledger (and is refused here)");
+cal.say({ t: "take", n: seeded.item.n });
+await cal.next((m) => m.t === "took" && m.n === seeded.item.n);
+await dee.next((m) => m.t === "item_gone");
 cal.say({ t: "drop", ref: 7, id: 2, a: 3, x: at.x + 0.5, y: at.y, z: at.z, ry: 30 });
 const seen = await dee.next((m) => m.t === "item");
-const mine = await cal.next((m) => m.t === "item");
+const mine = await cal.next((m) => m.t === "item" && m.ref === 7);
 assert(seen.item.id === 2 && seen.item.a === 3 && mine.ref === 7 && mine.item.n === seen.item.n, "a dropped item reaches everyone and the dropper can match it");
 cal.say({ t: "drop", id: 99, a: 1, x: 1, y: 0, z: 1 });
 assert(await dee.none((m) => m.t === "item"), "unknown item ids are refused");
@@ -172,6 +181,24 @@ assert(await cal.none((m) => m.t === "s" && m.x === 400), "an impossible jump is
 dee.say({ t: "s", x: 400.2, y: 0, z: 0 });
 dee.say({ t: "s", x: 400.4, y: 0, z: 0 });
 assert((await cal.next((m) => m.t === "s" && m.x === 400.4)).id, "staying at the new place is taken as a teleport");
+{
+  // A slow arrival (loading screen, Voxel ground): the first report comes after the
+  // grace and higher than the spawn point. Accepted near the spawn, not far away.
+  const gil = await guest("Gil");
+  gil.say({ t: "join", server: quiet.server.id });
+  const gilIn = await gil.next((m) => m.t === "welcome");
+  const sp = gilIn.spawn;
+  await pause(3200);
+  gil.say({ t: "s", x: sp.x + 0.5, y: sp.y + 6, z: sp.z });
+  assert(!!(await cal.next((m) => m.t === "s" && m.y === sp.y + 6)), "the first report after a slow arrival may be higher than the spawn");
+  const hank = await guest("Hank");
+  hank.say({ t: "join", server: quiet.server.id });
+  const hankIn = await hank.next((m) => m.t === "welcome");
+  await pause(3200);
+  hank.say({ t: "s", x: hankIn.spawn.x + 300, y: hankIn.spawn.y, z: hankIn.spawn.z });
+  assert(await cal.none((m) => m.t === "s" && m.x === hankIn.spawn.x + 300), "but not far from the spawn");
+  gil.ws.close(); hank.ws.close();
+}
 
 // ---- Health and PvP ----
 dee.say({ t: "hp", hp: 61 });

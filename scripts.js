@@ -263,7 +263,7 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     const x = num(m.x, 5000), y = num(m.y, 5000), z = num(m.z, 5000);
     if (!near(c, x, y, z)) return error(c, "Place objects close to you.");
     if (claimed(c, world, x, z)) return error(c, "That's inside someone else's claim.");
-    if (typeof m.graph === "string" && m.graph && m.graph !== starter(kind) && !allows(world, c, "scripts", placed)) return error(c, "The server owner hasn't let you write scripts here.");
+    if (typeof m.graph === "string" && m.graph && m.graph !== starter(kind) && !isStarter(kind, m.graph) && !allows(world, c, "scripts", placed)) return error(c, "The server owner hasn't let you write scripts here.");
     const checked = checkGraph(typeof m.graph === "string" ? m.graph : "");
     if (checked.error) return error(c, checked.error);
     const t = { id: idFor(world, m.id), kind, label: text(m.label, LIMITS.name) || kind, owner: c.user, ownerName: c.name || "",
@@ -443,6 +443,41 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
 }
 
 // The example script a new object starts with when the game didn't send one.
+// The script the game puts on a new object (ScriptWorld.Starter in the game).
+// The game writes it with its own JSON (every node carries all its default
+// values), so it never equals starter() above character for character, and a
+// player without the "scripts" permission was refused a plain Lamp, Sign or
+// Plate. This compares the shape instead: the same nodes at the same places,
+// the same links, and the values the game sets on purpose. Other values are the
+// node defaults (sound, colour), which a player could pick in Create mode anyway.
+const STARTERS = {
+  Door: { nodes: [["OnInteract", 0, 0, { 0: "Open / close" }], ["Door", 300, 0, {}]], links: [[1, 0, 2, 0]] },
+  Lamp: { nodes: [["OnInteract", 0, 0, { 0: "Switch" }], ["FlipFlop", 280, 0, {}], ["Light", 520, 0, {}]],
+          links: [[1, 0, 2, 0], [2, 0, 3, 0], [2, 1, 3, 0], [2, 2, 3, 2]] },
+  Plate: { nodes: [["OnEnter", 0, 0, { 0: "1" }], ["Sound", 300, 0, { 1: "Click" }]], links: [[1, 0, 2, 0]] },
+  Sign: { nodes: [["OnStart", 0, 0, {}], ["SignText", 300, 0, { 2: "Welcome" }]], links: [[1, 0, 2, 0]] },
+};
+const otherStarter = (kind) => ({ nodes: [["OnInteract", 0, 0, {}], ["Notify", 300, 0, { 1: `Hello from your ${kind.toLowerCase()}!` }], ["Sound", 300, 240, {}]],
+                                  links: [[1, 0, 2, 0], [2, 0, 3, 0]] });
+export function isStarter(kind, json) {
+  let g;
+  try { g = JSON.parse(json); } catch { return false; }
+  const want = STARTERS[kind] || otherStarter(String(kind || ""));
+  const nodes = Array.isArray(g?.nodes) ? g.nodes : [], links = Array.isArray(g?.links) ? g.links : [];
+  if (nodes.length !== want.nodes.length || links.length !== want.links.length) return false;
+  if ((Array.isArray(g.notes) && g.notes.length) || (Array.isArray(g.vars) && g.vars.length)) return false;
+  for (let i = 0; i < want.nodes.length; i++) {
+    const [type, x, y, values] = want.nodes[i], n = nodes[i];
+    if (!n || n.id !== i + 1 || n.type !== type || Number(n.x) !== x || Number(n.y) !== y) return false;
+    for (const [k, v] of Object.entries(values)) if (!Array.isArray(n.values) || n.values[k] !== v) return false;
+  }
+  for (let i = 0; i < want.links.length; i++) {
+    const [a, ap, b, bp] = want.links[i], l = links[i];
+    if (!l || l.a !== a || l.ap !== ap || l.b !== b || l.bp !== bp || (Array.isArray(l.via) && l.via.length)) return false;
+  }
+  return true;
+}
+
 function starter(kind) {
   const g = { v: 1, name: kind + " script", nextId: 3, nodes: [], links: [], notes: [], vars: [] };
   if (kind === "Door") {

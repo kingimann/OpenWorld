@@ -112,11 +112,20 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   function moved(c, prev, next) {
     const now = Date.now();
     const s = score(c);
-    if (!prev || now < (c.freeMoveUntil || 0)) { c.stateAt = now; s.lowY = [{ y: next.y, at: now }]; return true; }
+    if (!prev || now < (c.freeMoveUntil || 0)) { c.stateAt = now; c.firstMove = false; s.lowY = [{ y: next.y, at: now }]; return true; }
     const dt = Math.min(1, Math.max(0.05, (now - (c.stateAt || now)) / 1000));   // waiting earns no extra distance
     const flat = Math.hypot(next.x - prev.x, next.z - prev.z);
     const up = next.y - prev.y;
     const car = !!c.vehicle || now < (c.vehicleUntil || 0);   // seated, or just got out (vehicles.js)
+    // The first report after arriving may come long after the 3 s grace (content
+    // download, a loading screen, a Voxel map holding the player until its ground is
+    // built) and from above or below the server's spawn point (the game puts the
+    // player on its own ground). Accept any height then, but only near the spawn.
+    // Before, players held by a slow Voxel load were flagged and even kicked.
+    if (c.firstMove) {
+      c.firstMove = false;
+      if (flat <= SPEED * dt + 3) { c.stateAt = now; c.suspect = null; s.lowY = [{ y: next.y, at: now }]; return true; }
+    }
     if (flat <= (car ? VEHICLE_SPEED : SPEED) * dt + 1.5 && up <= (car ? Math.max(CLIMB, 12) : CLIMB) * dt + 1.5) {
       c.stateAt = now;
       c.suspect = null;
@@ -159,6 +168,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
 
   function teleported(c) {
     c.freeMoveUntil = Date.now() + 3000;
+    c.firstMove = true;
     c.stateAt = Date.now();
     c.suspect = null;
     if (c.ac) c.ac.lowY = [];

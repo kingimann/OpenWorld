@@ -69,7 +69,7 @@ assert(isItem(28) && isItem(33) && isItem(41) && isItem(44) && isItem(45) && !is
 for (const [id, f] of Object.entries(FOOD)) assert(odhash.itemId({ h: odhash.generate(f.name) }) === Number(id), `${f.name} resolves by hash to item ${id}`);
 
 // ---- Drain, reports and eating (1 hunger and 2 thirst a second, no spare ledger) ----
-await start(base, { NEEDS_HUNGER_PER_MINUTE: "60", NEEDS_THIRST_PER_MINUTE: "120", NEEDS_SLACK: "1", AC_STARTER_ALLOWANCE: "0" });
+await start(base, { NEEDS_HUNGER_PER_MINUTE: "60", NEEDS_THIRST_PER_MINUTE: "120", NEEDS_SLACK: "1", AC_STARTER_ALLOWANCE: "0", STARTER_ITEMS: "28=2,2=2" });   // seeds may only be the starting set (play.js)
 const ann = await enter("Ann", base, "Pantry");
 const hello = await ann.next((m) => m.t === "needs");
 assert(hello.hu === 100 && hello.th === 100 && hello.hp === undefined, "entering a world sends needs 100/100");
