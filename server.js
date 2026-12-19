@@ -24,9 +24,22 @@ import crypto from "node:crypto";
 import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
+import { createVehicles } from "./vehicles.js";
 import { createCommunity } from "./community.js";
+import { createHub, supabaseRpc } from "./hub.js";
+import { createSky } from "./sky.js";
+import { createScripts } from "./scripts.js";
+import { createPlaced } from "./placed.js";
+import { createUI } from "./ui.js";
+import { createPrefabs } from "./prefabs.js";
+import { createBuild } from "./build.js";
+import { createModels } from "./models.js";
 import { createAntiCheat } from "./anticheat.js";
+import { createVoice } from "./voice.js";
+import { createProgress, TAPPED } from "./progress.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
+import { createUpdates, outdatedMessage } from "./updates.js";
+import * as odhash from "./odhash.js";
 
 const PORT = Number(process.env.PORT) || 10000;
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
@@ -47,6 +60,8 @@ const MATCH_SIZE = Math.max(2, Math.min(ROOM_LIMIT, Number(process.env.MATCH_SIZ
 const SERVER_INVITE_MS = 10 * 60_000;   // a server invite lets you in for ten minutes
 const PROTOCOL = 2;                     // bumped when the game and server must update together
 const MIN_CLIENT = Number(process.env.MIN_CLIENT) || 0;   // games older than this are asked to update
+// UPDATE_MANIFEST: the published update list; its minBuild also counts (updates.js, GET /version).
+const updates = createUpdates({ minClient: MIN_CLIENT, manifestUrl: process.env.UPDATE_MANIFEST || "", protocol: PROTOCOL }).start();
 const ACCESS = ["public", "private", "invite"];
 const REJOIN_GRACE_MS = Number(process.env.REJOIN_GRACE_MS) || PARTY_GRACE_MS;   // a dropped player's body stays this long
 const RESPAWN_MS = 3_000;          // at most one respawn every 3 seconds
@@ -82,17 +97,14 @@ const partyOf = new Map();   // user id -> party id, kept while a dropped member
 const server = http.createServer((req, res) => {
   if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
   if (community.route(req, res)) return;   // /community/announce: player-hosted servers join the list
-  if (req.url === "/version") {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ protocol: PROTOCOL, minClient: MIN_CLIENT }));
-    return;
-  }
+  if (hub.route(req, res)) return;         // /hub/...: published creations (hub.js, Supabase/community.sql)
+  if (updates.route(req, res)) return;     // /version: oldest build allowed online, latest published
   if (req.url === "/health") {
     let players = 0;
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             ...community.health() }));
+                             content: odhash.info(), ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -147,12 +159,33 @@ function cleanState(m, prev = {}) {
 
 function send(ws, obj) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
+  if (TAPPED.has(obj.t)) progress.sent(ws.client, obj);   // XP for what the server accepted (progress.js)
 }
+
+// A client that stops reading (stalled connection) would otherwise buffer every
+// movement frame until the ping sweep drops it. Movement is skipped for such a
+// client (the next state replaces it); every other message still goes out.
+const STATE_BACKLOG = 256 * 1024;
 
 function broadcast(world, obj, except) {
   if (!world) return;
   const text = JSON.stringify(obj);
-  for (const c of world.players.values()) if (c !== except && c.ws.readyState === c.ws.OPEN) c.ws.send(text);
+  const state = obj.t === "s";
+  if (TAPPED.has(obj.t)) progress.seen(world, obj);   // XP for what the server accepted (progress.js)
+  for (const c of world.players.values()) {
+    if (c === except || c.ws.readyState !== c.ws.OPEN) continue;
+    if (state && c.ws.bufferedAmount > STATE_BACKLOG) continue;
+    c.ws.send(text);
+  }
+}
+
+// The same message to many clients: stringified once.
+function sendAll(clients, obj, filter) {
+  let text = null;
+  for (const c of clients) {
+    if (!c || (filter && !filter(c)) || c.ws.readyState !== c.ws.OPEN) continue;
+    c.ws.send(text ??= JSON.stringify(obj));
+  }
 }
 
 // Ask Supabase who owns the token. Works with both the new asymmetric
@@ -267,8 +300,34 @@ const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), r
                              kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
 const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac });
+const vehicles = createVehicles({ servers, send, broadcast, ac, damage: play.damage });   // vehicle seats, driving and run-overs (vehicles.js)
+// Player-made visual scripts: placed objects, graph checks, events, rewards (scripts.js).
+// Secret-key RPC that returns the result (placed objects). Throws when Supabase answers with an error.
+async function secretCall(fn, body) {
+  if (!SUPABASE_URL || !SUPABASE_SECRET) return null;
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+    method: "POST", headers: { apikey: SUPABASE_SECRET, authorization: `Bearer ${SUPABASE_SECRET}`, "content-type": "application/json" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error(`${fn}: ${res.status}`);
+  return res.status === 204 ? null : res.json();
+}
+// Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
+const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui"] });
+const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
+// Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
+const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items) });
+const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
+const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
+const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
+// XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
+const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
+const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
+const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
+// Community creations: publish, browse, like, report, moderate (hub.js). A
+// player-hosted server has no list of its own, so it doesn't serve one either.
+const hub = createHub({ rpc: process.env.MASTER_URL ? null : supabaseRpc(SUPABASE_URL, SUPABASE_SECRET), verify: (t) => verify(t) });
 
 for (const name of OFFICIAL) {
   const title = cleanTitle(name);
@@ -280,17 +339,25 @@ for (const name of OFFICIAL) {
 function info(world, viewer) {
   let friends = 0;
   const friendNames = [];
-  if (viewer) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
+  if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
   return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
-           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames };
+           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, friends, friendNames,
+           template: world.template || "", templateName: world.templateName || "" };
 }
 
-function sendList(client) {
+function hasFriendIn(world, client) {
+  if (!client.friends.size) return false;
+  for (const c of world.players.values()) if (client.friends.has(c.user)) return true;
+  return false;
+}
+
+// hosted: community.list(), passed in when sending to many clients at once.
+function sendList(client, hosted = community.list()) {
   const list = [...servers.values()]
-    .filter((w) => w.listed || w.id === client.room || (client.friends.size && [...w.players.values()].some((c) => client.friends.has(c.user))))
+    .filter((w) => w.listed || w.id === client.room || hasFriendIn(w, client))
     .map((w) => info(w, client))
     .sort((a, b) => (b.official - a.official) || (b.friends - a.friends) || (b.players - a.players) || a.name.localeCompare(b.name));
-  list.push(...community.list());   // player-hosted servers, after this server's own
+  list.push(...hosted);   // player-hosted servers, after this server's own
   send(client.ws, { t: "servers", servers: list, limit: ROOM_LIMIT });
 }
 
@@ -299,7 +366,8 @@ function listChanged() {
   if (listTimer) return;
   listTimer = setTimeout(() => {
     listTimer = null;
-    for (const c of byUser.values()) if (c.authed && !c.room) sendList(c);
+    let hosted = null;
+    for (const c of byUser.values()) if (c.authed && !c.room) sendList(c, hosted ??= community.list());
   }, 1000);
 }
 
@@ -374,6 +442,7 @@ function respawn(client, m = {}) {
   const now = Date.now();
   if (now - (client.respawnAt || 0) < RESPAWN_MS) return;
   client.respawnAt = now;
+  vehicles.left(client, world);   // out of any seat (vehicles.js)
   play.teleported(client);
   placeAt(client, play.respawnSpot(client, world, m) || pickSpawn(world, client, { nearParty: false }), { o: client.state?.o });
   broadcast(world, { t: "spawn", reason: "respawn", entity: entity(client) });   // the player too: everyone sees the same place
@@ -419,7 +488,9 @@ function enter(client, world, m, { password, skipChecks = false } = {}) {
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
   send(client.ws, { t: "welcome", id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
+  vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
+  sky.entered(client, world);    // time of day and weather (sky.js)
   broadcast(world, { t: "spawn", reason, entity: entity(client) }, client);
   if (reason === "join") broadcast(world, { t: "join", id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, ...client.state }, client);   // older games
   console.log(`${client.name} joined ${world.name} (${world.players.size})`);
@@ -442,6 +513,7 @@ function leaveServer(client, why, reason = why === null ? "disconnected" : "left
   if (world && world.players.get(client.id) === client) {
     world.players.delete(client.id);
     play.left(client, world);
+    vehicles.left(client, world);   // frees the seat, veh_exit (vehicles.js)
     if ((reason === "disconnected" || reason === "timeout") && client.user && client.state) {
       const g = { netId: client.netId, id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, guest: !!client.guest, state: { ...client.state, vx: 0, vz: 0, mx: 0, my: 0, f: client.state.f & 96 } };
       g.timer = setTimeout(() => despawnGhost(world, g.user, reason), REJOIN_GRACE_MS);
@@ -478,6 +550,7 @@ function closeServer(world, why) {
   world.ghosts.clear();
   servers.delete(world.id);
   play.closed(world);
+  vehicles.closed(world);
   listChanged();
   console.log(`Closed ${world.name}`);
 }
@@ -496,6 +569,11 @@ function createServer(client, m) {
   client.createdAt = now;
   const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
                             password, access: cleanAccess(m), pvp: m.pvp === true });
+  // Made from a published server template (hub.js): the list shows which one. The owner's game builds it.
+  if (typeof m.template === "string" && /^c[0-9a-f]{12}$/.test(m.template)) {
+    world.template = m.template;
+    world.templateName = cleanTitle(m.templateName) || "";
+  }
   const problem = enter(client, world, m, { skipChecks: true });
   if (problem) notice(client.user, problem);
 }
@@ -652,6 +730,40 @@ function staffKick(client, to, reason) {
   notice(client.user, `Removed ${target.name}.`);
 }
 
+// Moves a player in the staff member's server: themselves, or someone they
+// outrank, to another player there (m.to) or to a point (m.x, m.y, m.z).
+// Everyone, the moved player included, gets the new place in a "spawn".
+function staffTp(client, m) {
+  if (rank(client) < 1) return notice(client.user, "Only staff can teleport.");
+  const world = servers.get(client.room);
+  if (!world) return notice(client.user, "Join a server first.");
+  const now = Date.now();
+  if (now - (client.tpAt || 0) < 500) return;
+  client.tpAt = now;
+  const target = typeof m.who === "string" && m.who ? byUser.get(m.who) : client;
+  if (!target?.authed || target.room !== world.id) return notice(client.user, "That player is not in this server.");
+  if (target !== client && !outranks(client, target)) return notice(client.user, `${target.name} has the same or a higher role than you.`);
+  let spot, where;
+  if (typeof m.to === "string" && m.to) {
+    const dest = byUser.get(m.to);
+    if (!dest?.authed || dest.room !== world.id || !dest.state) return notice(client.user, "That player is not in this server.");
+    if (dest === target) return;
+    const h = Number.isFinite(dest.state.h) ? dest.state.h : 0;
+    const a = (h * Math.PI) / 180;   // headings are in degrees
+    spot = { x: round(dest.state.x - Math.sin(a) * 1.2), y: dest.state.y, z: round(dest.state.z - Math.cos(a) * 1.2), h };   // just behind them
+    where = dest.name;
+  } else if ([m.x, m.y, m.z].every(Number.isFinite)) {
+    spot = { x: round(num(m.x, 100000)), y: round(num(m.y, 5000)), z: round(num(m.z, 100000)), h: target.state?.h ?? 0 };
+    where = `${Math.round(spot.x)} ${Math.round(spot.y)} ${Math.round(spot.z)}`;
+  } else return notice(client.user, "Say who or where to teleport to.");
+  ac.teleported(target);
+  placeAt(target, spot, { o: target.state?.o });
+  broadcast(world, { t: "spawn", reason: "teleport", entity: entity(target) });
+  if (target !== client) notice(target.user, `${ROLE_NAME[client.role]} ${client.name} moved you to ${where}.`);
+  notice(client.user, target === client ? `Teleported to ${where}.` : `Moved ${target.name} to ${where}.`);
+  console.log(`${client.name} moved ${target.name} to ${where} in ${world.name}`);
+}
+
 // Bans by username (or by the online player's id). Supabase checks the rank
 // rules; an online player is disconnected straight away.
 async function staffBan(client, m) {
@@ -690,7 +802,7 @@ async function staffRole(client, m) {
     target.role = row.role;
     notice(target.user, `${client.name} made you ${row.role === "player" ? "a player" : "a " + ROLE_NAME[row.role].toLowerCase()}.`);
   }
-  for (const c of byUser.values()) if (c.authed) send(c.ws, { t: "role", user: row.user_id, role: row.role });
+  sendAll(byUser.values(), { t: "role", user: row.user_id, role: row.role }, (c) => c.authed);
   notice(client.user, `${row.display_name} is now ${ROLE_NAME[row.role]}.`);
 }
 
@@ -702,7 +814,7 @@ function announce(client, text) {
   const now = Date.now();
   if (now - (client.announcedAt || 0) < 10_000) return notice(client.user, "Wait a few seconds between announcements.");
   client.announcedAt = now;
-  for (const c of byUser.values()) if (c.authed) send(c.ws, { t: "announce", from: client.name, role: client.role, msg });
+  sendAll(byUser.values(), { t: "announce", from: client.name, role: client.role, msg }, (c) => c.authed);
   console.log(`Announcement from ${client.name}: ${msg}`);
 }
 
@@ -730,7 +842,7 @@ wss.on("connection", (ws) => {
   ws.on("pong", () => { client.alive = true; });
 
   ws.on("message", async (data, isBinary) => {
-    if (isBinary) return;
+    if (isBinary) { voice.handle(client, data); return; }   // voice frames have their own rate limit (voice.js)
     // Token bucket: 60 messages a second, bursts of 90.
     const now = Date.now();
     client.tokens = Math.min(90, client.tokens + ((now - client.last) / 1000) * 60);
@@ -745,11 +857,18 @@ wss.on("connection", (ws) => {
     if (!client.authed) {
       if (m.t !== "hello" || client.joining) return;
       client.joining = true;
-      if ((Number.isInteger(m.v) ? m.v : 0) < MIN_CLIENT) {
-        // The game can open its updater from this (update: true).
-        send(ws, { t: "error", msg: "This game is out of date. Update it to play online.", update: true, latest: MIN_CLIENT });
+      if (updates.outdated(m.v)) {
+        // The game opens its updater from this (update: true). updates.js
+        send(ws, outdatedMessage(updates));
         return ws.close(4002, "Update required");
       }
+      // Game content (ODHash registry) too old for this server: same update path. odhash.js
+      const content = odhash.checkHello(m);
+      if (content.outdated) {
+        send(ws, { t: "error", msg: content.msg, update: true });
+        return ws.close(4002, "Update required");
+      }
+      client.content = content.compat;
       const user = await verify(m.token);
       if (ws.readyState !== ws.OPEN) return;
       if (!user) return fail(ws, "Your sign-in was not accepted. Sign in again.");
@@ -772,8 +891,10 @@ wss.on("connection", (ws) => {
       byUser.set(user.id, client);
       console.log(`${client.name} signed in${client.guest ? " as a guest" : ""}`);
       send(ws, { t: "lobby", user: client.user, name: client.name, username: client.username, role: client.role, partyLimit: PARTY_LIMIT, limit: ROOM_LIMIT,
-                 protocol: PROTOCOL, community: community.hosting, guest: client.guest });
+                 protocol: PROTOCOL, community: community.hosting, guest: client.guest,
+                 voice: voice.enabled, voiceRange: voice.range });
       play.signedIn(client);   // loads saved progress
+      progress.signedIn(client);   // XP, level, perks, stats, achievements (progress.js)
       rejoinParty(client);
       if (client.guest) sendPresence(client);   // guests have no friends or blocks
       else await Promise.all([loadFriends(client), loadBlocks(client)]);
@@ -819,6 +940,7 @@ wss.on("connection", (ws) => {
       case "kick": return kickPlayer(client, m.id);
       case "close_server": return shutServer(client, m.server);
       case "staff_kick": return staffKick(client, m.to, m.reason);
+      case "staff_tp": return staffTp(client, m);
       case "ban": return staffBan(client, m);
       case "unban": return staffUnban(client, m);
       case "set_role": return staffRole(client, m);
@@ -833,7 +955,16 @@ wss.on("connection", (ws) => {
       case "party_kick": return kick(client, m.to);
       case "party_lead": return promote(client, m.to);
       default:
+        if (progress.handle(client, m)) return;   // progress_get, perk_buy, perk_reset (progress.js)
+        if (client.room && servers.has(client.room) && placed.handle(client, servers.get(client.room), m)) return;   // placed_hello, placed_state (placed.js)
+        if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
+        if (client.room && build.handle(client, m)) return;   // base building (build.js)
+        if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
+        if (client.room && prefabs.handle(client, m)) return;   // prefab instances (prefabs.js)
+        if (client.room && models.handle(client, m)) return;   // player-made 3D models (models.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
+        if (vehicles.handle(client, m)) return;   // veh_enter, veh_exit, veh (vehicles.js)
+        if (sky.handle(client, m)) return;   // sky_set, sky_get (sky.js)
         return play.handle(client, m);   // chat, ping, world items, chests, health, saves (play.js)
       case "party_cancel": return cancelInvite(client, m.to);
     }
@@ -848,6 +979,7 @@ function goOffline(client) {
   leaveServer(client, null, client.replaced ? "replaced" : client.timedOut ? "timeout" : "disconnected");
   matchQueue.delete(client.user);
   play.offline(client);   // saves progress
+  progress.offline(client);   // saves XP and stats (progress.js)
   client.authed = false;
   if (byUser.get(client.user) === client) {
     byUser.delete(client.user);
@@ -991,7 +1123,7 @@ function partyView(party) {
 
 function sendParty(party) {
   const view = partyView(party);
-  for (const user of party.members.keys()) { const c = byUser.get(user); if (c) send(c.ws, view); }
+  sendAll(Array.from(party.members.keys(), (user) => byUser.get(user)), view);
 }
 
 function notice(user, msg) {
@@ -1167,9 +1299,12 @@ async function shutdown() {
   if (stopping) return;
   stopping = true;
   console.log("Shutting down");
-  for (const c of byUser.values()) if (c.authed) send(c.ws, { t: "restart", seconds: 5, msg: "The server is restarting. You will be reconnected in a moment." });
+  sendAll(byUser.values(), { t: "restart", seconds: 5, msg: "The server is restarting. You will be reconnected in a moment." }, (c) => c.authed);
   await play.saveAll().catch(() => {});
+  await progress.saveAll().catch(() => {});
+  await placed.flushAll().catch(() => {});
   community.stop();
+  sky.stop();
   setTimeout(() => {
     for (const ws of wss.clients) ws.close(1012, "Server restarting");
     process.exit(0);

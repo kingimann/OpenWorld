@@ -216,6 +216,7 @@ dee.say({ t: "hit", id: quiet.id, k: 0 });
 assert((await cal.next((m) => m.t === "shield" && m.id === deeId)).s === 0, "attacking ends your own protection");
 assert((await cal.next((m) => m.t === "hurt")).dmg === 8, "and the attack lands");
 
+
 // ---- Hatchet on the ground ----
 cal.say({ t: "gear", g: 1, x: 400, y: 0, z: 1, ry: 90 });
 const g = await dee.next((m) => m.t === "gear");
@@ -234,6 +235,22 @@ gus.say({ t: "party_invite", to: ivy.lobby.user });
 const pinv = await ivy.next((m) => m.t === "invite");
 ivy.say({ t: "party_accept", party: pinv.party });
 await gus.next((m) => m.t === "party" && m.members?.length === 2);
+
+// ---- Party waypoint (map) ----
+gus.say({ t: "waypoint", x: 120.5, z: -40 });
+const wp = await ivy.next((m) => m.t === "waypoint");
+assert(wp.from === gus.lobby.user && Math.abs(wp.x - 120.5) < .01 && wp.z === -40 && !wp.clear, "a waypoint reaches party members in the same server");
+assert(await gus.none((m) => m.t === "waypoint"), "the one who set it doesn't get it back");
+ivy.say({ t: "waypoint", clear: true });
+assert((await gus.next((m) => m.t === "waypoint")).clear === true, "any member can clear it for the party");
+gus.say({ t: "waypoint", x: 7, z: 9 });
+await ivy.next((m) => m.t === "waypoint" && m.x === 7);
+ivy.say({ t: "leave_server" });
+await ivy.next((m) => m.t === "left");
+ivy.say({ t: "join", server: found.server });
+await ivy.next((m) => m.t === "welcome");
+const kept = await ivy.next((m) => m.t === "waypoint");
+assert(kept.x === 7 && kept.z === 9, "a member who joins later gets the party's waypoint");
 ivy.say({ t: "match" });
 assert(!!(await ivy.next((m) => m.t === "notice" && /party leader/.test(m.msg))), "only the party leader can search");
 gus.say({ t: "leave_server" });
@@ -275,7 +292,7 @@ ann.say({ t: "join", server: listed.id });
 assert(/Update/.test((await ann.next((m) => m.t === "join_failed")).msg), "the main server explains that its id is joined directly");
 const old = client({ t: "hello", token: "guest:Olaf" }, HOST);
 const outdated = await old.next((m) => m.t === "error");
-assert(/out of date/.test(outdated.msg) && outdated.update === true && outdated.latest === 2, "games older than MIN_CLIENT are asked to update");
+assert(/out of date/.test(outdated.msg) && outdated.update === true && outdated.minClient === 2, "games older than MIN_CLIENT are asked to update");
 assert((await (await fetch(`http://127.0.0.1:${HOST}/version`)).json()).minClient === 2, "GET /version tells the updater the minimum build");
 const kim = client({ t: "hello", token: "guest:Kim", v: 2 }, HOST);
 const kw = await kim.next((m) => m.t === "welcome");
@@ -287,7 +304,7 @@ assert(!!idle, "idle players are warned");
 const ACP = PORT + 2000;
 await start(ACP, { AC_WARN: "5", AC_KICK: "12", AC_BAN: "22", AC_BAN_MINUTES: "5", AC_STARTER_ALLOWANCE: "3" });
 const mo = client({ t: "hello", token: "tok-mo", v: 2 }, ACP);
-await mo.next((m) => m.t === "lobby");
+const moLobby = await mo.next((m) => m.t === "lobby");
 const zed = await guest("Zed", ACP);
 zed.say({ t: "create", name: "Zed zone", access: "public" });
 const zw = await zed.next((m) => m.t === "welcome");
@@ -320,6 +337,33 @@ const back = client({ t: "hello", token: "guest:Zed", v: 2 }, ACP);
 const again = await Promise.race([back.next((m) => m.t === "error"), back.next((m) => m.t === "lobby")]);
 assert(again.t === "lobby", "guests get a new id each time, so the in-memory ban only holds accounts");
 back.ws.close();
+
+// ---- Staff chat commands: /tp, /bring, /heal, /give ----
+const pip = await guest("Pip", ACP);
+pip.say({ t: "create", name: "Pip patch", access: "public" });
+const pw = await pip.next((m) => m.t === "welcome");
+pip.say({ t: "staff_tp", x: 50, y: 0, z: 50 });
+assert(!!(await pip.next((m) => m.t === "notice" && /Only staff/.test(m.msg))), "players can't teleport");
+mo.say({ t: "join", server: pw.server.id });
+await mo.next((m) => m.t === "welcome");
+await pause(200);
+mo.say({ t: "staff_tp", to: pip.lobby.user });
+const moved = await mo.next((m) => m.t === "spawn" && m.reason === "teleport");
+assert(moved.entity.user === moLobby.user && Math.hypot(moved.entity.x - pw.spawn.x, moved.entity.z - pw.spawn.z) < 2, "staff teleport next to a player");
+await pause(600);
+mo.say({ t: "staff_tp", who: pip.lobby.user, x: 12, y: 3, z: -7 });
+const pipMoved = await pip.next((m) => m.t === "spawn" && m.reason === "teleport" && m.entity.user === pip.lobby.user);
+assert(pipMoved.entity.x === 12 && pipMoved.entity.y === 3 && pipMoved.entity.z === -7, "staff move a player they outrank to a point, and the player is told where");
+assert(!!(await pip.next((m) => m.t === "notice" && /moved you/.test(m.msg))), "the moved player gets a notice");
+pip.say({ t: "staff_tp", who: moLobby.user, to: pip.lobby.user });
+assert(!!(await pip.next((m) => m.t === "notice" && /Only staff/.test(m.msg))), "a player can't move staff");
+mo.say({ t: "staff_heal", to: pip.lobby.user });
+assert((await pip.next((m) => m.t === "healed")).hp === 100, "staff heal a player");
+mo.say({ t: "staff_give", to: pip.lobby.user, id: 2, a: 5 });
+assert(!!(await mo.next((m) => m.t === "notice" && /Only admins/.test(m.msg))), "moderators can't give items");
+pip.say({ t: "staff_give", id: 2, a: 5 });
+assert(await pip.none((m) => m.t === "given"), "players can't give themselves items");
+pip.ws.close();
 
 for (const c of [ann, ben, cal, dee, eve, fay, gus, ivy, kim, mo]) c.ws.close();
 for (const p of procs) p.kill("SIGKILL");

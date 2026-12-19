@@ -8,6 +8,8 @@
 //   ledger. Idle players are moved to the list after AFK_MINUTES.
 // - World: items on the ground, chests, the dropped hatchet and health are
 //   shared by everyone in the same server. Optional PvP (set by the owner).
+// - Party waypoint: one map waypoint per party, shared with the members in
+//   the same server.
 // - Death and respawn: death bags (the dead player's pack, lootable by anyone,
 //   gone when empty or after BAG_MINUTES), one sleeping bag per player per
 //   server, respawn at a spawn point, the sleeping bag or a party member, and
@@ -19,9 +21,14 @@
 // The game still runs its own inventory: the server checks shapes, ranges and
 // distances, and decides who gets an item when two players grab it at once.
 
+import * as odhash from "./odhash.js";
+import { createShop } from "./shop.js";
+
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
 const MAX_ITEMS = 300;            // items lying around in one server
+const MAX_DOORS = 2000;           // open doors remembered in one server (closed ones are forgotten)
+const DOOR_ID = /^[A-Za-z0-9_\-\/.:]{1,64}$/;   // the game's door ids, e.g. "c3_-2/b1/d0"
 const CHAT_KEEP = 20;             // messages shown to someone who joins
 const FILTER = (process.env.CHAT_FILTER || "").split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
 const HIT_DAMAGE = [8, 12, 25];   // punch, kick, hatchet
@@ -50,12 +57,15 @@ function filtered(msg) {
 }
 
 // Item shapes the game understands: ids 1-15 (16, the hatchet, is per player),
-// amounts 1-99, bags may carry one level of contents.
+// amounts 1-99, bags may carry one level of contents. Games with ODHash name
+// items by hash ("h"); odhash.js refuses unknown or client-forbidden ids, and
+// every item sent back out carries both the hash and the old id.
 function cleanItem(raw, depth = 0) {
   if (!raw || typeof raw !== "object") return null;
-  const id = int(raw.id, 1, 15, 0);
+  const id = odhash.itemId(raw);
   if (!id) return null;
-  const item = { id, a: int(raw.a, 1, 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  const h = odhash.wireOf(id);
+  const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
   if (depth === 0 && Array.isArray(raw.inner) && raw.inner.length) {
     item.inner = raw.inner.slice(0, 40).map((i) => cleanItem(i, 1)).filter(Boolean);
   }
@@ -67,11 +77,17 @@ export function createPlay(ctx) {
   const mutes = new Map();      // user -> until
   const reports = [];           // the latest reports, newest last (staff see them as they come in)
   let nextItem = 1;
+  const shop = createShop({ send, ac, here, touch });   // shops and the coin purse (shop.js)
   let nextBag = 1;
 
   // Per-world state is kept on the world object itself.
+  // One message already stringified, to one client.
+  function sendText(c, wire) {
+    if (c?.ws && c.ws.readyState === c.ws.OPEN) c.ws.send(wire);
+  }
+
   function stateOf(world) {
-    if (!world.play) world.play = { items: new Map(), chests: new Map(), bags: new Map(), beds: new Map(), chat: [], seeded: false, seedBy: null, seedUntil: 0, seedLeft: 0 };
+    if (!world.play) world.play = { items: new Map(), chests: new Map(), doors: new Map(), bags: new Map(), beds: new Map(), chat: [], seeded: false, seedBy: null, seedUntil: 0, seedLeft: 0 };
     return world.play;
   }
 
@@ -88,6 +104,7 @@ export function createPlay(ctx) {
       t: "world", pvp: !!world.pvp, seed: !w.seeded,
       items: [...w.items.values()],
       chests: [...w.chests.entries()].map(([c, v]) => ({ c, rev: v.rev, items: v.items })),
+      doors: [...w.doors.keys()], doorStates: [...w.doors.values()].map((d) => d.s),   // parallel arrays (Unity JsonUtility)
       bags: [...w.bags.values()].map(bagNote),
       bed: w.beds.get(client.user) || null,
       shields: others.filter((c) => (c.shieldUntil || 0) > Date.now()).map((c) => ({ id: c.id, s: Math.ceil((c.shieldUntil - Date.now()) / 1000) })),
@@ -99,6 +116,7 @@ export function createPlay(ctx) {
     w.seeded = true;   // the first player in uploads the starting items (seed: true), once
     if (w.chat.length) send(client.ws, { t: "chat_history", messages: w.chat });
     if (client.hp !== 100) broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
+    sendWaypoint(client, world);   // the party's waypoint in this server, if one is set
   }
 
   function left(client, world) {
@@ -262,14 +280,17 @@ export function createPlay(ctx) {
       const w = stateOf(world);
       w.chat.push(out);
       if (w.chat.length > CHAT_KEEP) w.chat.shift();
-      for (const c of world.players.values()) if (!blocks(client, c)) send(c.ws, out);
+      const wire = JSON.stringify(out);
+      for (const c of world.players.values()) if (!blocks(client, c)) sendText(c, wire);
     } else if (ch === "lobby") {
       if (client.room) return;
-      for (const c of byUser.values()) if (c.authed && !c.room && !blocks(client, c)) send(c.ws, out);
+      const wire = JSON.stringify(out);
+      for (const c of byUser.values()) if (c.authed && !c.room && !blocks(client, c)) sendText(c, wire);
     } else if (ch === "party") {
       const party = parties.get(partyOf.get(client.user));
       if (!party) return notice(client.user, "You are not in a party.");
-      for (const user of party.members.keys()) { const c = byUser.get(user); if (c?.authed) send(c.ws, out); }
+      const wire = JSON.stringify(out);
+      for (const user of party.members.keys()) { const c = byUser.get(user); if (c?.authed) sendText(c, wire); }
     } else {
       const target = typeof m.to === "string" ? byUser.get(m.to) : null;
       if (!target?.authed) return notice(client.user, "That player is not online.");
@@ -306,8 +327,60 @@ export function createPlay(ctx) {
     reports.push(entry);
     if (reports.length > 100) reports.shift();
     console.log(`Report from ${client.name} about ${target.name}: ${entry.reason}`);
-    for (const c of byUser.values()) if (c.authed && rank(c) >= 1) send(c.ws, entry);
+    const wire = JSON.stringify(entry);
+    for (const c of byUser.values()) if (c.authed && rank(c) >= 1) sendText(c, wire);
     notice(client.user, `Thanks. Staff have been told about ${target.name}.`);
+  }
+
+  // ---------------- Staff commands (chat /give, /heal) ----------------
+
+  // A player in the same server as the staff member, by user id; no id means
+  // the staff member themselves.
+  function sameServer(client, to) {
+    const target = typeof to === "string" && to ? byUser.get(to) : client;
+    return target?.authed && target.room && target.room === client.room ? target : null;
+  }
+
+  // Admins hand items to someone in their server (or themselves). The items go
+  // on that player's ledger, so dropping or storing them later is allowed.
+  function give(client, m) {
+    if (rank(client) < 2) return notice(client.user, "Only admins can give items.");
+    if (!client.room) return notice(client.user, "Join a server first.");
+    const target = sameServer(client, m.to);
+    if (!target) return notice(client.user, "That player is not in this server.");
+    const now = Date.now();
+    client.giveTokens = Math.min(5, (client.giveTokens ?? 5) + (now - (client.giveAt || now)) / 1000);
+    client.giveAt = now;
+    if (client.giveTokens < 1) return notice(client.user, "Slow down a little.");
+    client.giveTokens -= 1;
+    const id = odhash.itemId({ id: m.id, h: m.h });
+    if (!id) return notice(client.user, "That item can't be given.");
+    const a = int(m.a, 1, 99, 1);
+    const h = odhash.wireOf(id);
+    ac.gained(target, id, a);
+    send(target.ws, { t: "given", id, ...(h ? { h } : {}), a, from: client.name });
+    if (target !== client) notice(client.user, `Gave ${target.name} ${a} of item ${id}.`);
+    console.log(`${client.name} gave ${target.name} ${a} of item ${id}`);
+  }
+
+  // Moderators and up bring a player (or themselves) back to full health.
+  // A knocked-out player has to respawn instead.
+  function staffHeal(client, m) {
+    if (rank(client) < 1) return notice(client.user, "Only staff can heal players.");
+    if (!client.room) return notice(client.user, "Join a server first.");
+    const target = sameServer(client, m.to);
+    if (!target) return notice(client.user, "That player is not in this server.");
+    if ((target.hp ?? 100) <= 0) return notice(client.user, `${target.name} is knocked out and has to respawn.`);
+    const now = Date.now();
+    if (now - (client.healCmdAt || 0) < 1000) return;
+    client.healCmdAt = now;
+    target.hp = 100;
+    target.heal = HEAL_BUDGET;
+    target.healAt = now;
+    send(target.ws, { t: "healed", hp: 100, from: client.name });
+    const [world] = here(target);
+    if (world) broadcast(world, { t: "hp", id: target.id, hp: 100 }, target);
+    notice(client.user, target === client ? "Healed." : `Healed ${target.name}.`);
   }
 
   // ---------------- World items ----------------
@@ -329,7 +402,7 @@ export function createPlay(ctx) {
     if (seeding) w.seedLeft--;
     else if (!ac.spend(client, item.id, item.a, "drop") || !(item.inner || []).every((i) => ac.spend(client, i.id, i.a, "drop in a bag"))) return;
     const n = "i" + (nextItem++).toString(36);
-    const placed = { n, id: item.id, a: item.a, ...(item.inner ? { inner: item.inner } : {}), ...pos, ry: round(num(m.ry, 360)) };
+    const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.inner ? { inner: item.inner } : {}), ...pos, ry: round(num(m.ry, 360)) };
     w.items.set(n, placed);
     if (w.items.size > MAX_ITEMS) {
       const oldest = w.items.keys().next().value;
@@ -390,6 +463,28 @@ export function createPlay(ctx) {
     const next = { rev: current.rev + 1, items, at };
     w.chests.set(c, next);
     broadcast(world, { t: "chest", c, rev: next.rev, items, by: client.id });
+  }
+
+  // A building door (World/StudioDoor.cs in the game): s = 0 shut, 1 or -1 open
+  // to either side. Ids come from the city generator, so every game agrees on
+  // them. Open doors are kept and sent to players who join later.
+  function door(client, m) {
+    const [world, w] = here(client);
+    if (!world || typeof m.id !== "string" || !DOOR_ID.test(m.id)) return;
+    const s = int(m.s, -1, 1, null);
+    if (s === null) return;
+    const now = Date.now();
+    client.doorTimes = (client.doorTimes || []).filter((t) => now - t < 2000);
+    if (client.doorTimes.length >= 8) return;   // no door spam
+    client.doorTimes.push(now);
+    const known = w.doors.get(m.id);
+    const at = known?.at || (Number.isFinite(m.px) ? { x: num(m.px, 1e6), y: num(m.py, 1e6), z: num(m.pz, 1e6) } : null);
+    if (at && client.state && !ac.reach(client, "opening a door", dist(at, client.state), 5)) {
+      return send(client.ws, { t: "door", id: m.id, s: known ? known.s : 0, by: "" });   // put it back for them
+    }
+    if (s === 0) w.doors.delete(m.id);
+    else if (known || w.doors.size < MAX_DOORS) w.doors.set(m.id, { s, at });
+    broadcast(world, { t: "door", id: m.id, s, by: client.id });
   }
 
   // The hatchet lying on the ground (g: 1) or back with its owner (g: 0).
@@ -454,13 +549,18 @@ export function createPlay(ctx) {
     if (!ac.reach(client, "hitting a player", dist(client.state, target.state), HIT_RANGE[k] + 1)) return;
     client.hitAt = now;
     touch(client);
-    const dmg = HIT_DAMAGE[k];
+    damage(world, client, target, HIT_DAMAGE[k], k);
+  }
+
+  // Applies a checked blow (hit() above, run-overs from vehicles.js with k 3).
+  function damage(world, attacker, target, dmg, k) {
+    if ((target.shieldUntil || 0) > Date.now()) return;   // just respawned: protected
     target.hp = Math.max(0, (target.hp ?? 100) - dmg);
-    target.lastHitBy = client.id;
-    target.lastHitAt = now;
-    send(target.ws, { t: "hurt", by: client.id, name: client.name, dmg, k, hp: target.hp });
+    target.lastHitBy = attacker.id;
+    target.lastHitAt = Date.now();
+    send(target.ws, { t: "hurt", by: attacker.id, name: attacker.name, dmg, k, hp: target.hp });
     broadcast(world, { t: "hp", id: target.id, hp: target.hp }, target);
-    if (target.hp <= 0) downed(world, target, client);
+    if (target.hp <= 0) downed(world, target, attacker);
   }
 
   // ---------------- Ping ----------------
@@ -473,11 +573,12 @@ export function createPlay(ctx) {
   // ---------------- Saved progress ----------------
 
   async function signedIn(client) {
-    if (client.guest || !client.token || String(client.token).startsWith("guest:")) return send(client.ws, { t: "saved", data: null });   // guests start fresh
+    if (client.guest || !client.token || String(client.token).startsWith("guest:")) { shop.signedIn(client, null); return send(client.ws, { t: "saved", data: null }); }   // guests start fresh
     const data = await rest(client.token, "rpc/load_player_state", {});
     if (client.ws.readyState !== client.ws.OPEN) return;
     const saved = data && typeof data === "object" ? data : null;
     if (saved) ac.loadedPack(client, packCounts(saved));
+    shop.signedIn(client, saved);   // the coin purse (shop.js)
     send(client.ws, { t: "saved", data: saved });
   }
 
@@ -485,20 +586,36 @@ export function createPlay(ctx) {
     if (!m.data || typeof m.data !== "object") return;
     const raw = JSON.stringify(m.data);
     if (raw.length > 12_000) return;
+    if (!savedHashesKnown(m.data)) return ac.malformed(client, "unknown item id in a save");
     if (!ac.allowsPack(client, packCounts(m.data))) return;
+    shop.stamp(client, m.data);   // the server's purse, whatever the game sent (shop.js)
     client.save = m.data;
     client.saveDirty = true;
   }
 
   // Item totals in a saved pack: { id: count }. Worn clothes count once each.
+  // Newer games also save ODHash ids (hi, hw); when present they decide.
   function packCounts(data) {
     const counts = {};
     const add = (id, n) => { if (Number.isInteger(id) && id > 0 && id < 64 && Number.isInteger(n) && n > 0) counts[id] = (counts[id] || 0) + Math.min(n, 999); };
-    const ids = Array.isArray(data?.ids) ? data.ids.slice(0, 200) : [];
+    const hashed = (list, max) => (odhash.current() && Array.isArray(list) && list.length ? list.slice(0, max).map(odhash.savedItem) : null);
+    const ids = hashed(data?.hi, 200) ?? (Array.isArray(data?.ids) ? data.ids.slice(0, 200) : []);
     const amounts = Array.isArray(data?.amounts) ? data.amounts : [];
     ids.forEach((id, i) => add(id, amounts[i]));
-    for (const id of Array.isArray(data?.worn) ? data.worn.slice(0, 8) : []) add(id, 1);
+    for (const id of hashed(data?.hw, 8) ?? (Array.isArray(data?.worn) ? data.worn.slice(0, 8) : [])) add(id, 1);
     return counts;
+  }
+
+  // Every hash in a save must be a known networked item (aliases count).
+  function savedHashesKnown(data) {
+    if (!odhash.current()) return true;
+    for (const key of ["hi", "hw"]) {
+      const list = data[key];
+      if (list === undefined || list === null) continue;
+      if (!Array.isArray(list) || list.length > 200) return false;
+      if (list.some((h) => !odhash.savedItem(h))) return false;
+    }
+    return true;
   }
 
   async function save(client) {
@@ -537,15 +654,49 @@ export function createPlay(ctx) {
 
   setInterval(() => { saveAll().catch(() => {}); }, SAVE_MS);
 
+  // ---------------- Party waypoint (map) ----------------
+  // One waypoint per party: when a member sets or clears it, the members in the
+  // same server get the same mark (Network/StudioMapNet.cs). It is kept on the
+  // party, so a member who joins the server later gets it too.
+  function waypoint(client, m) {
+    const party = parties.get(partyOf.get(client.user));
+    if (!party || !client.room) return;
+    const now = Date.now();
+    client.wpTokens = Math.min(4, (client.wpTokens ?? 4) + (now - (client.wpAt || now)) / 1000);
+    client.wpAt = now;
+    if (client.wpTokens < 1) return;
+    client.wpTokens -= 1;
+    const clear = m.clear === true;
+    const x = round(num(m.x, 100000)), z = round(num(m.z, 100000));
+    party.waypoint = clear ? null : { x, z, from: client.user, name: client.name, room: client.room };
+    const out = { t: "waypoint", from: client.user, name: client.name, x, z, clear };
+    for (const user of party.members.keys()) {
+      const c = byUser.get(user);
+      if (c?.authed && c !== client && c.room === client.room && !blocks(client, c)) send(c.ws, out);
+    }
+  }
+
+  function sendWaypoint(client, world) {
+    const party = parties.get(partyOf.get(client.user));
+    const w = party?.waypoint;
+    if (!w || w.room !== world.id || w.from === client.user) return;
+    send(client.ws, { t: "waypoint", from: w.from, name: w.name, x: w.x, z: w.z, clear: false });
+  }
+
   function handle(client, m) {
+    if (shop.handle(client, m)) return;   // shop_trade (shop.js)
     switch (m.t) {
+      case "waypoint": return waypoint(client, m);
       case "chat": return chat(client, m);
       case "mute": return mute(client, m);
       case "report": return report(client, m);
+      case "staff_give": return give(client, m);
+      case "staff_heal": return staffHeal(client, m);
       case "ping": return ping(client, m);
       case "drop": return drop(client, m);
       case "take": return take(client, m);
       case "chest": return chest(client, m);
+      case "door": return door(client, m);
       case "gear": return gear(client, m);
       case "hp": return health(client, m);
       case "hit": return hit(client, m);
@@ -556,5 +707,24 @@ export function createPlay(ctx) {
     }
   }
 
-  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned };
+  // A bag left by the server itself, e.g. the contents of a destroyed storage box (build.js).
+  function spawnBag(world, at, name, items) {
+    const w = stateOf(world);
+    const list = (items || []).slice(0, BAG_ITEMS).map((i) => cleanItem(i)).filter(Boolean);
+    if (!list.length) return null;
+    const bag = { b: "b" + (nextBag++).toString(36), rev: 1, x: round(num(at.x, 5000)), y: round(num(at.y, 5000)), z: round(num(at.z, 5000)),
+                  name: String(name || "Bag").slice(0, 40), owner: null, items: list, until: Date.now() + BAG_MS };
+    w.bags.set(bag.b, bag);
+    if (w.bags.size > MAX_BAGS) removeBag(world, w, w.bags.keys().next().value);
+    broadcast(world, { t: "bag", ...bagNote(bag) });
+    return bag.b;
+  }
+
+  // Staff mutes cover voice too (voice.js).
+  function isMuted(user) {
+    const until = mutes.get(user);
+    return !!until && until > Date.now();
+  }
+
+  return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, isMuted, damage };
 }
