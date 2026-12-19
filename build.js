@@ -16,7 +16,11 @@
 //     materials, taken through the anti-cheat item ledger (the game takes
 //     them from the pack when the piece appears); removing gives half back;
 //   - damage: blows (punch/kick/hatchet, the same HIT_DAMAGE as players) on
-//     your own pieces, or anyone's when the server has PvP on. A destroyed
+//     your own pieces, or anyone's when the server has PvP on. Melee weapons
+//     (k 10 with w, weapon-table.js) deal their damage times the weapon's
+//     `pieces` factor (the crowbar pries, a blade glances off); the drawn
+//     weapon and swing time are checked by weapons.js when the server has it
+//     (ctx.weaponHit). Arrows and bullets (k 11) never break pieces. A destroyed
 //     storage box leaves its contents in a bag (play.js spawnBag);
 //   - storage boxes work like death bags: rev, ledger, refused changes get
 //     the server's contents back.
@@ -68,7 +72,9 @@ function cleanItem(raw, depth = 0) {
   return item;
 }
 
-export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag }) {
+import { K_MELEE, K_SHOT, weaponById, plainMelee } from "./weapon-table.js";
+
+export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag, weaponHit }) {
   let seq = 0;
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "build_error", msg });
@@ -246,15 +252,25 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   function hit(c, world, m) {
     const r = placed.get(world, String(m.id || ""));
     if (!r || r.cat !== "build") return;
-    const k = int(m.k, 0, 2, -1);
+    if (m.k === K_SHOT) return;   // arrows and bullets don't break pieces
+    const k = m.k === K_MELEE ? K_MELEE : int(m.k, 0, 2, -1);
     if (k < 0) return;
     const now = Date.now();
     if (now - (c.buildHitAt || 0) < 450) return ac?.rate?.(c, "hitting buildings faster than a swing");
     c.buildHitAt = now;
     if (c.state && dist(centre(r), c.state) > LIMITS.hitReach) return;
     if (!world.pvp && !mayEdit(c, world, r)) return;   // others' pieces only with PvP on
+    let dmg = k === K_MELEE ? 0 : HIT_DAMAGE[k];
+    if (k === K_MELEE) {
+      // Reach was checked against the piece above (pieces are big), so the weapon check gets 0 m.
+      const w = weaponById(String(m.w || ""));
+      if (!w || w.kind !== "melee") return ac?.malformed?.(c, "a building hit with something that isn't a melee weapon");
+      const ok = weaponHit ? !!weaponHit(c, m, 0, "a building") : plainMelee(c, w, 0, ac, "hitting a building") > 0;
+      if (!ok) return;
+      dmg = Math.round(w.damage * w.pieces);
+    }
     const s = stateOf(r);
-    s.hp = Math.max(0, s.hp - HIT_DAMAGE[k]);
+    s.hp = Math.max(0, s.hp - dmg);
     s.hurtAt = now;
     if (s.hp > 0) { setState(world, r, s); return; }
     // Destroyed: a door goes with its doorway, a box leaves its contents behind.

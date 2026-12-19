@@ -138,6 +138,15 @@ sam.say({ t: "build_hit", id: wall.id, k: 2 });
 assert(JSON.parse((await ann.next((m) => m.t === "build_state" && m.id === wall.id)).state).hp === 375, "the owner's hatchet blow takes 25 off their wall");
 sam.say({ t: "build_repair", id: wall.id });
 assert(/moments ago/.test((await err(sam)).msg), "a piece can't be repaired right after a hit");
+// Weapons from the weapon slots (weapon-table.js): melee by its pieces factor, shots never.
+await pause(500);
+sam.say({ t: "build_hit", id: wall.id, k: 10, w: "90b8b1764e0eb970" });   // crowbar: 24 x 1.5
+assert(JSON.parse((await ann.next((m) => m.t === "build_state" && m.id === wall.id)).state).hp === 339, "a crowbar pries 36 off a wall");
+await pause(900);
+sam.say({ t: "build_hit", id: wall.id, k: 11, w: "4013a010fe11cbc5" });
+assert(await ann.none((m) => m.t === "build_state" && m.id === wall.id), "bullets don't break walls");
+sam.say({ t: "build_hit", id: wall.id, k: 10, w: "4013a010fe11cbc5" });
+assert(await ann.none((m) => m.t === "build_state" && m.id === wall.id), "a pistol isn't a melee weapon");
 
 await pause(1000);
 // A claim post: Ann can't build or open the door until she authorizes.
