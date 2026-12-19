@@ -42,8 +42,10 @@ const nameOk = (s, max) => s.length <= max && /^[\x20-\x7e]*$/.test(s) && !/[<>"
 
 export const defIdOf = (text) => "d" + createHash("sha256").update(text, "ascii").digest("hex").slice(0, 16);
 
-// Checks shape text. Returns { name, verts, faces, bytes } or { error }.
-export function checkModel(text) {
+// Checks shape text. Returns { name, verts, faces, bytes, images } or { error }.
+// Version 2 models carry advanced materials (Assets/Studio/Materials), checked
+// with opts.checkMaterial (materials.js); without it they are refused.
+export function checkModel(text, opts = {}) {
   const L = MODEL_LIMITS;
   if (typeof text !== "string" || !text.startsWith("m1")) return { error: "That isn't a model." };
   if (text.length > L.chars) return { error: "That model is too big to share." };
@@ -57,7 +59,8 @@ export function checkModel(text) {
   const u16 = () => { need(2); const v = buf.readUInt16LE(at); at += 2; return v; };
   const str = (max) => { const n = u8(); need(n); const s = buf.toString("latin1", at, at + n); at += n; if (!nameOk(s, max)) throw new Error("name"); return s; };
   try {
-    if (u8() !== 1) return { error: "That model was made by a different game version." };
+    const version = u8();
+    if (version !== 1 && version !== 2) return { error: "That model was made by a different game version." };
     const name = str(L.name);
     const mats = u8();
     if (mats < 1 || mats > L.mats) return { error: "That model is broken." };
@@ -80,15 +83,33 @@ export function checkModel(text) {
         if (u8() >= mats) return { error: "That model is broken." };
       }
     }
+    const images = [];
+    if (version === 2) {
+      if (typeof opts.checkMaterial !== "function") return { error: "This server can't take models with advanced materials yet." };
+      const count = u8();
+      if (count < 1 || count > mats) return { error: "That model is broken." };
+      const seen = new Set();
+      for (let i = 0; i < count; i++) {
+        const index = u8(), length = u16();
+        if (index >= mats || seen.has(index) || length > 1024) return { error: "That model is broken." };
+        seen.add(index);
+        need(length);
+        const checked = opts.checkMaterial(buf.subarray(at, at + length));
+        at += length;
+        if (!checked || checked.error) return { error: `A material in that model is broken${checked?.error ? `: ${checked.error}` : "."}` };
+        if (checked.image) images.push(checked.image);
+      }
+    }
     if (at !== buf.length) return { error: "That model is broken." };
     if (faces === 0) return { error: "That model has no faces." };
-    return { name: name.trim() || "Model", verts, faces, bytes: buf.length };
+    return { name: name.trim() || "Model", verts, faces, bytes: buf.length, images };
   } catch {
     return { error: "That model is broken." };
   }
 }
 
-export function createModels({ servers, send, broadcast, rank, placed }) {
+// checkMaterial(buf) and hasImage(world, id) come from materials.js once that's on this server.
+export function createModels({ servers, send, broadcast, rank, placed, checkMaterial = null, hasImage = null }) {
   const L = MODEL_LIMITS;
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "model_error", msg });
@@ -161,8 +182,9 @@ export function createModels({ servers, send, broadcast, rank, placed }) {
       if (!u || u.parts.some((p) => typeof p !== "string")) return { error: "The model didn't finish uploading. Try again." };
       c.modelUploads.delete(m.up);
       const text = u.parts.join("");
-      const checked = checkModel(text);
+      const checked = checkModel(text, { checkMaterial });
       if (checked.error) return { error: checked.error };
+      for (const image of checked.images) if (!hasImage?.(world, image)) return { error: "That model uses a picture this server doesn't have. Upload it first." };
       const id = defIdOf(text);
       const have = placed.get(world, id);
       if (have && have.cat === DEF) return { def: have };

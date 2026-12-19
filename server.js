@@ -34,7 +34,7 @@ import { createBuild } from "./build.js";
 import { createVehicles } from "./vehicles.js";
 import { createModels } from "./models.js";
 import { createFX } from "./fx.js";
-import { createMaterials } from "./materials.js";
+import { createMaterials, checkMaterial, hasImage } from "./materials.js";
 import { createTerrain } from "./terrain.js";
 import { createComponents } from "./components.js";
 import { createMedia } from "./media.js";
@@ -371,7 +371,7 @@ const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag
                             weaponHit: (c, m, metres, what) => play.weaponHit(c, m, metres, what) });   // weapon damage on pieces (weapons.js)
 const vehicles = createVehicles({ servers, send, broadcast, ac, damage: (...a) => play.damage(...a) });   // vehicle seats, driving and run-overs; damage through play.js (vehicles.js)
 const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
-const models = createModels({ servers, send, broadcast, rank, placed });   // player-made 3D models (models.js)
+const models = createModels({ servers, send, broadcast, rank, placed, checkMaterial, hasImage: (world, id) => hasImage(placed, world, id) });   // player-made 3D models (models.js)
 const materials = createMaterials({ servers, send, broadcast, rank, placed });   // player materials, paint and images (materials.js)
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
