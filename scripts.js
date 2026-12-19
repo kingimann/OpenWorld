@@ -27,6 +27,7 @@
 
 import { randomBytes } from "node:crypto";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
+import { MORE_NODES, checkMoreNode } from "./script-nodes.js";   // extra nodes (ScriptNodesMore.cs)
 
 export const NODE_TYPES = {
   // Keep in step with ScriptLibrary.cs: type -> [inputs, outputs]
@@ -49,10 +50,12 @@ export const NODE_TYPES = {
   OnUIChanged: [2, 3], OnUITimerDone: [2, 1], SetUIOptions: [4, 1], AddUIItem: [4, 1], SetUIColor: [4, 1], PlayUIAnim: [4, 1], StartUITimer: [4, 1], StopUITimer: [3, 1],
   // Lights & FX (the game's Placeables/PlaceNodes.cs)
   LightOn: [3, 1], LightColor: [3, 1], LightBrightness: [3, 1], LightIsOn: [1, 1], EmitterOn: [3, 1], EmitterRate: [3, 1], EmitterColor: [3, 1], EmitBurst: [3, 1],
+  // Math, vectors, flow, functions, variables, events, physics, world, gameplay (script-nodes.js)
+  ...MORE_NODES,
 };
 export const PROP_KINDS = ["Block", "Door", "Plate", "Lamp", "Crate", "Sign", "Pillar", "Ball"];
 export const GIVE_ITEMS = ["Water flask", "Apple", "Herb sprig", "Firewood", "Stone", "Bandage roll", "Lantern", "Compass", "Twine", "Wooden torch"];
-const EVENTS = { interact: "OnInteract", enter: "OnEnter", exit: "OnExit", hit: "OnHit", ui: "OnUIButton", anim: "OnAnimEvent" };
+const EVENTS = { interact: "OnInteract", enter: "OnEnter", exit: "OnExit", hit: "OnHit", ui: "OnUIButton", anim: "OnAnimEvent", key: "OnKey", hurt: "OnPlayerHurt" };
 
 const LIMITS = {
   json: 48 * 1024, nodes: 200, links: 400, notes: 40, vars: 32, values: 8, text: 200, name: 32,
@@ -106,6 +109,7 @@ export function checkGraph(raw) {
     if (n.type === "Spawn" && values[1] != null && !PROP_KINDS.includes(values[1])) return { error: "Unknown prop to spawn." };
     if ((n.type === "GetVar" && values[0] != null && !varName(values[0])) || ((n.type === "SetVar" || n.type === "ChangeVar") && values[1] != null && !varName(values[1])))
       return { error: "Variable names use letters, numbers and spaces." };
+    const more = checkMoreNode(n.type, values, { giveItems: GIVE_ITEMS, propKinds: PROP_KINDS, maxGive: LIMITS.give }); if (more) return { error: more };
     const clean = { id, type: n.type, x: round(num(n.x, 20000)), y: round(num(n.y, 20000)), values };
     byId.set(id, clean);
     outNodes.push(clean);
@@ -317,7 +321,8 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
     const listens = t.graph && (m.ev === "ui" ? /"OnUI(Button|Changed)"/.test(t.graph) : t.graph.includes(`"${EVENTS[m.ev]}"`));
     if (!listens) return;
     const amount = m.ev === "hit" ? Math.max(0, Math.min(50, Number(m.amount) || 0))
-                 : m.ev === "ui" ? Math.max(-1e6, Math.min(1e6, Number(m.amount) || 0)) : 0;   // slider / toggle value
+                 : m.ev === "ui" ? Math.max(-1e6, Math.min(1e6, Number(m.amount) || 0))   // slider / toggle value
+                 : m.ev === "hurt" ? Math.max(0, Math.min(200, Number(m.amount) || 0)) : 0;   // health lost
     broadcast(world, { t: "script_fire", id: t.id, ev: m.ev, node: int(m.node, 0, 1_000_000, 0), by: c.id, seq: ++s.seq, amount });
   }
 
