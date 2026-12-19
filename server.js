@@ -26,6 +26,7 @@ import { handleAuthRoutes } from "./auth.js";
 import { createPlay } from "./play.js";
 import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
+import { createBuild } from "./build.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
@@ -282,6 +283,9 @@ async function secretCall(fn, body) {
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
 const placed = createPlaced({ secretCall, send, broadcast });
 const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
+// Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
+// spawnBag comes with death bags (play.js, PR 5); without it a destroyed box's contents are lost.
+const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag?.(w, at, name, items) });
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 
@@ -840,6 +844,7 @@ wss.on("connection", (ws) => {
       default:
         if (client.room && servers.has(client.room) && placed.handle(client, servers.get(client.room), m)) return;   // placed_hello, placed_state (placed.js)
         if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
+        if (client.room && build.handle(client, m)) return;   // base building (build.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         return play.handle(client, m);   // chat, ping, world items, chests, health, saves (play.js)
       case "party_cancel": return cancelInvite(client, m.to);
