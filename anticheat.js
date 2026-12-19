@@ -136,9 +136,17 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     s.lowY.push({ y: next.y, at: now });
     while (s.lowY.length && now - s.lowY[0].at > 10_000) s.lowY.shift();
     if (now - s.lowY[0].at < FLY_SECONDS * 1000) return;
-    const low = Math.min(...s.lowY.map((p) => p.y));
-    const recent = s.lowY.filter((p) => now - p.at <= FLY_SECONDS * 1000);
-    if (recent.length >= 3 && recent.every((p) => p.y - low > FLY_HEIGHT))
+    // Plain loops (this runs on every accepted move): no spread, map or filter arrays.
+    let low = Infinity;
+    for (const p of s.lowY) if (p.y < low) low = p.y;
+    if (next.y - low <= FLY_HEIGHT) return;   // the newest sample is in the window, so it can't fire
+    let recent = 0;
+    for (const p of s.lowY) {
+      if (now - p.at > FLY_SECONDS * 1000) continue;
+      if (p.y - low <= FLY_HEIGHT) return;
+      recent++;
+    }
+    if (recent >= 3)
       flag(c, "fly", `${(next.y - low).toFixed(1)} m up for ${FLY_SECONDS} s`, { once: 5000 });
   }
 
