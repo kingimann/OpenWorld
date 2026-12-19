@@ -69,3 +69,21 @@ Messages:
 - `shop_trade {r, n, x, y, z, buy, sell}` trades with shopkeeper `n` (`<cx>_<cz>/k<i>`), with `buy` and `sell` as id/amount pairs. The shop kind comes from the id (FNV-1a, like the game). The server checks that the player is in a server and up, the shopkeeper stands in their own city cell within 4.5 m of the player and isn't knocked out (`npc.js` records win over the game's position), every bought item is in stock (at most 20 of one), the purse covers it, and every sold item passes the anti-cheat item ledger. Bought items go into the ledger. At most one trade every 250 ms and 30 a minute. Reply: `shop_result {r, ok, why, coins}`; the game changes the pack only on `ok`.
 
 `npm test` runs `test-shop.js` too.
+
+## Player-made scripts
+
+`scripts.js` keeps the objects players place in each server (logic blocks, doors, plates, lamps, crates, signs, pillars, balls) and the node graphs attached to them. The game builds the graphs in its in-game editor (`Assets/Studio/Scripting`).
+
+- Every graph is checked before it is shared: known node types only (`NODE_TYPES`, kept in step with `ScriptLibrary.cs`), at most 200 nodes, 400 links, 40 comments, 32 variables and 48 KB, clean text, links to real ports, Give item limited to plain supplies and at most 5.
+- Building: anyone on a player server unless the owner limits it (`script_rules`); staff only on official servers unless `SCRIPTS_OFFICIAL=all`; never guests. Editing and removing: the object's owner, the server owner or staff. Objects must be placed near the player.
+- Player events (interact, enter, exit, hit) are numbered and relayed to everyone in the server, so every game runs the same script with the same random numbers. Events a script doesn't listen for are dropped; each player is rate limited.
+- Give item is granted only when the object's script has that exact node, at most 20 a minute per player and once every 2 s per node, and goes into the anti-cheat item ledger.
+- Objects are kept in the shared placed-object store (`placed.js`), which base building uses too. With `SUPABASE_SECRET` set they are written to Supabase (run `Supabase/placed.sql` once) every few seconds and on shutdown, and come back after a restart: official servers by id, player servers when the same owner creates a server with the same name again. Without it they stay in memory while the server runs.
+- Live state (doors, lamps, signs, colours, moved objects, script variables) is reported by the game of the player who has been in the server longest (`placed_state`) and sent to players who join later in `placed_world`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SCRIPT_OBJECTS_PER_PLAYER` | 30 | Objects one player may have in a server (staff are exempt) |
+| `SCRIPT_OBJECTS_PER_SERVER` | 200 | Objects in one server |
+| `SCRIPTS_OFFICIAL` | `staff` | `all` lets every account build on official servers |
+| `PLACED_FLUSH_MS` | 5000 | How often changed placed objects are written to Supabase |
