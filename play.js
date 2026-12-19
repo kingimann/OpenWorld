@@ -321,6 +321,57 @@ export function createPlay(ctx) {
     notice(client.user, `Thanks. Staff have been told about ${target.name}.`);
   }
 
+  // ---------------- Staff commands (chat /give, /heal) ----------------
+
+  // A player in the same server as the staff member, by user id; no id means
+  // the staff member themselves.
+  function sameServer(client, to) {
+    const target = typeof to === "string" && to ? byUser.get(to) : client;
+    return target?.authed && target.room && target.room === client.room ? target : null;
+  }
+
+  // Admins hand items to someone in their server (or themselves). The items go
+  // on that player's ledger, so dropping or storing them later is allowed.
+  function give(client, m) {
+    if (rank(client) < 2) return notice(client.user, "Only admins can give items.");
+    if (!client.room) return notice(client.user, "Join a server first.");
+    const target = sameServer(client, m.to);
+    if (!target) return notice(client.user, "That player is not in this server.");
+    const now = Date.now();
+    client.giveTokens = Math.min(5, (client.giveTokens ?? 5) + (now - (client.giveAt || now)) / 1000);
+    client.giveAt = now;
+    if (client.giveTokens < 1) return notice(client.user, "Slow down a little.");
+    client.giveTokens -= 1;
+    const id = odhash.itemId({ id: m.id, h: m.h });
+    if (!id) return notice(client.user, "That item can't be given.");
+    const a = int(m.a, 1, 99, 1);
+    const h = odhash.wireOf(id);
+    ac.gained(target, id, a);
+    send(target.ws, { t: "given", id, ...(h ? { h } : {}), a, from: client.name });
+    if (target !== client) notice(client.user, `Gave ${target.name} ${a} of item ${id}.`);
+    console.log(`${client.name} gave ${target.name} ${a} of item ${id}`);
+  }
+
+  // Moderators and up bring a player (or themselves) back to full health.
+  // A knocked-out player has to respawn instead.
+  function staffHeal(client, m) {
+    if (rank(client) < 1) return notice(client.user, "Only staff can heal players.");
+    if (!client.room) return notice(client.user, "Join a server first.");
+    const target = sameServer(client, m.to);
+    if (!target) return notice(client.user, "That player is not in this server.");
+    if ((target.hp ?? 100) <= 0) return notice(client.user, `${target.name} is knocked out and has to respawn.`);
+    const now = Date.now();
+    if (now - (client.healCmdAt || 0) < 1000) return;
+    client.healCmdAt = now;
+    target.hp = 100;
+    target.heal = HEAL_BUDGET;
+    target.healAt = now;
+    send(target.ws, { t: "healed", hp: 100, from: client.name });
+    const [world] = here(target);
+    if (world) broadcast(world, { t: "hp", id: target.id, hp: 100 }, target);
+    notice(client.user, target === client ? "Healed." : `Healed ${target.name}.`);
+  }
+
   // ---------------- World items ----------------
 
   function here(client) {
@@ -620,6 +671,8 @@ export function createPlay(ctx) {
       case "chat": return chat(client, m);
       case "mute": return mute(client, m);
       case "report": return report(client, m);
+      case "staff_give": return give(client, m);
+      case "staff_heal": return staffHeal(client, m);
       case "ping": return ping(client, m);
       case "drop": return drop(client, m);
       case "take": return take(client, m);
