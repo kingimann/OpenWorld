@@ -242,7 +242,9 @@ export function createScripts({ servers, send, broadcast, rank, ac, placed }) {
   function hello(c) {
     const world = worldOf(c);
     if (!world) return;
-    send(c.ws, { t: "script_world", everyone: everyone(world), official: !!world.official });
+    // official: building here stays with staff. The game blocks Create mode on
+    // its side when this is true, so a server with SCRIPTS_OFFICIAL=all says false.
+    send(c.ws, { t: "script_world", everyone: everyone(world), official: !!world.official && OFFICIAL_BUILD !== "all" });
     placed.snapshot(c, world);   // every placed object, scripts included (placed.js)
   }
 
