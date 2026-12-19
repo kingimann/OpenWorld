@@ -39,6 +39,7 @@ import { createUI } from "./ui.js";
 import { createPrefabs } from "./prefabs.js";
 import { createImports } from "./imports.js";
 import { createContent } from "./content.js";
+import { createLoading, LOADING_CATS } from "./loading.js";
 import { createBuild } from "./build.js";
 import { createApartments } from "./apartments.js";
 import { createVehicles } from "./vehicles.js";
@@ -410,7 +411,7 @@ async function secretCall(fn, body) {
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
 // A player-hosted server without the secret key saves to files in DATA_DIR instead (dedicated.js).
 const localStore = HOSTING && !(SUPABASE_URL && SUPABASE_SECRET) ? createLocalStore() : null;
-const placed = createPlaced({ secretCall: localStore ? localStore.call : secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt", "voxel"] });   // rented flats stay private; voxel digging goes out as vox_world
+const placed = createPlaced({ secretCall: localStore ? localStore.call : secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt", "voxel", ...LOADING_CATS] });   // rented flats stay private; voxel digging goes out as vox_world; loading pictures download before joining (loading.js)
 // Private editing in Create mode (drafts.js): a player's own copy of the placed
 // objects until they publish. The Create mode modules below get editServers and
 // editBroadcast so their messages land in the draft and live edits stay out of it.
@@ -433,8 +434,10 @@ const apartments = createApartments({ servers, placed, send, ac, partyOf, notice
 const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
 const prefabs = createPrefabs({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // prefab instances (prefabs.js)
 // Custom content (models, pictures, sounds): downloaded before joining, and who may import it (content.js).
+// Each server's own loading screen: layout, text, colours, pictures, music (loading.js).
+const loading = createLoading({ servers, send, rank, placed, token: (c, w) => content.tokenFor(c, w) });
 const content = createContent({ servers, send, rank, placed, finish: (c, w, m) => finishJoin(c, w, m),
-                                mayView: (c, w) => mayFollow(c, w) });
+                                mayView: (c, w) => mayFollow(c, w), loadingOf: (w) => loading.forManifest(w) });
 const importRules = { mayImport: content.mayImport, importRefusal: content.refusal };
 const imports = createImports({ servers: editServers, send, broadcast: editBroadcast, rank, placed, ...importRules });   // imported sounds (imports.js)
 const models = createModels({ servers: editServers, send, broadcast: editBroadcast, rank, placed, checkMaterial, hasImage: (world, id) => hasImage(placed, world, id), ...importRules });   // player-made 3D models (models.js)
@@ -478,7 +481,7 @@ CONSOLE.ws = { OPEN: 1, readyState: 1, bufferedAmount: 0, client: CONSOLE,
 // The dashboard (admin.js): on for player-hosted servers, and on the main server only with ADMIN_TOKEN.
 const ADMIN_PORT = Number(process.env.ADMIN_PORT) || 0;
 const admin = HOSTING || process.env.ADMIN_TOKEN ? createAdmin({
-  servers, byUser, perms, sky, placed, play, progress, community, local: localStore, info: (w) => info(w), broadcast, notice: (u, msg) => notice(u, msg),
+  servers, byUser, perms, sky, placed, play, loading, progress, community, local: localStore, info: (w) => info(w), broadcast, notice: (u, msg) => notice(u, msg),
   leaveServer: (c, why, reason) => leaveServer(c, why, reason), hash, cleanTitle, roomLimit: ROOM_LIMIT, protocol: PROTOCOL,
   shutdown: (msg, code) => shutdown(msg, code), CONSOLE, token: adminToken(), hosting: HOSTING,
 }) : null;
@@ -655,6 +658,7 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
   sky.entered(client, world);    // time of day and weather (sky.js)
   perms.entered(client, world);  // what this player may do here (perms.js)
+  loading.entered(client, world);  // the server's loading screen, for respawns and teleports (loading.js)
   perms.roster(world);           // managers see who's online
   sendFaces(client, world);
   client.emote = "";   // a new world: standing
@@ -1157,6 +1161,7 @@ wss.on("connection", (ws) => {
         if (apartments.handle(client, m)) return;   // apt_* rented flats (apartments.js)
         if (client.room && drafts.run(client, () => prefabs.handle(client, m))) return;   // prefab instances (prefabs.js)
         if (content.handle(client, m)) return;   // content_ready, import permissions (content.js)
+        if (client.room && servers.has(client.room) && loading.handle(client, m)) return;   // load_* custom loading screen (loading.js)
         if (client.room && drafts.run(client, () => imports.handle(client, m))) return;   // imported sounds (imports.js)
         if (client.room && drafts.run(client, () => models.handle(client, m))) return;   // player-made 3D models (models.js)
         if (client.room && drafts.run(client, () => fx.handle(client, m))) return;   // lights, emitters and empties (fx.js)

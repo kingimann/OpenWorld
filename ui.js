@@ -27,6 +27,14 @@ export const UI_KINDS = ["Text", "Button", "Icon", "Image", "Divider", "Panel", 
   "Bar", "Ring", "Meter", "StatBar", "Stat", "Badge", "Chip", "Avatar", "StatusDot", "KeyHint", "Spinner", "Timer", "List", "Table",
   "Toggle", "Checkbox", "Slider", "Stepper", "Dropdown", "Input", "Segmented", "Radio", "Tabs"];
 export const UI_CONTAINERS = ["Panel", "Card", "Row", "Column", "Grid", "Scroll"];
+// Live game data an element can follow, button actions that need no script, and how a screen shows (UIDoc.cs Binds/Actions/ShowModes).
+export const UI_BINDS = ["None", "Health", "Hunger", "Thirst", "Stamina", "Warmth", "Coins", "Level", "Level progress",
+  "Time of day", "Weather", "Moon phase", "Players here", "Speed", "Ping", "FPS", "Compass", "Position"];
+export const UI_ACTIONS = ["None", "Close this screen", "Show screen", "Hide screen", "Toggle screen"];
+export const UI_SHOW = ["Script", "Always"];
+const UI_HAS_TEXT = ["Text", "Button", "Badge", "Chip", "Stat", "StatBar", "KeyHint", "Avatar", "Toggle", "Checkbox", "Slider", "Stepper", "Dropdown", "Input", "Card", "Timer"];
+const UI_HAS_VALUE = ["Bar", "Ring", "Meter", "StatBar", "Slider", "Stepper", "Toggle", "Checkbox", "Dropdown", "Segmented", "Radio", "Tabs", "Timer"];
+const needsTarget = (a) => a === "Show screen" || a === "Hide screen" || a === "Toggle screen";
 export const UI_INPUTS = ["Toggle", "Checkbox", "Slider", "Stepper", "Dropdown", "Input", "Segmented", "Radio", "Tabs"];
 export const UI_COLORS = ["None", "Ink", "Muted", "Faint", "Accent", "Good", "Warn", "Danger", "Info", "Glass", "Sheet", "Raised", "Line", "Shade", "White", "Black"];
 export const UI_BUTTONS = ["Primary", "Secondary", "Ghost", "Outline", "Danger", "Success", "Link"];
@@ -95,6 +103,8 @@ export function checkDoc(raw) {
     names.add(ename.toLowerCase());
     const min = num(e.min, -1e6, 1e6, 0);
     const max = num(e.max, min + 0.001, 1e6, Math.max(min + 1, 100));
+    const bind = UI_HAS_TEXT.includes(e.kind) || UI_HAS_VALUE.includes(e.kind) ? pick(e.bind, UI_BINDS, "None") : "None";
+    const action = e.kind === "Button" ? pick(e.action, UI_ACTIONS, "None") : "None";
     elements.push({
       id, kind: e.kind, name: ename, parent: int(e.parent, 0, 1_000_000, 0),
       x: round(num(e.x, -w, w, 0)), y: round(num(e.y, -h, h, 0)), w: round(num(e.w, 2, w, 100)), h: round(num(e.h, 1, h, 40)),
@@ -110,6 +120,7 @@ export function checkDoc(raw) {
       padding: round(num(e.padding, 0, 120, 0)), gap: round(num(e.gap, 0, 120, 0)), items: int(e.items, 0, 3, 0), justify: int(e.justify, 0, 4, 0), wrapItems: e.wrapItems === true,
       anim: motion(e.anim), animOut: motion(e.animOut), animPress: motion(e.animPress), animLoop: motion(e.animLoop),
       hidden: e.hidden === true,
+      bind, action, target: needsTarget(action) ? text(e.target, UI_LIMITS.name).trim() : "",
     });
   }
   // Parents must be containers, with no loops and not too deep.
@@ -120,7 +131,8 @@ export function checkDoc(raw) {
     for (let p = byId.get(e.parent); p; p = byId.get(p.parent)) if (++d > UI_LIMITS.depth || p === e) { e.parent = 0; break; }
   }
   const nextId = Math.max(int(d.nextId, 1, 2_000_000, 1), ...elements.map((e) => e.id + 1), 1);
-  const doc = { v: 2, name, mode, w, h, bg: color(d.bg, "None"), cursor: d.cursor !== false, closable: d.closable !== false, anim: motion(d.anim), nextId, elements };
+  const doc = { v: 2, name, mode, w, h, bg: color(d.bg, "None"), cursor: d.cursor !== false, closable: d.closable !== false, anim: motion(d.anim),
+    show: mode === "Sign" ? "Script" : pick(d.show, UI_SHOW, "Script"), nextId, elements };
   return { doc: JSON.stringify(doc), parsed: doc, images: [...images] };
 }
 
