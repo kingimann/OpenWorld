@@ -29,6 +29,9 @@
 // - Campfires and cooking (camp.js): fires built from firewood, raw meat
 //   cooked into cooked meat. Animals drop meat and hide (wildlife.js LOOT)
 //   as ground items through spawnItem.
+// - Rented flats (apartments.js, through ctx hooks): a rented flat's door stays
+//   shut for players without a key (ctx.mayOpenDoor), respawn at:"home"
+//   (ctx.homeSpot), and the coin purse for rent and furniture (charge).
 //
 // The game still runs its own inventory: the server checks shapes, ranges and
 // distances, and decides who gets an item when two players grab it at once.
@@ -46,7 +49,7 @@ const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
 const MAX_ITEMS = 300;            // items lying around in one server
 const MAX_DOORS = 2000;           // open doors remembered in one server (closed ones are forgotten)
-const DOOR_ID = /^[A-Za-z0-9_\-\/.:]{1,64}$/;   // the game's door ids, e.g. "c3_-2/b1/d0"
+const DOOR_ID = /^[A-Za-z0-9_\-\/.:]{1,72}$/;   // the game's door ids, e.g. "c3_-2/b1/d0" (flat doors: unit id + "/door", apartments.js)
 const CHAT_KEEP = 20;             // messages shown to someone who joins
 const FILTER = (process.env.CHAT_FILTER || "").split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
 const HIT_DAMAGE = [8, 12, 25];   // punch, kick, hatchet
@@ -255,6 +258,10 @@ export function createPlay(ctx) {
   // falls back to a spawn point when this returns null).
   function respawnSpot(client, world, m) {
     const w = stateOf(world);
+    if (m?.at === "home") {   // the player's rented flat (apartments.js; it says why when there is none)
+      const home = ctx.homeSpot?.(client, world);
+      if (home) return home;
+    }
     if (m?.at === "bed") {
       const b = w.beds.get(client.user);
       if (b) return { x: b.x, y: b.y + 0.05, z: b.z, h: b.h, near: "bed" };
@@ -539,6 +546,8 @@ export function createPlay(ctx) {
     if (client.doorTimes.length >= 8) return;   // no door spam
     client.doorTimes.push(now);
     const known = w.doors.get(m.id);
+    // A rented flat's door opens only for players with a key (apartments.js).
+    if (ctx.mayOpenDoor && !ctx.mayOpenDoor(client, world, m.id)) return send(client.ws, { t: "door", id: m.id, s: known ? known.s : 0, by: "" });
     const at = known?.at || (Number.isFinite(m.px) ? { x: num(m.px, 1e6), y: num(m.py, 1e6), z: num(m.pz, 1e6) } : null);
     if (at && client.state && !ac.reach(client, "opening a door", dist(at, client.state), 5)) {
       return send(client.ws, { t: "door", id: m.id, s: known ? known.s : 0, by: "" });   // put it back for them
@@ -820,5 +829,6 @@ export function createPlay(ctx) {
   }
 
   return { handle, entered, left, closed, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
-           weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) };   // build.js and npc.js weapon hits
+           weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what),   // build.js and npc.js weapon hits
+           charge: (c, coins) => shop.charge(c, coins) };   // the coin purse for other modules (apartments.js)
 }

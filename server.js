@@ -33,6 +33,7 @@ import { createPrefabs } from "./prefabs.js";
 import { createImports } from "./imports.js";
 import { createContent } from "./content.js";
 import { createBuild } from "./build.js";
+import { createApartments } from "./apartments.js";
 import { createVehicles } from "./vehicles.js";
 import { createModels } from "./models.js";
 import { createFX } from "./fx.js";
@@ -376,7 +377,8 @@ const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), r
 const play = createPlay({ servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac,
                           loaded: (c, saved) => quests.loaded(c, saved),
-                          skyOf: (world) => sky.stateOf(world) });   // fishing rolls by time of day and weather (fishing.js)
+                          skyOf: (world) => sky.stateOf(world),   // fishing rolls by time of day and weather (fishing.js)
+                          mayOpenDoor: (c, w, id) => apartments.mayOpenDoor(c, w, id), homeSpot: (c, w) => apartments.homeSpot(c, w) });   // rented flats (apartments.js)
 // Quest rewards (paid once, into the anti-cheat ledger) and party quest progress (quests.js).
 const quests = createQuests({ byUser, parties, partyOf, send, ac });
 // Player-made visual scripts: placed objects, graph checks, events, rewards (scripts.js).
@@ -390,13 +392,15 @@ async function secretCall(fn, body) {
   return res.status === 204 ? null : res.json();
 }
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
-const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui", "fx", "anim"] });
+const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui", "fx", "anim"], hidden: ["apt"] });   // rented flats stay private
 const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
 // A destroyed box leaves its contents in a bag (play.js spawnBag, with the death bags of PR 5).
 const build = createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items),
                             weaponHit: (c, m, metres, what) => play.weaponHit(c, m, metres, what) });   // weapon damage on pieces (weapons.js)
+// Rentable apartments: rent with shop coins, door keys, locker, furniture, respawn at home (apartments.js), kept in the placed store as private cat "apt".
+const apartments = createApartments({ servers, placed, send, ac, partyOf, notice: (u, msg) => notice(u, msg), charge: (c, coins) => play.charge(c, coins) });
 const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
 const prefabs = createPrefabs({ servers, send, broadcast, rank, placed });   // prefab instances (prefabs.js)
 // Custom content (models, pictures, sounds): downloaded before joining, and who may import it (content.js).
@@ -1072,6 +1076,7 @@ wss.on("connection", (ws) => {
         if (client.room && scripts.handle(client, m)) return;   // player-made scripts (scripts.js)
         if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
         if (client.room && build.handle(client, m)) return;   // base building (build.js)
+        if (apartments.handle(client, m)) return;   // apt_* rented flats (apartments.js)
         if (client.room && prefabs.handle(client, m)) return;   // prefab instances (prefabs.js)
         if (content.handle(client, m)) return;   // content_ready, import permissions (content.js)
         if (client.room && imports.handle(client, m)) return;   // imported sounds (imports.js)
