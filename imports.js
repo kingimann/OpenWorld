@@ -49,7 +49,7 @@ export function checkSound(buf) {
   return { seconds: samples / rate };
 }
 
-export function createImports({ servers, send, broadcast, rank, placed }) {
+export function createImports({ servers, send, broadcast, rank, placed, mayImport = null, importRefusal = null }) {
   const L = SOUND_LIMITS;
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg, id) => send(c.ws, { t: "snd_error", msg, id: id || "" });
@@ -124,6 +124,8 @@ export function createImports({ servers, send, broadcast, rank, placed }) {
     const have = placed.get(world, real);
     if (have && have.cat === CAT) return send(c.ws, { t: "snd_def", id: real, name: have.label, data: have.data });
     if (have) return error(c, "That sound upload is broken.", id);
+    // A new sound is new server content: the admin decides who may add it (content.js).
+    if (mayImport && !mayImport(c, world, "sound")) return error(c, importRefusal ? importRefusal(world, "sound") : "You may not add sounds here.", id);
     tidy(world);
     const all = sounds(world);
     if (all.length >= L.perServer) return error(c, `This server has the most imported sounds allowed (${L.perServer}).`, id);
