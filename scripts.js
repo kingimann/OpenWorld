@@ -1,0 +1,292 @@
+// Player-made visual scripts (the game's Assets/Studio/Scripting).
+//
+// Each server keeps the objects players placed (logic blocks, doors, plates,
+// lamps...) with their node graphs. The server:
+//   - checks every graph before sharing it: known node types only, size and
+//     count limits, clean text, links that point at real ports, Give item
+//     nodes limited to plain supplies and at most 5;
+//   - decides who may build (everyone or only the owner on player servers,
+//     staff only on official servers unless SCRIPTS_OFFICIAL=all; never guests)
+//     and who may edit (the object's owner, the server owner or staff);
+//   - numbers player events (interact, enter, exit, hit) and relays them to
+//     everyone in the server so every game runs the same script the same way;
+//   - grants Give item rewards only when the object's script really has that
+//     node, with per-player rate limits, and records them in the anti-cheat
+//     item ledger so saves accept them.
+//
+// Messages (game -> server): script_hello, script_place, script_update,
+// script_remove, script_event, script_give, script_rules.
+// (server -> game): script_world, script_thing, script_gone, script_fire,
+// script_given, script_error, script_rules.
+
+export const NODE_TYPES = {
+  // Keep in step with ScriptLibrary.cs: type -> [inputs, outputs]
+  OnStart: [0, 1], OnInteract: [1, 2], OnEnter: [1, 2], OnExit: [1, 2], OnTimer: [1, 2], OnHit: [0, 3], OnMessage: [1, 2],
+  Branch: [2, 2], Sequence: [1, 4], ForLoop: [3, 3], While: [2, 2], Delay: [2, 1], DoOnce: [1, 1], Cooldown: [2, 2],
+  Chance: [2, 2], FlipFlop: [1, 3], Stop: [1, 0],
+  Add: [2, 1], Subtract: [2, 1], Multiply: [2, 1], Divide: [2, 1], Modulo: [2, 1], Min: [2, 1], Max: [2, 1],
+  Abs: [1, 1], Round: [1, 1], Negate: [1, 1], Clamp: [3, 1], Random: [3, 1], Distance: [2, 1],
+  Compare: [3, 1], Same: [2, 1], And: [2, 1], Or: [2, 1], Not: [1, 1], Exists: [1, 1],
+  Number: [1, 1], Bool: [1, 1], Text: [1, 1], Join: [2, 1], MakeVector: [3, 1], SplitVector: [1, 3], AddVector: [2, 1], Time: [0, 1],
+  GetVar: [1, 1], SetVar: [3, 1], ChangeVar: [3, 1],
+  Self: [0, 1], Find: [1, 1], PositionOf: [1, 1], PlayerName: [1, 1], PlayersNear: [1, 1],
+  MoveTo: [4, 1], MoveBy: [4, 1], RotateBy: [4, 1], SetVisible: [3, 1], SetColor: [3, 1], Door: [3, 1], Light: [3, 1],
+  SignText: [3, 1], Spawn: [3, 2], Destroy: [2, 1], Sound: [3, 1], Notify: [5, 1], Give: [4, 1], Send: [2, 1], Log: [2, 1],
+};
+export const PROP_KINDS = ["Block", "Door", "Plate", "Lamp", "Crate", "Sign", "Pillar", "Ball"];
+export const GIVE_ITEMS = ["Water flask", "Apple", "Herb sprig", "Firewood", "Stone", "Bandage roll", "Lantern", "Compass", "Twine", "Wooden torch"];
+const EVENTS = { interact: "OnInteract", enter: "OnEnter", exit: "OnExit", hit: "OnHit" };
+
+const LIMITS = {
+  json: 48 * 1024, nodes: 200, links: 400, notes: 40, vars: 32, values: 8, text: 200, name: 32,
+  perPlayer: Number(process.env.SCRIPT_OBJECTS_PER_PLAYER) || 30,
+  perServer: Number(process.env.SCRIPT_OBJECTS_PER_SERVER) || 200,
+  give: 5, givesPerMinute: 20, giveCooldownMs: 2000,
+};
+const OFFICIAL_BUILD = (process.env.SCRIPTS_OFFICIAL || "staff").toLowerCase();   // "staff" or "all"
+
+const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
+const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
+const round = (v) => Math.round(v * 1000) / 1000;
+const text = (raw, max) => String(raw ?? "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, max);
+const varName = (s) => typeof s === "string" && /^[A-Za-z0-9 _]{1,24}$/.test(s);
+
+// Checks a graph and returns { graph } with a cleaned copy, or { error }.
+export function checkGraph(raw) {
+  if (raw === "" || raw == null) return { graph: "" };
+  if (typeof raw !== "string") return { error: "That script isn't valid." };
+  if (raw.length > LIMITS.json) return { error: "That script is too big." };
+  let g;
+  try { g = JSON.parse(raw); } catch { return { error: "That script isn't valid." }; }
+  if (!g || typeof g !== "object" || Array.isArray(g)) return { error: "That script isn't valid." };
+  const nodes = Array.isArray(g.nodes) ? g.nodes : [];
+  const links = Array.isArray(g.links) ? g.links : [];
+  const notes = Array.isArray(g.notes) ? g.notes : [];
+  const vars = Array.isArray(g.vars) ? g.vars : [];
+  if (nodes.length > LIMITS.nodes) return { error: `Scripts can have at most ${LIMITS.nodes} nodes.` };
+  if (links.length > LIMITS.links) return { error: `Scripts can have at most ${LIMITS.links} links.` };
+  if (notes.length > LIMITS.notes || vars.length > LIMITS.vars) return { error: "That script has too many comments or variables." };
+  const byId = new Map();
+  const outNodes = [];
+  for (const n of nodes) {
+    if (!n || typeof n !== "object") return { error: "That script isn't valid." };
+    const shape = Object.hasOwn(NODE_TYPES, n.type) ? NODE_TYPES[n.type] : null;
+    if (!shape) return { error: `Unknown node "${text(n.type, 24)}".` };
+    const id = int(n.id, 1, 1_000_000, 0);
+    if (!id || byId.has(id)) return { error: "That script has broken node ids." };
+    if (!Number.isFinite(n.x) || !Number.isFinite(n.y)) return { error: "That script isn't valid." };
+    const values = (Array.isArray(n.values) ? n.values : []).slice(0, Math.min(LIMITS.values, shape[0])).map((v) => text(v, LIMITS.text));
+    if (n.type === "Give") {
+      if (!GIVE_ITEMS.includes(values[1] ?? GIVE_ITEMS[1])) return { error: "Give item can only hand out plain supplies." };
+      const count = Number(values[2] ?? "1");
+      if (!Number.isFinite(count) || count < 1 || count > LIMITS.give) return { error: `Give item gives at most ${LIMITS.give}.` };
+    }
+    if (n.type === "Spawn" && values[1] != null && !PROP_KINDS.includes(values[1])) return { error: "Unknown prop to spawn." };
+    if ((n.type === "GetVar" && values[0] != null && !varName(values[0])) || ((n.type === "SetVar" || n.type === "ChangeVar") && values[1] != null && !varName(values[1])))
+      return { error: "Variable names use letters, numbers and spaces." };
+    const clean = { id, type: n.type, x: round(num(n.x, 20000)), y: round(num(n.y, 20000)), values };
+    byId.set(id, clean);
+    outNodes.push(clean);
+  }
+  const outLinks = [];
+  const taken = new Set();
+  for (const l of links) {
+    if (!l || typeof l !== "object") return { error: "That script isn't valid." };
+    const a = byId.get(l.a), b = byId.get(l.b);
+    if (!a || !b || a === b) return { error: "That script has a broken link." };
+    const ap = int(l.ap, 0, NODE_TYPES[a.type][1] - 1, -1), bp = int(l.bp, 0, NODE_TYPES[b.type][0] - 1, -1);
+    if (ap < 0 || bp < 0) return { error: "That script has a broken link." };
+    const key = `${l.a}:${ap}>${l.b}:${bp}`;
+    if (taken.has(key)) continue;
+    taken.add(key);
+    outLinks.push({ a: a.id, ap, b: b.id, bp });
+  }
+  const outNotes = notes.map((c) => ({
+    x: round(num(c?.x, 20000)), y: round(num(c?.y, 20000)),
+    w: Math.max(120, Math.min(4000, Number.isFinite(c?.w) ? c.w : 320)), h: Math.max(60, Math.min(4000, Number.isFinite(c?.h) ? c.h : 200)),
+    text: text(c?.text, LIMITS.text),
+  }));
+  const names = new Set();
+  const outVars = [];
+  for (const v of vars) {
+    if (!v || !varName(v.name) || names.has(v.name)) return { error: "Variable names use letters, numbers and spaces, once each." };
+    names.add(v.name);
+    outVars.push({ name: v.name, type: ["Number", "Bool", "Text"].includes(v.type) ? v.type : "Number", value: text(v.value, LIMITS.text) });
+  }
+  const nextId = Math.max(int(g.nextId, 1, 2_000_000, 1), ...outNodes.map((n) => n.id + 1), 1);
+  const graph = { v: 1, name: text(g.name, LIMITS.name) || "Script", nextId, nodes: outNodes, links: outLinks, notes: outNotes, vars: outVars };
+  return { graph: JSON.stringify(graph), parsed: graph };
+}
+
+export function createScripts({ servers, send, broadcast, rank, ac }) {
+  let nextId = 1;
+
+  function stateOf(world) {
+    if (!world.scripts) world.scripts = { things: new Map(), everyone: true, seq: 0 };
+    return world.scripts;
+  }
+  const worldOf = (c) => (c.room ? servers.get(c.room) : null);
+  const error = (c, msg) => send(c.ws, { t: "script_error", msg });
+  const wire = (t) => ({ id: t.id, kind: t.kind, label: t.label, owner: t.owner, ownerName: t.ownerName, x: t.x, y: t.y, z: t.z, ry: t.ry, graph: t.graph });
+
+  // A small token bucket per player and kind of message.
+  function allowed(c, kind, perSecond, burst) {
+    const now = Date.now();
+    const b = (c.scriptRate ||= {})[kind] ||= { tokens: burst, at: now };
+    b.tokens = Math.min(burst, b.tokens + ((now - b.at) / 1000) * perSecond);
+    b.at = now;
+    if (b.tokens < 1) return false;
+    b.tokens -= 1;
+    return true;
+  }
+
+  function canBuild(c, world) {
+    if (c.guest) return false;
+    if (rank(c) >= 1) return true;
+    if (world.official) return OFFICIAL_BUILD === "all";
+    return world.owner === c.user || stateOf(world).everyone;
+  }
+  const canEdit = (c, world, t) => !c.guest && (t.owner === c.user || world.owner === c.user || rank(c) >= 1);
+
+  // The player must be near where they place or move something.
+  function near(c, x, y, z, limit = 12) {
+    const s = c.state;
+    if (!s) return true;
+    return Math.hypot(s.x - x, s.y - y, s.z - z) <= limit;
+  }
+
+  function hello(c) {
+    const world = worldOf(c);
+    if (!world) return;
+    const s = stateOf(world);
+    send(c.ws, { t: "script_world", things: [...s.things.values()].map(wire), everyone: s.everyone, official: !!world.official });
+  }
+
+  function place(c, m) {
+    const world = worldOf(c);
+    if (!world) return;
+    if (!canBuild(c, world)) return error(c, world.official ? "Only staff can build on official servers." : c.guest ? "Guests can't build. Create an account to build." : "Only the server owner can build here.");
+    if (!allowed(c, "place", 1, 3)) return error(c, "Slow down a little.");
+    const s = stateOf(world);
+    const kind = PROP_KINDS.includes(m.kind) ? m.kind : null;
+    if (!kind) return error(c, "Unknown object.");
+    if (s.things.size >= LIMITS.perServer) return error(c, `This server has the most objects allowed (${LIMITS.perServer}).`);
+    let mine = 0;
+    for (const t of s.things.values()) if (t.owner === c.user) mine++;
+    if (mine >= LIMITS.perPlayer && rank(c) < 1) return error(c, `You have placed the most objects allowed (${LIMITS.perPlayer}).`);
+    const x = num(m.x, 5000), y = num(m.y, 5000), z = num(m.z, 5000);
+    if (!near(c, x, y, z)) return error(c, "Place objects close to you.");
+    const checked = checkGraph(typeof m.graph === "string" ? m.graph : "");
+    if (checked.error) return error(c, checked.error);
+    const t = { id: "t" + nextId++, kind, label: text(m.label, LIMITS.name) || kind, owner: c.user, ownerName: c.name || "",
+                x: round(x), y: round(y), z: round(z), ry: round(((num(m.ry, 1e6) % 360) + 360) % 360), graph: checked.graph || starter(kind) };
+    s.things.set(t.id, t);
+    broadcast(world, { t: "script_thing", thing: wire(t) });
+  }
+
+  function update(c, m) {
+    const world = worldOf(c);
+    const t = world && stateOf(world).things.get(m.id);
+    if (!t) return error(c, "That object is gone.");
+    if (!canEdit(c, world, t)) return error(c, "Only the owner, the server owner or staff can change this.");
+    if (!allowed(c, "update", 2, 5)) return error(c, "Slow down a little.");
+    let graph = t.graph;
+    if (typeof m.graph === "string" && m.graph !== t.graph) {
+      const checked = checkGraph(m.graph);
+      if (checked.error) return error(c, checked.error);
+      graph = checked.graph;
+    }
+    const x = num(m.x, 5000), y = num(m.y, 5000), z = num(m.z, 5000);
+    const moved = Math.hypot(x - t.x, y - t.y, z - t.z) > 0.001;
+    if (moved && !near(c, x, y, z)) return error(c, "Move objects close to you.");
+    if (moved) { t.x = round(x); t.y = round(y); t.z = round(z); }
+    if (Number.isFinite(m.ry)) t.ry = round(((m.ry % 360) + 360) % 360);
+    if (typeof m.label === "string") t.label = text(m.label, LIMITS.name) || t.kind;
+    t.graph = graph;
+    broadcast(world, { t: "script_thing", thing: wire(t) });
+  }
+
+  function remove(c, m) {
+    const world = worldOf(c);
+    const s = world && stateOf(world);
+    const t = s && s.things.get(m.id);
+    if (!t) return;
+    if (!canEdit(c, world, t)) return error(c, "Only the owner, the server owner or staff can remove this.");
+    s.things.delete(t.id);
+    broadcast(world, { t: "script_gone", id: t.id });
+  }
+
+  // Player events: the server numbers them so every game seeds its random
+  // numbers the same, and only relays events the object's script listens for.
+  function event(c, m) {
+    const world = worldOf(c);
+    const s = world && stateOf(world);
+    const t = s && s.things.get(m.id);
+    if (!t || !Object.hasOwn(EVENTS, m.ev)) return;
+    if (!allowed(c, "event", 10, 20)) return;
+    if (c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > 80) return;   // far away: ignore
+    const listens = t.graph && t.graph.includes(`"${EVENTS[m.ev]}"`);
+    if (!listens) return;
+    const amount = m.ev === "hit" ? Math.max(0, Math.min(50, Number(m.amount) || 0)) : 0;
+    broadcast(world, { t: "script_fire", id: t.id, ev: m.ev, node: int(m.node, 0, 1_000_000, 0), by: c.id, seq: ++s.seq, amount });
+  }
+
+  // Give item: the object's script must contain a Give node with this item and
+  // count. Limited per player, then recorded in the anti-cheat item ledger.
+  function give(c, m) {
+    const world = worldOf(c);
+    const s = world && stateOf(world);
+    const t = s && s.things.get(m.id);
+    if (!t || !t.graph) return;
+    const item = int(m.item, 1, GIVE_ITEMS.length, 0), n = int(m.n, 1, LIMITS.give, 0);
+    if (!item || !n) return;
+    let graph;
+    try { graph = JSON.parse(t.graph); } catch { return; }
+    const node = graph.nodes.find((x) => x.id === m.node && x.type === "Give");
+    if (!node || node.values[1] !== GIVE_ITEMS[item - 1] || Number(node.values[2] ?? "1") !== n) return ac?.flag?.(c, "items", `script give that the object's script doesn't have (${t.id})`);
+    if (c.state && Math.hypot(c.state.x - t.x, c.state.y - t.y, c.state.z - t.z) > 30) return;
+    const now = Date.now();
+    const g = (c.scriptGives ||= { at: [], last: new Map() });
+    g.at = g.at.filter((at) => now - at < 60_000);
+    const key = t.id + ":" + node.id;
+    if (g.at.length >= LIMITS.givesPerMinute || now - (g.last.get(key) || 0) < LIMITS.giveCooldownMs) return error(c, "That gives items a bit too often. Try again in a moment.");
+    g.at.push(now);
+    g.last.set(key, now);
+    ac?.gained?.(c, item, n);
+    send(c.ws, { t: "script_given", item, n });
+  }
+
+  function rules(c, m) {
+    const world = worldOf(c);
+    if (!world || world.official) return;
+    if (world.owner !== c.user && rank(c) < 2) return error(c, "Only the server owner can change who builds.");
+    const s = stateOf(world);
+    s.everyone = m.everyone !== false;
+    broadcast(world, { t: "script_rules", everyone: s.everyone });
+  }
+
+  function handle(c, m) {
+    switch (m.t) {
+      case "script_hello": hello(c); return true;
+      case "script_place": place(c, m); return true;
+      case "script_update": update(c, m); return true;
+      case "script_remove": remove(c, m); return true;
+      case "script_event": event(c, m); return true;
+      case "script_give": give(c, m); return true;
+      case "script_rules": rules(c, m); return true;
+    }
+    return false;
+  }
+
+  return { handle, checkGraph, LIMITS };
+}
+
+// The example script a new object starts with when the game didn't send one.
+function starter(kind) {
+  const g = { v: 1, name: kind + " script", nextId: 3, nodes: [], links: [], notes: [], vars: [] };
+  if (kind === "Door") {
+    g.nodes.push({ id: 1, type: "OnInteract", x: 0, y: 0, values: ["Open / close"] }, { id: 2, type: "Door", x: 300, y: 0, values: ["", "", "Toggle"] });
+    g.links.push({ a: 1, ap: 0, b: 2, bp: 0 });
+  } else return "";
+  return JSON.stringify(g);
+}
