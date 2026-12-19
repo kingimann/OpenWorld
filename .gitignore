@@ -1,3 +1,7 @@
 node_modules/
 .env
 data/
+standalone/.build/
+standalone/dist/
+standalone/tray/bin/
+standalone/tray/obj/

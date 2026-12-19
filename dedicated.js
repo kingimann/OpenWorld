@@ -34,7 +34,8 @@ export const SETTINGS = {
   HOST_OWNER:       { live: true },
   HOST_MOTD:        { live: true },
   PUBLIC_URL:       { live: true },
-  HOST_WORLD_ID:    { live: false },   // set once on the first start; keeps saves when the name changes
+  HOST_WORLD_ID:    { live: false },
+  HOST_MAP:         { live: false },   // city, flat (green flats) or voxel (voxel land): the world is rebuilt on restart   // set once on the first start; keeps saves when the name changes
   SCRIPTS_OFFICIAL: { live: false },   // "all": everyone may use Create mode here
   BUILD_OFFICIAL:   { live: false },   // "all": everyone may build bases here
   AFK_MINUTES:      { live: false },

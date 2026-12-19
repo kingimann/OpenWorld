@@ -11,7 +11,7 @@
 //   GET  /admin/api/status | players | logs?after=n | bans?server= | backup?server=
 //   POST /admin/api/kick {server, id | user, ban, minutes, reason} | unban {server, user}
 //        say {server, text, to} | settings {...} | sky {server, time, weather, lock, dayMinutes}
-//        save | restart | restore {server, items}
+//        save | restart | stop | restore {server, items}
 //
 // The key is ADMIN_TOKEN, or one made on the first start and kept in
 // DATA_DIR/admin-token (printed in the console). API calls send it as
@@ -30,6 +30,7 @@ import { SETTINGS, settings, saveSettings, logsAfter, DATA_DIR } from "./dedicat
 const COOKIE = "ow_admin";
 const FAIL_LIMIT = 10, FAIL_MS = 10 * 60_000;
 const WEATHERS = ["clear", "cloudy", "rain", "storm", "fog"];
+const MAPS = ["city", "flat", "voxel"];   // server.js MAPS / the game's StudioMapType
 const json = (res, code, body, headers = {}) => {
   res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", ...headers });
   res.end(JSON.stringify(body));
@@ -110,6 +111,7 @@ export function createAdmin(ctx) {
         createForAll: (process.env.SCRIPTS_OFFICIAL || "staff").toLowerCase() === "all",
         buildForAll: (process.env.BUILD_OFFICIAL || "all").toLowerCase() === "all",
         afkMinutes: Number(process.env.AFK_MINUTES) || 0,
+        map: MAPS.includes(process.env.HOST_MAP) ? process.env.HOST_MAP : "city", mapNow: w?.map || "city",
       } : null,
       restart, weathers: WEATHERS, sky: w ? sky.stateOf(w) : null,
     };
@@ -216,6 +218,10 @@ export function createAdmin(ctx) {
       if (!ok) problems.push("The public address looks like ws://203.0.113.5:10000/ws (or wss:// behind HTTPS).");
       else patch.PUBLIC_URL = u;
     }
+    if (m.map !== undefined) {
+      if (!MAPS.includes(m.map)) problems.push("Pick City, Green flats or Voxel land.");
+      else patch.HOST_MAP = m.map;
+    }
     if (typeof m.createForAll === "boolean") patch.SCRIPTS_OFFICIAL = m.createForAll ? "all" : "staff";
     if (typeof m.buildForAll === "boolean") patch.BUILD_OFFICIAL = m.buildForAll ? "all" : "staff";
     if (m.afkMinutes !== undefined) {
@@ -284,6 +290,11 @@ export function createAdmin(ctx) {
         return json(res, 200, b, { "content-disposition": `attachment; filename="${file}"` });
       }
       case "POST save": return json(res, 200, await saveNow());
+      case "POST stop":   // the Windows tray app's Quit: save, then stop for good
+        console.log("Dashboard: stopping");
+        json(res, 200, { ok: true, msg: "Stopping." });
+        setTimeout(() => shutdown("The server is shutting down."), 200);
+        return;
       case "POST restart":
         console.log("Dashboard: restarting");
         json(res, 200, { ok: true, msg: "Restarting. The page reconnects by itself." });
@@ -415,6 +426,7 @@ label{display:block;margin:0 0 12px}label span{display:block;color:var(--dim);fo
   </div>
   <div class="card">
     <label><span>Owner (OpenWorld username; they can do everything in game)</span><input name="owner" maxlength="20"></label>
+    <label><span>Map <span class="tag warn">restart</span></span><select name="map"><option value="city">City</option><option value="flat">Green flats</option><option value="voxel">Voxel land</option></select></label>
     <label><span>Region tag shown in the list</span><input name="region" maxlength="16" placeholder="EU, US East…"></label>
     <label><span>Public address players connect to</span><input name="publicUrl" placeholder="ws://203.0.113.5:10000/ws"></label>
     <p class="note">Use wss:// when the server is behind HTTPS (Caddy, nginx, Cloudflare).</p>
@@ -476,15 +488,15 @@ function render(){
     ({listed:'<span class="tag ok">Listed</span> Players can find it in the server list'+(L.id?' as <code>'+esc(L.id)+'</code>':''),
       unlisted:'<span class="tag">Hidden</span> Not in the server list (turn it on in Settings)',
       starting:'<span class="tag warn">Starting</span> Announcing to the server list…',
-      error:'<span class="tag bad">Problem</span> '+esc(L.error)}[L.state]||esc(L.state))+'<div class="sub" style="margin-top:6px">'+esc(L.url||"No public address set")+' → '+esc(L.master)+(L.at?' · checked '+ago(L.at)+' ago':'')+'</div>';
-  $("#worlds").innerHTML='<table><tr><th>World</th><th>Players</th><th>Access</th><th>PvP</th><th>Owner</th></tr>'+S.worlds.map(x=>'<tr><td>'+esc(x.name)+'<span class="tag">'+esc(x.id)+'</span>'+(x.locked?'<span class="tag warn">password</span>':'')+'</td><td>'+x.players+' / '+x.max+'</td><td>'+esc(x.access)+'</td><td>'+(x.pvp?"On":"Off")+'</td><td>'+esc(x.ownerName||"—")+'</td></tr>').join("")+'</table>';
+      error:'<span class="tag bad">Problem</span> '+esc(L.error)}[L.state]||esc(L.state))+'<div class="sub" style="margin-top:6px">'+esc(L.url||"No public address set")+(L.detected?' (detected)':'')+' → '+esc(L.master)+(L.at?' · checked '+ago(L.at)+' ago':'')+'</div>';
+  const MAPN={city:"City",flat:"Green flats",voxel:"Voxel land"};$("#worlds").innerHTML='<table><tr><th>World</th><th>Map</th><th>Players</th><th>Access</th><th>PvP</th><th>Owner</th></tr>'+S.worlds.map(x=>'<tr><td>'+esc(x.name)+'<span class="tag">'+esc(x.id)+'</span>'+(x.locked?'<span class="tag warn">password</span>':'')+'</td><td>'+esc(MAPN[x.map]||"City")+'</td><td>'+x.players+' / '+x.max+'</td><td>'+esc(x.access)+'</td><td>'+(x.pvp?"On":"Off")+'</td><td>'+esc(x.ownerName||"—")+'</td></tr>').join("")+'</table>';
   if(S.restart.length)$("#setNote").innerHTML='<span class="tag warn">Restart needed</span> for '+S.restart.map(esc).join(", ");else $("#setNote").textContent="";
   const sk=S.sky;if(sk){const h=Math.floor(sk.base/3600)||0;$("#skyNow").textContent="Weather: "+sk.weather+(sk.locked?" (locked)":"")}
   $("#storeNote").textContent={files:"Builds, world edits and bans are saved to "+S.dataDir+"/worlds every few seconds.",supabase:"Saved to Supabase.",memory:"Saved in memory only: they are lost when the server stops."}[S.store];
   $("#restore").disabled=S.store!=="files";
   if(!settingsLoaded&&S.settings){settingsLoaded=true;const f=$("#setForm"),s=S.settings;
     f.name.value=s.name;f.max.value=s.max;f.max.max=s.roomLimit;f.pvp.checked=s.pvp;f.listed.checked=s.listed;f.motd.value=s.motd;f.owner.value=s.owner;f.region.value=s.region;
-    f.publicUrl.value=s.publicUrl;f.createForAll.checked=s.createForAll;f.buildForAll.checked=s.buildForAll;f.afkMinutes.value=s.afkMinutes;
+    f.publicUrl.value=s.publicUrl;f.createForAll.checked=s.createForAll;f.buildForAll.checked=s.buildForAll;f.afkMinutes.value=s.afkMinutes;f.map.value=s.map;
     f.password.placeholder=s.hasPassword?"Leave empty to keep it":"No password";}
   if(!S.settings)$('[data-t="settings"]').style.display="none";
   const sel=$("#skyForm").weather;if(sel.options.length<2)for(const x of S.weathers)sel.add(new Option(x,x));
@@ -515,7 +527,7 @@ $("#sayForm").onsubmit=async e=>{e.preventDefault();const t=$("#sayText").value.
 $("#setForm").onsubmit=async e=>{e.preventDefault();const f=e.target,s=S.settings,b={};
   const put=(k,v,old)=>{if(v!==old)b[k]=v};put("name",f.name.value.trim(),s.name);put("max",Number(f.max.value),s.max);put("pvp",f.pvp.checked,s.pvp);put("listed",f.listed.checked,s.listed);
   put("motd",f.motd.value.trim(),s.motd);put("owner",f.owner.value.trim(),s.owner);put("region",f.region.value.trim(),s.region);put("publicUrl",f.publicUrl.value.trim(),s.publicUrl);
-  put("createForAll",f.createForAll.checked,s.createForAll);put("buildForAll",f.buildForAll.checked,s.buildForAll);put("afkMinutes",Number(f.afkMinutes.value),s.afkMinutes);
+  put("createForAll",f.createForAll.checked,s.createForAll);put("buildForAll",f.buildForAll.checked,s.buildForAll);put("afkMinutes",Number(f.afkMinutes.value),s.afkMinutes);put("map",f.map.value,s.map);
   if(f.clearPassword.checked)b.clearPassword=true;else if(f.password.value)b.password=f.password.value;
   if(!Object.keys(b).length)return toast("Nothing changed.");if(await act("settings",b)){f.password.value="";f.clearPassword.checked=false;settingsLoaded=false}};
 $("#skyForm").onsubmit=e=>{e.preventDefault();const f=e.target,b={lock:f.lock.checked};if(f.time.value!=="")b.time=Number(f.time.value);if(f.weather.value)b.weather=f.weather.value;if(f.dayMinutes.value!=="")b.dayMinutes=Number(f.dayMinutes.value);act("sky",b)};
@@ -527,5 +539,6 @@ $("#restore").onclick=async()=>{const file=$("#restoreFile").files[0];if(!file)r
   if(!Array.isArray(data.items))return toast("That file isn't a world backup.",true);
   if(confirm("Replace this world with the backup from "+(data.saved||"?")+" ("+data.items.length+" objects)? Everyone in it goes back to the server list."))act("restore",{items:data.items})};
 $("#banForm").onsubmit=async e=>{e.preventDefault();const f=e.target;if(!f.user.value.trim())return;await act("kick",{user:f.user.value.trim(),ban:true,minutes:Number(f.minutes.value),reason:f.reason.value});f.reset();bans()};
-(async()=>{try{await call("api/status");show(true);refresh()}catch{show(false)}setInterval(()=>{if(!$("#app").hidden)refresh()},3000)})();
+(async()=>{const h=new URLSearchParams(location.hash.slice(1)).get("key");if(h){history.replaceState(null,"",location.pathname);try{await call("login",{token:h})}catch{}}
+try{await call("api/status");show(true);refresh()}catch{show(false)}setInterval(()=>{if(!$("#app").hidden)refresh()},3000)})();
 </script></body></html>`;
