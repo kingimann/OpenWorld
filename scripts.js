@@ -43,6 +43,8 @@ export const NODE_TYPES = {
   QuestProgress: [4, 1], StartQuest: [3, 1], QuestActive: [1, 1], QuestDone: [1, 1],
   OnUIButton: [2, 2], ShowUI: [4, 1], HideUI: [4, 1], SetUIText: [4, 1], SetUIValue: [4, 1], SetUIVisible: [4, 1], GetUIValue: [2, 1], GetUIText: [2, 1],
   OnUIChanged: [2, 3], OnUITimerDone: [2, 1], SetUIOptions: [4, 1], AddUIItem: [4, 1], SetUIColor: [4, 1], PlayUIAnim: [4, 1], StartUITimer: [4, 1], StopUITimer: [3, 1],
+  // Lights & FX (the game's Placeables/PlaceNodes.cs)
+  LightOn: [3, 1], LightColor: [3, 1], LightBrightness: [3, 1], LightIsOn: [1, 1], EmitterOn: [3, 1], EmitterRate: [3, 1], EmitterColor: [3, 1], EmitBurst: [3, 1],
 };
 export const PROP_KINDS = ["Block", "Door", "Plate", "Lamp", "Crate", "Sign", "Pillar", "Ball"];
 export const GIVE_ITEMS = ["Water flask", "Apple", "Herb sprig", "Firewood", "Stone", "Bandage roll", "Lantern", "Compass", "Twine", "Wooden torch"];

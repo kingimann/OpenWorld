@@ -31,6 +31,7 @@ import { createUI } from "./ui.js";
 import { createBuild } from "./build.js";
 import { createVehicles } from "./vehicles.js";
 import { createModels } from "./models.js";
+import { createFX } from "./fx.js";
 import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { createSky } from "./sky.js";
@@ -354,7 +355,7 @@ async function secretCall(fn, body) {
   return res.status === 204 ? null : res.json();
 }
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
-const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui"] });
+const placed = createPlaced({ secretCall, send, broadcast, gameState: ["script", "ui", "fx"] });
 const scripts = createScripts({ servers, send, broadcast, rank, ac, placed });
 const ui = createUI({ servers, send, broadcast, rank, placed });   // player-made interfaces (ui.js)
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
@@ -365,6 +366,7 @@ const models = createModels({ servers, send, broadcast, rank, placed });   // pl
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
 const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
+const fx = createFX({ servers, send, broadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
                                     roomLimit: ROOM_LIMIT, protocol: PROTOCOL });
 const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
@@ -998,6 +1000,7 @@ wss.on("connection", (ws) => {
         if (client.room && ui.handle(client, m)) return;   // player-made interfaces (ui.js)
         if (client.room && build.handle(client, m)) return;   // base building (build.js)
         if (client.room && models.handle(client, m)) return;   // player-made 3D models (models.js)
+        if (client.room && fx.handle(client, m)) return;   // lights, emitters and empties (fx.js)
         if (ac.handle(client, m)) return;   // integrity reports, staff log (anticheat.js)
         if (sky.handle(client, m)) return;   // sky_set, sky_get (sky.js)
         if (vehicles.handle(client, m)) return;   // veh_enter, veh_exit, veh (vehicles.js)
