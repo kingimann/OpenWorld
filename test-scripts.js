@@ -42,6 +42,7 @@ const mock = http.createServer(async (req, res) => {
   const auth = (req.headers.authorization || "").replace("Bearer ", "");
   if (auth === "sk-test") {
     const b = raw ? JSON.parse(raw) : {};
+    if (req.url.startsWith("/rest/v1/rpc/progress_")) return reply(200, null);   // progress.js saves (not placed objects)
     const rows = saved.get(b.p_world) || new Map();
     saved.set(b.p_world, rows);
     if (req.url === "/rest/v1/rpc/load_placed") return reply(200, [...rows.values()]);
