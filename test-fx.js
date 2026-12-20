@@ -201,4 +201,25 @@ const beforeRoad=store.get(env[1].id).data;
 fx.handle(sam,{t:"fx_update",items:[field(env[1].id,"Road",{points:[...p,{x:513,y:0,z:0}]})]});
 assert(lastError()?.includes("road point") && store.get(env[1].id).data===beforeRoad,
        "an out-of-bounds edit leaves the existing road intact");
+reset();
+const racks = Array.from({length:10}, (_,variant) => field("fb000000"+variant, "Shelving",
+  {variant, finish:variant%6, stocked:variant%2===1}));
+fx.handle(sam,{t:"fx_place",items:racks});
+const displayed = sent.at(-1);
+assert(displayed?.t==="fx_put" && displayed.items.length===10 && racks.every(({id},i)=>{
+  const data = store.get(id)?.data;
+  if(!data || displayed.items.find(it=>it.id===id)?.data!==data)return false;
+  const shelf = JSON.parse(data);
+  return shelf.variant===i && shelf.finish===i%6 && shelf.stocked===(i%2===1);
+}),"all industrial and shop shelves save and broadcast with the chosen finish and stock");
+const rack = racks[0].id;
+const restock = {t:"fx_update",items:[field(rack,"Shelving",{variant:9,finish:5,stocked:true})]};
+fx.handle(ann,restock);
+assert(!JSON.parse(store.get(rack).data).stocked,"visitors cannot change a shelf");
+fx.handle(sam,restock);
+const changedRack = JSON.parse(store.get(rack).data);
+assert(changedRack.variant===9 && changedRack.finish===5 && changedRack.stocked &&
+  sent.at(-1).items[0].data===store.get(rack).data,"shelf edits update the shared world");
+const bounded = checkSettings("Shelving",JSON.stringify({variant:80,finish:-7,stocked:"true"})).parsed;
+assert(bounded.variant===9 && bounded.finish===0 && !bounded.stocked,"invalid shelf options resolve safely");
 console.log("fx.js: all checks passed");

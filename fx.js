@@ -24,10 +24,10 @@ import { allows } from "./perms.js";   // who may build, edit and shape here (se
 const env = (name, fallback) => Number(process.env[name]) || fallback;
 export const FX_LIMITS = {
   batch: 32, name: 32, reach: env("FX_REACH", 60),
-  server: { Light: env("FX_LIGHTS_PER_SERVER", 64), Emitter: env("FX_EMITTERS_PER_SERVER", 48), Empty: env("FX_EMPTIES_PER_SERVER", 200), Range: 64, Road: 128, Roadside: 512, Nature: 768, Water: 32, Blaze: 32 },
-  player: { Light: env("FX_LIGHTS_PER_PLAYER", 24), Emitter: env("FX_EMITTERS_PER_PLAYER", 16), Empty: env("FX_EMPTIES_PER_PLAYER", 80), Range: 24, Road: 48, Roadside: 160, Nature: 256, Water: 12, Blaze: 12 },
+  server: { Light: env("FX_LIGHTS_PER_SERVER", 64), Emitter: env("FX_EMITTERS_PER_SERVER", 48), Empty: env("FX_EMPTIES_PER_SERVER", 200), Range: 64, Road: 128, Roadside: 512, Shelving: 512, Nature: 768, Water: 32, Blaze: 32 },
+  player: { Light: env("FX_LIGHTS_PER_PLAYER", 24), Emitter: env("FX_EMITTERS_PER_PLAYER", 16), Empty: env("FX_EMPTIES_PER_PLAYER", 80), Range: 24, Road: 48, Roadside: 160, Shelving: 160, Nature: 256, Water: 12, Blaze: 12 },
 };
-export const FX_KINDS = ["Light", "Emitter", "Empty", "Range", "Road", "Roadside", "Nature", "Water", "Blaze"];
+export const FX_KINDS = ["Light", "Emitter", "Empty", "Range", "Road", "Roadside", "Shelving", "Nature", "Water", "Blaze"];
 const LIGHT_TYPES = ["Point", "Spot", "Area"];
 const LIGHT_WHEN = ["Always", "Night", "Day"];
 const SHAPES = ["Point", "Sphere", "Box", "Cone", "Ring"];
@@ -85,6 +85,9 @@ export function checkSettings(kind, raw) {
       sparks: bool(d.sparks,true), light: bool(d.light,true), damage: bool(d.damage,false)
     });
     if (kind === "Roadside") Object.assign(s,{variant:index(d.variant,0,8),light:bool(d.light,true)});
+    if (kind === "Shelving") Object.assign(s, {
+      variant: index(d.variant, 0, 9), finish: index(d.finish, 0, 5), stocked: bool(d.stocked, false)
+    });
     if (kind === "Nature") s.variant=index(d.variant,0,11);
     if (kind === "Range") Object.assign(s, {
       variant: index(d.variant,0,2), radius: num(d.radius,.18,.6,.34), travel:num(d.travel,1,10,3),
