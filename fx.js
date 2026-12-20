@@ -50,7 +50,10 @@ const parentOf = (v) => (typeof v === "string" && ID.test(v) ? v : "");
 // Cleans one object's settings. Returns { data, parsed } or { error }.
 export function checkSettings(kind, raw) {
   if (!FX_KINDS.includes(kind)) return { error: "Unknown kind of object." };
-  if (typeof raw !== "string" || raw.length > 4096) return { error: "Those settings aren't valid." };
+  // Unity may serialize all 48 point triples at full float precision, plus
+  // the shared FieldSettings fields. Only cleaned, rounded coordinates persist.
+  const limit = kind === "Road" ? 6144 : 4096;
+  if (typeof raw !== "string" || raw.length > limit) return { error: "Those settings aren't valid." };
   let d;
   try { d = JSON.parse(raw); } catch { return { error: "Those settings aren't valid." }; }
   if (!d || typeof d !== "object" || Array.isArray(d)) return { error: "Those settings aren't valid." };
@@ -98,7 +101,7 @@ export function checkSettings(kind, raw) {
         if (last && Math.hypot(p.x-last.x,p.z-last.z)<.4) return { error: "Space road points farther apart." };
         points.push({ x:round(p.x), y:round(p.y), z:round(p.z) });
       }
-      Object.assign(s,{points, width:num(d.width,2,16,6), shoulder:num(d.shoulder,0,1.5,.45),
+      Object.assign(s,{variant:index(d.variant,0,6), points, width:num(d.width,2,16,6), shoulder:num(d.shoulder,0,3.5,.45),
         smooth:num(d.smooth,0,1,.72), thickness:num(d.thickness,.03,1,.14), lines:bool(d.lines,true),
         lanes:index(d.lanes,1,4,2), surface:index(d.surface,0,2)});
     }

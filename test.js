@@ -484,6 +484,7 @@ for (const x of [owen, moe, bea, again]) x.ws.close();
 }
 
 const health = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json();
+assert(health.roadLayouts === 7, "server advertises seven road layouts");
 assert(health.ok && health.parties >= 1 && health.servers >= 1, "health endpoint counts parties and servers");
 
 // ---- Spawning and identity ----
