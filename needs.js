@@ -41,7 +41,7 @@ const TICK_MS = 1000;
 const clamp = (v) => Math.max(0, Math.min(MAX, v));
 const r1 = (v) => Math.round(v * 10) / 10;
 
-export function createNeeds({ send, ac, here, serverDamage }) {
+export function createNeeds({ send, ac, here, serverDamage, fire }) {
   const ENABLED = String(process.env.NEEDS ?? "").toLowerCase() !== "off";
   const HUNGER_RATE = Math.max(0, env("NEEDS_HUNGER_PER_MINUTE", 12)) / 60_000;   // points per ms
   const THIRST_RATE = Math.max(0, env("NEEDS_THIRST_PER_MINUTE", 20)) / 60_000;
@@ -149,6 +149,11 @@ export function createNeeds({ send, ac, here, serverDamage }) {
     for (const client of [...active]) {
       if (!client.room || !client.ws || client.ws.readyState !== client.ws.OPEN) { active.delete(client); continue; }
       if ((client.hp ?? 100) <= 0) continue;
+      const burn = fire?.(client);
+      if (burn > 0) {
+        serverDamage(client, burn, "fire");
+        if (client.hp <= 0) continue;
+      }
       const n = ceiling(client);
       const starving = n.hu <= 0, parched = n.th <= 0;
       if (!starving && !parched) { n.dmg = 0; continue; }

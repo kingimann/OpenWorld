@@ -1,0 +1,100 @@
+// Focused checks for vehicle access. No sockets, credentials, or persistent data.
+import assert from "node:assert/strict";
+import { createVehicles } from "./vehicles.js";
+
+const world = {}, sent = [], published = [];
+const service = createVehicles({
+  servers: new Map([["track", world]]), ac: {},
+  send: (ws, msg) => sent.push({ ws, ...msg }),
+  broadcast: (_, msg) => published.push(msg),
+});
+const client = id => ({ id, user: id, ws: id, room: "track", state: { x: 2, y: 0, z: 1 } });
+const a = client("alice"), b = client("bob");
+const car = { id: "p4_5_6", k: 1, x: 2, y: 0, z: 0 };
+const post = (who, t, extra = {}) => service.handle(who, { ...car, t, ...extra });
+const key = (who, op, extra) => post(who, "veh_key", { op, ...extra });
+const seat = (who, extra) => post(who, "veh_enter", { seat: 0, ...extra });
+const v = () => world.vehicles.get(car.id);
+
+seat(a);
+assert.equal(sent.at(-1).t, "veh_deny");
+assert.equal(v().seats[0], "");
+assert.equal(published.at(-1).t, "veh_key");
+assert.ok(published.at(-1).alarmMs > 0);
+const count = published.length;
+key(a, "access");
+assert.equal(published.length, count, "alarm cannot stack or extend on repeated contact");
+key(a, "take");
+assert.equal(v().holder, a.id);
+assert.equal(published.at(-1).alarmMs, 0);
+key(a, "arm");
+key(b, "take", { holder: b.id });
+assert.equal(v().holder, a.id);
+assert.ok(published.at(-1).alarmMs > 0);
+key(b, "disarm");
+assert.equal(v().disarmed, false);
+key(a, "disarm");
+assert.equal(v().alarmUntil, 0);
+key(a, "arm");
+post(b, "veh_dent", { d: .5 });
+assert.ok(v().alarmUntil > 0, "validated damage starts alarm");
+service.entered(b, world);
+const status = sent.at(-1).list.find(row => row.id === car.id);
+assert.equal(status.holder, a.id);
+assert.ok(status.alarmMs > 0);
+seat(b);
+assert.equal(v().seats[0], "");
+seat(a);
+assert.equal(v().seats[0], a.id);
+assert.equal(v().alarmUntil, 0);
+key(a, "return");
+assert.equal(v().holder, a.id, "cannot return while driving");
+post(a, "veh_exit");
+assert.equal(v().holder, a.id, "parking preserves the driver's key");
+key(a, "return");
+assert.equal(v().holder, "");
+assert.equal(v().disarmed, false);
+b.state.z = 20;
+key(b, "take");
+assert.equal(v().holder, "", "known vehicle position wins over claimed client position");
+b.state.z = 1;
+v().placedBy = a.user; v().lk = 1;
+key(b, "take");
+assert.equal(v().holder, "", "key actions cannot override existing locks");
+v().lk = 0;
+key(b, "take");
+seat(b);
+service.left(b, world);
+assert.equal(v().holder, "");
+assert.equal(v().seats[0], "");
+seat(a, { id: "cycle", k: 5 });
+assert.equal(world.vehicles.get("cycle").seats[0], a.id);
+post(a, "veh_exit", { id: "cycle" });
+
+const fix = () => service.repairFromKit(a, car.id);
+assert.equal(fix(), false);
+v().hp = 32;
+v().e = 1;
+assert.equal(fix(), false);
+v().e = 0;
+v().vx = 2;
+assert.equal(fix(), false);
+v().vx = 0;
+a.state.x = 16;
+assert.equal(fix(), false);
+a.state.x = 2;
+seat(b, { seat: 1 });
+assert.equal(fix(), false);
+post(b, "veh_exit");
+assert.equal(fix(), true);
+assert.equal(v().hp, 100);
+assert.equal(published.at(-1).kit, 1);
+v().hp = 80;
+assert.equal(fix(), false, "a successful kit consumes the repair cooldown");
+// When a lock changes owners still need access to their parked vehicle.
+const placedCar = { ...car, id: "b00000099", placedBy: a.user, holder: b.id, seats: ["", ""], lk: 0 };
+world.players = new Map([[a.id, a], [b.id, b]]);
+world.vehicles.set(placedCar.id, placedCar);
+post(a, "veh_lock", { id: placedCar.id, on: 1 });
+assert.equal(placedCar.holder, "", "locking a parked vehicle recalls an outsider's key");
+console.log("ok   vehicle key ownership, alarms, locks, disconnect, bicycles and repair kits");
