@@ -452,7 +452,7 @@ const apartments = createApartments({ servers, placed, send, ac, partyOf, notice
 // Banks: accounts per player, deposit/withdraw cash, transfers (bank.js, supabase/bank.sql with the secret key; else a file on player-hosted servers).
 const bank = createBank({ servers, byUser, send, ac, notice: (u, msg) => notice(u, msg),
                           store: SUPABASE_URL && SUPABASE_SECRET ? supabaseStore(secretCall) : memoryStore(HOSTING ? path.join(DATA_DIR, "bank.json") : null) });
-const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
+const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, npcImpact: play.npcImpact, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
 const prefabs = createPrefabs({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // prefab instances (prefabs.js)
 // Custom content (models, pictures, sounds): downloaded before joining, and who may import it (content.js).
 // Each server's own loading screen: layout, text, colours, pictures, music (loading.js).

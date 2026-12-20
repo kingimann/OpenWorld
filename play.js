@@ -1001,7 +1001,7 @@ export function createPlay(ctx) {
     return bag.b;
   }
 
-  return { handle, entered, left, closed, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
+  return { handle, entered, left, closed, npcImpact: npcs.vehicleImpact, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
            weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what),   // build.js and npc.js weapon hits
            charge: (c, coins) => shop.charge(c, coins) };   // the coin purse for other modules (apartments.js)
 }

@@ -155,6 +155,57 @@ const guard = snap.list.find((n) => n.id === "town/guard:1");
 assert(snap.list.filter((n) => n.id !== "wild/boar").length === 2 && guard.owner === null && guard.ph === 12.5 && guard.max === 300 && guard.hp === 300 && !guard.down && Number.isFinite(guard.x),
        "a joining player gets the NPC records");
 
+// ---- Vehicle impact (PvP off), with a second player observing ----
+const cw = await cal.next(m => m.t === "welcome");
+const origin = { x: cw.spawn.x, y: cw.spawn.y, z: cw.spawn.z };
+const car = { id: "npc_car", k: 0, seat: 0, ...origin };
+cal.say({ t: "veh_key", op: "take", ...car });
+cal.say({ t: "veh_enter", ...car });
+await ben.next(m => m.t === "veh_enter" && m.id === car.id);
+const run = { t: "veh_hit", id: car.id, npc: "-2_4/w0", max: 1, ...origin, x: origin.x + 2 };
+const impact = m => m.t === "npc_hp" && m.k === 12;
+async function drive(offset, speed) {
+  await pause(80);
+  cal.say({ t: "veh", id: car.id, ...origin, x: origin.x + offset, vx: speed, vz: 0 });
+  await ben.next(m => m.t === "veh" && m.id === car.id);
+}
+await drive(0, 30);
+cal.say(run);
+assert(await ben.none(impact, 120), "a parked car cannot cause damage just by reporting velocity");
+await drive(.25, 2);
+cal.say(run);
+assert(await ben.none(impact, 120), "a slow car cannot deal NPC impact damage");
+ben.say({ t: "npc_claim", id: "traffic/remote", ...origin, x: origin.x + 80 });
+await cal.next(m => m.t === "npc_own" && m.id === "traffic/remote");
+await drive(1.75, 10);
+ben.say(run);
+cal.say({ ...run, x: origin.x + 100 });
+cal.say({ ...run, npc: "traffic/remote" });
+cal.say({ ...run, npc: "bad id!" });
+cal.say({ ...run, npc: "traffic/missing", x: undefined });
+assert(await ben.none(impact, 150), "reject non-drivers, distant contacts, spoofed known positions, bad IDs and missing coordinates");
+cal.say({ ...run, dmg: 999, vx: -100 });
+for (const peer of [cal, ben]) {
+  const h = await peer.next(impact);
+  assert(h.id === run.npc && h.hp === 85 && h.max === 100 && h.by === cw.id && h.vx === 10 && h.vz === 0,
+         "both players see the driver's server-calculated damage and impulse");
+}
+cal.say(run);
+assert(await ben.none(impact, 150), "a repeated contact on the same NPC is ignored during cooldown");
+cal.say({ t: "npc_claim", id: "traffic/fatal", max: 20, ...origin, x: origin.x + 4.2 });
+await ben.next(m => m.t === "npc_own" && m.id === "traffic/fatal");
+await drive(4, 22);
+cal.say({ ...run, npc: "traffic/fatal", max: 300, x: origin.x + 4.2 });
+const fatal = await ben.next(impact);
+const down = await ben.next(m => m.t === "npc_down" && m.id === "traffic/fatal");
+assert(fatal.hp === 0 && down.by === cw.id && down.byName === "Cal", "a fatal impact uses the normal NPC knockout path");
+await pause(1050);
+cal.say({ ...run, npc: "5_-1/p2" });
+assert(await ben.none(impact, 150), "stale vehicle motion cannot keep injuring NPCs");
+await drive(5, 10);
+cal.say({ ...run, npc: run.npc, x: origin.x + 4 });
+assert(await ben.none(impact, 150), "a stale owned NPC must receive fresh movement before another contact");
+
 for (const c of [ann, ben, cal]) c.ws.close();
 proc.kill("SIGKILL");
 console.log("All NPC checks passed");

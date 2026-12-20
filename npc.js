@@ -176,10 +176,51 @@ export function createNpcs(ctx) {
     rec = rec || create(npcs, id, m.max);
     if (!rec) return;
     if (!armed) client.hitAt = now;
+    applyDamage(world, rec, client, now, dmg, k);
+  }
+
+  // Internal callback from vehicles.js only. An npc_hit with k=12 cannot
+  // select this path, supply damage or choose the impulse.
+  function vehicleImpact(client, m, vehicle, reach, dmg, cooldown, velocity) {
+    const [world, npcs, id] = find(client, { id: m.npc });
+    if (!world || ![m.x, m.y, m.z].every(n => Number.isFinite(n) && Math.abs(n) <= 5000)) return;
+    const now = Date.now();
+    let rec = npcs.get(id);
+    if (rec?.down || now - (rec?.vehicleHitAt || 0) < cooldown) return;
+    // Free route NPCs have no periodic reports. Accept their first location
+    // only next to the car. Never move a tracked NPC based on a hit message.
+    if (dist(vehicle, m) > reach || Math.abs(vehicle.y - m.y) > 2.5) return;
+    const fresh = rec?.seenAt && now - rec.seenAt < SEEN_MS;
+    if (rec?.owner && (!fresh || now - rec.seenAt > 1000)) return;
+    if (fresh && (dist(vehicle, rec) > reach || dist(m, rec) > 2.5)) return;
+
+    // Bound unique, previously unknown contacts as well as repeated collisions.
+    const tokens = Math.min(10, (client.npcContactTokens ?? 10) + (now - (client.npcContactAt || now)) * .008);
+    if (tokens < 1) return;
+    client.npcContactAt = now;
+    client.npcContactTokens = tokens - 1;
+    if (!rec) {
+      // Unowned pedestrians have no prior network record. Derive their HP
+      // from the generated role, never from a collision report.
+      const role = /^-?\d+_-?\d+\/([pkwt])\d+$/.exec(id)?.[1];
+      if (!role) return;
+      rec = create(npcs, id, { p: 60, k: 80, w: 100, t: 90 }[role]);
+    }
+    if (!rec) return;
+    if (!fresh) {
+      Object.assign(rec, pos(m));
+      rec.seenAt = now;
+    }
+    rec.vehicleHitAt = now;
+    applyDamage(world, rec, client, now, dmg, 12, velocity);
+  }
+
+  function applyDamage(world, rec, client, now, dmg, k, velocity) {
+    const id = rec.id;
     touch(client);
     rec.touchAt = now;
     rec.hp = Math.max(0, rec.hp - dmg);
-    broadcast(world, { t: "npc_hp", id, hp: rec.hp, max: rec.max, by: client.id, k });
+    broadcast(world, { t: "npc_hp", id, hp: rec.hp, max: rec.max, by: client.id, k, ...velocity });
     if (rec.hp <= 0) {
       rec.down = true;
       rec.owner = null;
@@ -244,5 +285,5 @@ export function createNpcs(ctx) {
     return false;
   }
 
-  return { handle, entered, left, closed };
+  return { handle, entered, left, closed, vehicleImpact };
 }
