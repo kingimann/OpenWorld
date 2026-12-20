@@ -12,6 +12,8 @@
 //   vehicle's speed and distance and works out the damage itself; it goes
 //   through ctx.damage(world, attacker, target, dmg, 3) when the server keeps
 //   health (combat), otherwise the target just gets a hurt message.
+//   For an NPC the driver supplies npc, max and target x/y/z instead of pid.
+//   NPC contact is independent of PvP, and only npc.js can change its HP.
 // - Pushed empty vehicles: a player on foot may report a vehicle nobody drives
 //   (within PUSH_RANGE). One pusher at a time; a pusher who has been quiet for
 //   PUSH_STALE_MS can be replaced. A pusher cannot change hp, fuel, engine or
@@ -272,7 +274,7 @@ export function createVehicles(ctx) {
     }
     v.seats[seat] = client.id;
     v.at = Date.now();
-    if (seat === 0) { v.movedAt = Date.now(); v.pusher = null; }   // the new driver's first report is timed from here
+    if (seat === 0) { v.movedAt = Date.now(); v.pusher = null; v.contactSpeed = 0; }   // the new driver's first report is timed from here
     client.vehicle = id;
     client.seat = seat;
     broadcast(world, { t: "veh_enter", id, k, seat, pid: client.id, n: client.netId, ...pose(v) });
@@ -354,9 +356,15 @@ export function createVehicles(ctx) {
       send(client.ws, { t: "veh_fix", id: v.id, ...pose(v) });
       return false;
     }
+    // NPC impacts require a moving driver. A parked car reporting velocity,
+    // a push or motion by a previous driver must not count as a collision.
+    const vx = r3(pick(m.vx, -200, 200, v.vx)), vz = r3(pick(m.vz, -200, 200, v.vz));
+    const speed = Math.hypot(vx, vz);
+    v.contactSpeed = !pushing && speed <= SPEED && (x - v.x) * vx + (z - v.z) * vz > 0
+      ? Math.min(speed, flat / Math.min(dt, 0.15) * 1.5) : 0;
     Object.assign(v, {
       x: r3(x), y: r3(y), z: r3(z), ...quat(m, v),
-      vx: r3(pick(m.vx, -200, 200, v.vx)), vy: r3(pick(m.vy, -200, 200, v.vy)), vz: r3(pick(m.vz, -200, 200, v.vz)),
+      vx, vy: r3(pick(m.vy, -200, 200, v.vy)), vz,
       at: now, movedAt: now,
     });
     return true;
@@ -373,6 +381,24 @@ export function createVehicles(ctx) {
     if (now - (client.hornAt || 0) < HORN_MS) return;
     client.hornAt = now;
     broadcast(world, { t: "veh_horn", id: v.id, pid: client.id }, client);
+  }
+
+  function impactDamage(v, speed) {
+    const base = clamp(Math.round((speed - 3) * 2.2), 6, 40);
+    return Math.round(base * HIT_MULT[v.k]);   // lighter for bikes, heavier for a van
+  }
+
+  function hitNpc(client, m) {
+    if (!ctx.npcImpact || m.pid || !client.vehicle || m.id !== client.vehicle || (client.hp ?? 100) <= 0) return;
+    const v = servers.get(client.room)?.vehicles?.get(client.vehicle);
+    if (!v || v.seats[0] !== client.id || (v.k !== BICYCLE && v.holder !== client.id)) return;
+    const speed = v.contactSpeed;
+    if (!(speed >= HIT_MIN_SPEED) || Date.now() - v.movedAt > HIT_FRESH_MS) return;
+    // NPC contact is close range, even when the vehicle moves quickly.
+    const reach = HIT_REACH + Math.min(1.5, speed * 0.08);
+    const scale = speed / Math.hypot(v.vx, v.vz);
+    ctx.npcImpact(client, m, v, reach, impactDamage(v, speed), HIT_COOLDOWN_MS,
+                  { vx: r3(v.vx * scale), vz: r3(v.vz * scale) });
   }
 
   // The driver says their vehicle ran into player m.pid.
@@ -393,8 +419,7 @@ export function createVehicles(ctx) {
     if (!ac.reach(client, "hitting a player with a vehicle", gap, HIT_REACH + speed * HIT_REACH_PER_SPEED)) return;
     hits.set(target.id, now);
     for (const [id, at] of hits) if (now - at >= HIT_COOLDOWN_MS) hits.delete(id);   // keep the map small
-    let dmg = clamp(Math.round((speed - 3) * 2.2), 6, 40);
-    dmg = Math.round(dmg * HIT_MULT[v.k]);   // lighter for bikes, heavier for a van
+    const dmg = impactDamage(v, speed);
     if (damage) damage(world, client, target, dmg, 3);
     else send(target.ws, { t: "hurt", by: client.id, name: client.name, dmg, k: 3 });
   }
@@ -563,7 +588,10 @@ export function createVehicles(ctx) {
       case "veh_exit": leave(client, m); return true;
       case "veh": drive(client, m); return true;
       case "veh_horn": horn(client, m); return true;
-      case "veh_hit": hitPlayer(client, m); return true;
+      case "veh_hit":
+        if (m.npc == null || m.npc === "") hitPlayer(client, m);
+        else hitNpc(client, m);
+        return true;
       case "veh_fuel": refuel(client, m); return true;
       case "veh_repair": repair(client, m); return true;
       case "veh_place": place(client, m); return true;
