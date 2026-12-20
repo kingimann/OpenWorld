@@ -69,6 +69,7 @@ function cleanItem(raw, depth = 0) {
   if (!id) return null;
   const h = odhash.wireOf(id);
   const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, id === CASH ? CASH_STACK : 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  if (id === 51 || id === 52) item.a = 1;
   if (depth === 0 && Array.isArray(raw.inner) && raw.inner.length) item.inner = raw.inner.slice(0, 40).map((i) => cleanItem(i, 1)).filter(Boolean);
   return item;
 }

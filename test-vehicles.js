@@ -61,6 +61,7 @@ assert(Array.isArray(ann.all.list) && ann.all.list.length === 0, "veh_all comes 
 
 const V = "p1_2_0";
 const v0 = { x: ann.at.x + 2, y: ann.at.y, z: ann.at.z };
+ann.say({ t: "veh_key", op: "take", id: V, k: 0, ...v0, ry: 90 });
 ann.say({ t: "veh_enter", id: V, k: 0, seat: 0, ...v0, ry: 90 });
 const inA = await ann.next(isVeh("veh_enter", V));
 const inB = await ben.next(isVeh("veh_enter", V));
@@ -143,10 +144,15 @@ await ann.next(isVeh("veh_exit", V, ben.id));
 // ---- Arriving later, disconnecting, respawning ----
 const dee = await player("Dee");
 const known = dee.all.list.find((v) => v.id === V);
-assert(known && known.k === 0 && close(known.x, step.x) && known.hp === 80 && known.fu === 85 && known.e === 1 && known.seats.length === 4 && known.seats.every((s) => s === ""),
+assert(known && known.k === 0 && close(known.x, step.x) && known.hp === 80 && known.fu === 85 && known.e === 0 && known.seats.length === 4 && known.seats.every((s) => s === ""),
        "veh_all tells a new arrival about driven vehicles");
 moveTo(dee, { x: step.x, y: step.y, z: step.z });
 await pause(100);
+await pause(1100);
+moveTo(ann, { x: step.x, y: step.y, z: step.z });
+ann.say({ t: "veh_key", op: "return", id: V, k: 0 });
+await dee.next(m => m.t === "veh_key" && m.id === V && m.holder === "");
+dee.say({ t: "veh_key", op: "take", id: V, k: 0, x: step.x, y: step.y, z: step.z });
 dee.say({ t: "veh_enter", id: V, k: 0, seat: 0, x: 0, y: 0, z: 0 });
 assert(!!(await ann.next(isVeh("veh_enter", V, dee.id))), "the server keeps the vehicle's place, not the newcomer's");
 dee.ws.close();
@@ -161,10 +167,12 @@ assert(respawned.pid === ben.id && respawned.seat === 2, "a respawn frees the se
 
 // ---- The cap per server (VEH_LIMIT=2): the oldest empty vehicle goes ----
 const near = { ...cal.welcome.spawn };   // his jump was refused
+cal.say({ t: "veh_key", op: "take", id: "p2", k: 2, ...near });
 cal.say({ t: "veh_enter", id: "p2", k: 2, seat: 0, ...near });
 await ann.next(isVeh("veh_enter", "p2"));
 cal.say({ t: "veh_exit", id: "p2" });
 await ann.next(isVeh("veh_exit", "p2"));
+cal.say({ t: "veh_key", op: "take", id: "p3", k: 1, ...near });
 cal.say({ t: "veh_enter", id: "p3", k: 1, seat: 0, ...near });
 await ann.next(isVeh("veh_enter", "p3"));
 const eve = await player("Eve");
@@ -202,6 +210,7 @@ const isHurt = (m) => m.t === "hurt";
 await place(hal, 1, 0);
 await place(ivy, 4, 0);
 await place(jon, 0, 3);
+hal.say({ t: "veh_key", op: "take", id: "c1", k: 0, x: 2, y: 0, z: 0 });
 hal.say({ t: "veh_enter", id: "c1", k: 0, seat: 0, x: 2, y: 0, z: 0, ry: 0 });
 await ivy.next(isVeh("veh_enter", "c1", hal.id));
 await jon.next(isVeh("veh_enter", "c1", hal.id));
@@ -265,6 +274,7 @@ hitAt = Date.now();
 const hard = await ivy.next(isHurt);
 assert(hard.dmg === 40 && hard.hp === 30, "damage grows with speed up to 40 (hp 30)");
 
+jon.say({ t: "veh_key", op: "take", id: "c2", k: 1, x: 0, y: 0, z: 4 });
 jon.say({ t: "veh_enter", id: "c2", k: 1, seat: 0, x: 0, y: 0, z: 4 });
 await hal.next(isVeh("veh_enter", "c2", jon.id));
 await report(hal, "c1", 2, 0, { vx: 10 });
@@ -275,6 +285,7 @@ await hal.next(isVeh("veh_exit", "c2", jon.id));
 
 hal.say({ t: "veh_exit", id: "c1" });
 await ivy.next(isVeh("veh_exit", "c1", hal.id));
+hal.say({ t: "veh_key", op: "take", id: "b1", k: 2, x: 2, y: 0, z: -1 });
 hal.say({ t: "veh_enter", id: "b1", k: 2, seat: 0, x: 2, y: 0, z: -1 });
 await ivy.next(isVeh("veh_enter", "b1", hal.id));
 jon.say({ t: "veh_enter", id: "b1", k: 2, seat: 1, x: 2, y: 0, z: -1 });
@@ -301,7 +312,7 @@ await place(jon, 3, 1);
 await report(jon, "c1", 2.5, 0, { vx: 1, hp: 5, fu: 5, e: 0, l: 0, s: 1, g: 1, b: 1 });
 const pushed = await ivy.next(isPush("c1", jon.id));
 assert(close(pushed.x, 2.5) && pushed.vx === 1 && pushed.k === 0, "a player on foot near an empty vehicle pushes it: veh with k, pid and push 1");
-assert(pushed.hp === 90 && pushed.fu === 80 && pushed.e === 1 && pushed.l === 1 && pushed.s === 0 && pushed.g === 0 && pushed.b === 0,
+assert(pushed.hp === 90 && pushed.fu === 80 && pushed.e === 0 && pushed.l === 1 && pushed.s === 0 && pushed.g === 0 && pushed.b === 0,
        "a pusher cannot change hp, fuel, engine or lights; s, g, b are 0");
 assert(!!(await hal.next(isPush("c1", jon.id))) && await jon.none(isVeh("veh", "c1"), 150), "the push is relayed to everyone but the pusher");
 const pushAt = Date.now();
@@ -386,6 +397,7 @@ max.say({ t: "veh_exit", id: "pc1" });
 await ned.next(isVeh("veh_exit", "pc1", max.id));
 
 // ---- Siren ----
+lea.say({ t: "veh_key", op: "take", id: "pc1", k: 4, x: 102, y: 0, z: 0 });
 lea.say({ t: "veh_enter", id: "pc1", k: 4, seat: 0, x: 0, y: 0, z: 0 });
 await ned.next(isVeh("veh_enter", "pc1", lea.id));
 await report(lea, "pc1", 102, 0, { sr: 1, e: 1, fu: 10 });
@@ -518,6 +530,7 @@ pia.say({ t: "party_invite", to: quin.welcome.user });
 const pinv = await quin.next((m) => m.t === "invite");
 quin.say({ t: "party_accept", party: pinv.party });
 await quin.next((m) => m.t === "party" && m.members?.length === 2);
+quin.say({ t: "veh_key", op: "take", id: "b00000090", k: 0 });
 quin.say({ t: "veh_enter", id: "b00000090", k: 0, seat: 0 });
 await quin.next(isVeh("veh_enter", "b00000090", quin.id));
 console.log("ok   ... but lets in the owner's party");

@@ -24,10 +24,10 @@ import { allows } from "./perms.js";   // who may build, edit and shape here (se
 const env = (name, fallback) => Number(process.env[name]) || fallback;
 export const FX_LIMITS = {
   batch: 32, name: 32, reach: env("FX_REACH", 60),
-  server: { Light: env("FX_LIGHTS_PER_SERVER", 64), Emitter: env("FX_EMITTERS_PER_SERVER", 48), Empty: env("FX_EMPTIES_PER_SERVER", 200) },
-  player: { Light: env("FX_LIGHTS_PER_PLAYER", 24), Emitter: env("FX_EMITTERS_PER_PLAYER", 16), Empty: env("FX_EMPTIES_PER_PLAYER", 80) },
+  server: { Light: env("FX_LIGHTS_PER_SERVER", 64), Emitter: env("FX_EMITTERS_PER_SERVER", 48), Empty: env("FX_EMPTIES_PER_SERVER", 200), Range: 64, Road: 128, Roadside: 512, Nature: 768, Water: 32, Blaze: 32 },
+  player: { Light: env("FX_LIGHTS_PER_PLAYER", 24), Emitter: env("FX_EMITTERS_PER_PLAYER", 16), Empty: env("FX_EMPTIES_PER_PLAYER", 80), Range: 24, Road: 48, Roadside: 160, Nature: 256, Water: 12, Blaze: 12 },
 };
-export const FX_KINDS = ["Light", "Emitter", "Empty"];
+export const FX_KINDS = ["Light", "Emitter", "Empty", "Range", "Road", "Roadside", "Nature", "Water", "Blaze"];
 const LIGHT_TYPES = ["Point", "Spot", "Area"];
 const LIGHT_WHEN = ["Always", "Night", "Day"];
 const SHAPES = ["Point", "Sphere", "Box", "Cone", "Ring"];
@@ -68,6 +68,40 @@ export function checkSettings(kind, raw) {
           shape: pick(d.shape, SHAPES, "Point"), radius: num(d.radius, 0, 5, 0.2), look: pick(d.look, LOOKS, "Puff"),
           glow: bool(d.glow, false), lit: bool(d.lit, true), windy: bool(d.windy, true), swirl: bool(d.swirl, true),
           stretch: bool(d.stretch, false), collide: bool(d.collide, false), on: bool(d.on, true), parent: parentOf(d.parent) };
+  } else if (kind !== "Empty") {
+    s = { v: 1, name: name(d.name, kind), parent: parentOf(d.parent) };
+    const index = (a,lo,hi,def=0) => Math.round(num(a,lo,hi,def));
+    if (kind === "Water") Object.assign(s, {
+      width: num(d.width,.5,60,10), length: num(d.length,.5,60,8), depth: num(d.depth,.15,10,1.4),
+      wave: num(d.wave,0,.45,.085), speed: num(d.speed,0,3,1), opacity: num(d.opacity,.15,1,.66),
+      color: hex(d.color,"#23818C"), foam: bool(d.foam,true), ripples: bool(d.ripples,true)
+    });
+    if (kind === "Blaze") Object.assign(s, {
+      height: num(d.height,.2,6,1.6), width: num(d.width,.25,8,1.1), intensity: num(d.intensity,.2,2,1),
+      wind: num(d.wind,-1,1,0), color: hex(d.color,"#FF7B24"), smoke: bool(d.smoke,true),
+      sparks: bool(d.sparks,true), light: bool(d.light,true), damage: bool(d.damage,false)
+    });
+    if (kind === "Roadside") Object.assign(s,{variant:index(d.variant,0,8),light:bool(d.light,true)});
+    if (kind === "Nature") s.variant=index(d.variant,0,11);
+    if (kind === "Range") Object.assign(s, {
+      variant: index(d.variant,0,2), radius: num(d.radius,.18,.6,.34), travel:num(d.travel,1,10,3),
+      reset:num(d.reset,.5,6,2), speed:num(d.speed,.25,3,1)
+    });
+    if (kind === "Road") {
+      if (!Array.isArray(d.points) || d.points.length < 2 || d.points.length > 48)
+        return { error: "Use 2 to 48 points for each road." };
+      const points = [];
+      for (const p of d.points) {
+        if (!p || ![p.x,p.y,p.z].every(Number.isFinite) || Math.abs(p.x)>512 || Math.abs(p.y)>128 || Math.abs(p.z)>512)
+          return { error: "Invalid road point." };
+        const last = points.at(-1);
+        if (last && Math.hypot(p.x-last.x,p.z-last.z)<.4) return { error: "Space road points farther apart." };
+        points.push({ x:round(p.x), y:round(p.y), z:round(p.z) });
+      }
+      Object.assign(s,{points, width:num(d.width,2,16,6), shoulder:num(d.shoulder,0,1.5,.45),
+        smooth:num(d.smooth,0,1,.72), thickness:num(d.thickness,.03,1,.14), lines:bool(d.lines,true),
+        lanes:index(d.lanes,1,4,2), surface:index(d.surface,0,2)});
+    }
   } else {
     s = { v: 1, name: name(d.name, "Empty"), parent: parentOf(d.parent) };
   }
@@ -155,13 +189,15 @@ export function createFX({ servers, send, broadcast, rank, placed }) {
     if (list.length > FX_LIMITS.batch) return error(c, `At most ${FX_LIMITS.batch} objects at once.`);
     const have = all(world);
     const staff = rank(c) >= 1;
-    const adding = { Light: 0, Emitter: 0, Empty: 0 };
+    const adding = Object.fromEntries(FX_KINDS.map(k => [k,0]));
     const batch = new Map();
     const made = [];
     for (const it of list) {
       if (!it || typeof it !== "object") return error(c, "That object isn't valid.");
       const checked = checkSettings(it.kind, it.data);
       if (checked.error) return error(c, checked.error);
+      if (checked.parsed.damage && !staff && c.user !== world.owner)
+        return error(c, "Only the server owner or staff can place damaging fire.");
       const id = typeof it.id === "string" && ID.test(it.id) && !placed.get(world, it.id) && !batch.has(it.id) ? it.id : null;
       if (!id) return error(c, "That object has a bad id.");
       const x = num(it.x, -5000, 5000, 0), y = num(it.y, -5000, 5000, 0), z = num(it.z, -5000, 5000, 0);
@@ -175,7 +211,7 @@ export function createFX({ servers, send, broadcast, rank, placed }) {
     }
     for (const kind of FX_KINDS) {
       if (!adding[kind]) continue;
-      const word = kind === "Light" ? "lights" : kind === "Emitter" ? "emitters" : "empty objects";
+      const word = kind === "Light" ? "lights" : kind === "Emitter" ? "emitters" : kind === "Empty" ? "empty objects" : kind.toLowerCase() + " objects";
       if (have.filter((r) => r.kind === kind).length + adding[kind] > FX_LIMITS.server[kind]) return error(c, `This server has the most ${word} allowed (${FX_LIMITS.server[kind]}).`);
       if (!staff && have.filter((r) => r.kind === kind && r.owner === c.user).length + adding[kind] > FX_LIMITS.player[kind]) return error(c, `You have placed the most ${word} allowed (${FX_LIMITS.player[kind]}).`);
     }
@@ -202,10 +238,14 @@ export function createFX({ servers, send, broadcast, rank, placed }) {
       if (!r || r.cat !== CAT) continue;
       if (!canEdit(c, world, r)) { error(c, "Only the owner, the server owner or staff can change this."); continue; }
       if (busy(c, world, r)) continue;
+      if (r.kind === "Blaze" && rank(c)<1 && c.user !== world.owner && checkSettings(r.kind,r.data).parsed?.damage)
+        return error(c, "Only the server owner or staff can move damaging fire.");
       const n = { ...r };
       if (typeof it.data === "string" && it.data !== r.data) {
         const checked = checkSettings(r.kind, it.data);
         if (checked.error) return error(c, checked.error);
+        if (checked.parsed.damage && rank(c)<1 && c.user !== world.owner)
+          return error(c, "Only the server owner or staff can enable fire damage.");
         n.data = checked.data;
         n.label = checked.parsed.name;
         n.state = "";   // edited: scripts start fresh
@@ -268,6 +308,16 @@ export function createFX({ servers, send, broadcast, rank, placed }) {
   }
   function run(c, m) {
     switch (m.t) {
+      case "fx_hit": {
+        // Cosmetic target reaction only. No XP, loot, damage or other players' scores.
+        const world=worldOf(c);
+        if (!world || !c.state || !allowed(c,"hit",15,22) || !ID.test(String(m.id)) ||
+            !Number.isFinite(m.x) || !Number.isFinite(m.y) || Math.hypot(m.x,m.y)>1.004) return true;
+        const r=placed.get(world,m.id);
+        if (!r || r.cat!==CAT || r.kind!=="Range" || !(Math.hypot(c.state.x-r.x,c.state.y-r.y,c.state.z-r.z)<350)) return true;
+        broadcast(world,{ t:"fx_hit", id:r.id, x:round(m.x), y:round(m.y), side:m.side===-1?-1:1 },c);
+        return true;
+      }
       case "fx_place": place(c, m); return true;
       case "fx_update": update(c, m); return true;
       case "fx_remove": remove(c, m); return true;

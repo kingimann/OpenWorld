@@ -125,4 +125,30 @@ said.length = 0;
 for (let i = 0; i < 10; i++) fx.handle(sam, { t: "fx_place", items: [empty("f4" + String(i).padStart(7, "0"))] });
 assert(said.some((m) => m.msg?.includes("Slow down")), "placing too fast is slowed down");
 
+reset();
+const field = (id,kind,d) => ({id,kind,x:3,y:1,z:0,data:JSON.stringify(d)});
+const p=[{x:0,y:0,z:0},{x:0,y:1,z:8},{x:5,y:1,z:20}];
+const env=[field("f98100001","Range",{variant:2}), field("f98100002","Road",{points:p,lanes:4,surface:1}),
+  field("f98100003","Water",{width:5000,color:"#aadd77"}),field("f98100004","Blaze",{damage:false}),
+  field("f98100005","Nature",{variant:11}),field("f98100006","Roadside",{variant:6,light:false})];
+fx.handle(sam,{t:"fx_place",items:env});
+assert(sent.at(-1)?.items?.length===6 && env.every(e=>store.get(e.id)?.kind===e.kind),"six new kinds persist and replicate together");
+const get = i => JSON.parse(store.get(env[i].id).data);
+assert(get(1).lanes===4 && get(1).points[1].y===1 && get(2).width===60 && get(4).variant===11 && !get(5).light,"placement settings are bounded and retained");
+fx.handle(ann,{t:"fx_hit",id:env[0].id,x:.2,y:.2,side:-1});
+assert(sent.at(-1)?.t==="fx_hit" && sent.at(-1).side===-1,"another player can shoot a practice target");
+const countBefore=sent.length;
+fx.handle(ann,{t:"fx_hit",id:env[0].id,x:2,y:.2});
+fx.handle(ann,{t:"fx_hit",id:env[1].id,x:0,y:0});
+assert(sent.length===countBefore,"out-of-bounds and non-target hits are ignored");
+fx.handle(sam,{t:"fx_update",items:[field(env[3].id,"Blaze",{damage:true})]});
+assert(!get(3).damage && lastError()?.includes("owner"),"builders cannot enable damaging fire");
+fx.handle({...sam,user:world.owner},{t:"fx_update",items:[field(env[3].id,"Blaze",{damage:true})]});
+assert(get(3).damage,"host can enable fire damage");
+fx.handle(ann,{t:"fx_update",items:[field(env[1].id,"Road",{points:p,lanes:2})]});
+assert(get(1).lanes===4,"other users cannot change a road");
+fx.handle(sam,{t:"fx_update",items:[field(env[1].id,"Road",{points:p,lanes:2})]});
+assert(get(1).lanes===2,"owner can edit the road");
+for (const points of [[],p.slice(0,1),Array(49).fill(p[0]),[p[0],p[0]],[p[0],{}]])
+  assert(checkSettings("Road",JSON.stringify({points})).error,"reject malformed road");
 console.log("fx.js: all checks passed");

@@ -120,8 +120,26 @@ export function createVehicles(ctx) {
   }
 
   const pose = (v) => ({ x: v.x, y: v.y, z: v.z, qx: v.qx, qy: v.qy, qz: v.qz, qw: v.qw });
+  // One physical key per motor vehicle, owned by a connection in this world.
+  // No holder means the parked vehicle can hand it out. Do not persist socket IDs.
+  const security = v => ({ holder: v.holder || "", disarmed: v.disarmed ? 1 : 0,
+    alarmMs: Math.max(0, (v.alarmUntil || 0) - Date.now()) });
+  function notifyKeys(world, v) {
+    broadcast(world, { t: "veh_key", id: v.id, ...security(v) });
+  }
+  function alarm(world, v) {
+    if (v.k === BICYCLE || v.disarmed || v.seats[0] || Date.now() < (v.alarmUntil || 0)) return;
+    v.alarmUntil = Date.now() + 8160;
+    notifyKeys(world, v);
+  }
+  function returnKey(world, v) {
+    v.holder = "";
+    v.disarmed = false;
+    v.alarmUntil = 0;
+    notifyKeys(world, v);
+  }
   const summary = (v) => ({ id: v.id, k: v.k, ...pose(v), hp: v.hp, fu: v.fu, e: v.e, l: v.l, sr: v.sr, seats: [...v.seats], owner: v.placedBy || "", paint: v.paint || 0,
-                          dn: [...(v.dents || [])], lk: v.lk ? 1 : 0 });
+                          ...security(v), dn: [...(v.dents || [])], lk: v.lk ? 1 : 0 });
 
   function seated(client) {
     return client?.vehicle ? { id: client.vehicle, seat: client.seat } : null;
@@ -149,13 +167,17 @@ export function createVehicles(ctx) {
     if (seat < 0) return;
     v.seats[seat] = "";
     v.at = Date.now();
-    if (seat === 0) { v.vx = 0; v.vy = 0; v.vz = 0; }
+    if (seat === 0) { v.e = 0; v.vx = 0; v.vy = 0; v.vz = 0; }
+    if (seat === 0 && v.holder === client.id && !mayRide(client, world, v)) returnKey(world, v);
     broadcast(world, { t: "veh_exit", id, seat, pid: client.id, n: client.netId });
   }
 
   function left(client, world) {
     exit(client, world);
-    for (const v of world?.vehicles?.values() || []) if (v.pusher === client.id) v.pusher = null;
+    for (const v of world?.vehicles?.values() || []) {
+      if (v.pusher === client.id) v.pusher = null;
+      if (v.holder === client.id) returnKey(world, v);
+    }
   }
 
   function closed(world) {
@@ -169,41 +191,84 @@ export function createVehicles(ctx) {
   }
 
   // Room for one more: the oldest empty vehicle goes. False when all are in use.
-  function makeRoom(list) {
+  function makeRoom(world, list) {
     if (list.size < VEH_LIMIT) return true;
     let oldest = null;
     for (const v of list.values()) if (!v.placedBy && v.seats.every((s) => !s) && (!oldest || v.at < oldest.at)) oldest = v;
     if (!oldest) return false;
+    // Clear the matching key on all clients before this street slot can
+    // reappear with the same id after streaming. Placed cars never evict.
+    if (oldest.holder || oldest.alarmUntil) returnKey(world, oldest);
     list.delete(oldest.id);
     return true;
   }
 
-  function enter(client, m) {
+  function keyAction(client, world, v, op, reject) {
+    if (v.k === BICYCLE) return reject("This vehicle needs no key.");
+    if (op === "access") {
+      if (v.holder !== client.id) alarm(world, v);
+      return;
+    }
+    if (v.seats[0] || v.e || Math.hypot(v.vx, v.vz) > .5) return reject("Park the vehicle first.");
+    if (op === "take") {
+      if (v.holder && v.holder !== client.id) {
+        alarm(world, v);
+        return reject("Someone else has the key.");
+      }
+      v.holder = client.id;
+    } else if (v.holder !== client.id) return reject("You need the key.");
+    v.at = Date.now();
+    if (op === "return") return returnKey(world, v);
+    v.disarmed = op !== "arm";
+    v.alarmUntil = 0;
+    notifyKeys(world, v);
+  }
+
+  // Reuse the same seat, proximity, kind, editing and first-sighting checks
+  // for key requests. Unknown street vehicles have no server pose until seen.
+  function enter(client, m, key = false) {
     const id = idOf(m);
     const world = servers.get(client.room);
-    if (!world) return deny(client, id, "Join a server first.");
-    if (!id) return deny(client, id, "Unknown vehicle.");
+    const reject = msg => key ? send(client.ws, { t: "veh_key", id, msg }) : deny(client, id, msg);
+    if (key && !["take", "return", "arm", "disarm", "access"].includes(m.op)) return reject("Invalid key action.");
+    if (!world) return reject("Join a server first.");
+    if (!id) return reject("Unknown vehicle.");
     const list = stateOf(world);
     const known = list.get(id);
     const k = int(m.k, 0, SEATS.length - 1, -1);
-    if (k < 0 || (known && known.k !== k)) return deny(client, id, "Unknown vehicle.");
-    const seat = int(m.seat, 0, SEATS[k] - 1, -1);
-    if (seat < 0) return deny(client, id, "No such seat.");
-    if (client.vehicle) return deny(client, id, "You are already in a vehicle.");
+    if (k < 0 || (known && known.k !== k)) return reject("Unknown vehicle.");
+    const seat = key ? 0 : int(m.seat, 0, SEATS[k] - 1, -1);
+    if (seat < 0) return reject("No such seat.");
+    if (client.vehicle) return reject("You are already in a vehicle.");
     const at = known || (Number.isFinite(m.x) && Number.isFinite(m.y) && Number.isFinite(m.z)
       ? { x: clamp(m.x, -5000, 5000), y: clamp(m.y, -5000, 5000), z: clamp(m.z, -5000, 5000) } : null);
-    if (!at) return deny(client, id, "Unknown vehicle.");
-    if (known && known.seats[seat]) return deny(client, id, "That seat is taken.");
-    if (known && !mayRide(client, world, known)) return deny(client, id, "This vehicle is locked.");
+    if (!at) return reject("Unknown vehicle.");
+    if (known && known.seats[seat]) return reject("That seat is taken.");
     const me = client.state;
-    if (!me || Math.hypot(me.x - at.x, me.y - at.y, me.z - at.z) > ENTER_RANGE) return deny(client, id, "You are too far away.");
+    if (!me || Math.hypot(me.x - at.x, me.y - at.y, me.z - at.z) > ENTER_RANGE) return reject("You are too far away.");
+    if (known && !mayRide(client, world, known)) {
+      alarm(world, known);
+      return reject("This vehicle is locked.");
+    }
+    if (key && known && placed?.lockedFor?.(world, id, client)) return reject("Someone is editing this vehicle.");
+    if (key && (k === BICYCLE || (!known && m.op !== "take" && m.op !== "access"))) return reject("No key available.");
     let v = known;
     if (!v) {
-      if (!makeRoom(list)) return deny(client, id, "There are too many vehicles in this server.");
+      if (!makeRoom(world, list)) return reject("There are too many vehicles in this server.");
       const half = (pick(m.ry, -100000, 100000, 0) * Math.PI) / 360;
       v = { id, k, x: r3(at.x), y: r3(at.y), z: r3(at.z), qx: 0, qy: r4(Math.sin(half)), qz: 0, qw: r4(Math.cos(half)),
             vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0, seats: Array(SEATS[k]).fill(""), at: Date.now(), movedAt: 0, pusher: null, pushAt: 0 };
       list.set(id, v);
+    }
+    if (key) return keyAction(client, world, v, m.op, reject);
+    if (v.k !== BICYCLE && v.holder !== client.id) {
+      alarm(world, v);
+      if (seat === 0) return reject("You need this vehicle's key to drive.");
+    }
+    if (seat === 0 && v.k !== BICYCLE && !v.disarmed) {
+      v.disarmed = true;
+      v.alarmUntil = 0;
+      notifyKeys(world, v);
     }
     v.seats[seat] = client.id;
     v.at = Date.now();
@@ -228,6 +293,7 @@ export function createVehicles(ctx) {
     if (!client.vehicle) return push(client, world, m, client.state);
     const v = world.vehicles?.get(client.vehicle);
     if (!v || v.seats[0] !== client.id) return;   // passengers neither drive nor push
+    if (v.k !== BICYCLE && v.holder !== client.id) return;
     if (m.id !== client.vehicle) return push(client, world, m, v);
     if (!move(client, v, m, false)) return;
     v.hp = r3(Math.min(v.hp, pick(m.hp, 0, 100, v.hp)));
@@ -250,7 +316,7 @@ export function createVehicles(ctx) {
       const k = int(m.k, 0, SEATS.length - 1, -1);
       if (k < 0 || !Number.isFinite(m.x) || !Number.isFinite(m.y) || !Number.isFinite(m.z)) return;
       const x = clamp(m.x, -5000, 5000), y = clamp(m.y, -5000, 5000), z = clamp(m.z, -5000, 5000);
-      if (Math.hypot(me.x - x, me.y - y, me.z - z) > PUSH_RANGE || !makeRoom(list)) return;
+      if (Math.hypot(me.x - x, me.y - y, me.z - z) > PUSH_RANGE || !makeRoom(world, list)) return;
       const q = quat(m, { qx: 0, qy: 0, qz: 0, qw: 1 });
       v = { id, k, x: r3(x), y: r3(y), z: r3(z), ...q, vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0,
             seats: Array(SEATS[k]).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0 };
@@ -395,7 +461,7 @@ export function createVehicles(ctx) {
     const all = [...list.values()].filter((v) => v.placedBy);
     if (all.filter((v) => v.placedBy === ownerOf(client)).length >= PLACE_LIMIT) return deny(client, id, `You can have ${PLACE_LIMIT} placed vehicles.`);
     if (all.length >= PLACE_SERVER) return deny(client, id, "This server has too many placed vehicles.");
-    if (!makeRoom(list)) return deny(client, id, "This server has too many vehicles.");
+    if (!makeRoom(world, list)) return deny(client, id, "This server has too many vehicles.");
     const now = Date.now();
     const paint = int(m.paint, 0, 99999, 0);
     const v = { id, k, ...at, ...quat(m, { qx: 0, qy: 0, qz: 0, qw: 1 }), vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0,
@@ -464,6 +530,7 @@ export function createVehicles(ctx) {
     const now = Date.now();
     if (now - (v.dentAt || 0) < DENT_MS) return;
     v.dentAt = now;
+    alarm(world, v);
     const d = [r3(clamp(m.x, -6, 6)), r3(clamp(m.y, -6, 6)), r3(clamp(m.z, -6, 6)), r3(clamp(m.d, 0, 1))];
     v.dents = [...(v.dents || []), ...d].slice(-DENT_MAX * 4);
     broadcast(world, { t: "veh_dent", id: v.id, x: d[0], y: d[1], z: d[2], d: d[3], pid: client.id }, client);
@@ -479,6 +546,10 @@ export function createVehicles(ctx) {
     const on = m.on ? 1 : 0;
     if ((v.lk ? 1 : 0) === on) return;
     v.lk = on;
+    if (on && v.holder && !v.seats[0]) {
+      const holder = world.players?.get(v.holder);
+      if (!holder || !mayRide(holder, world, v)) returnKey(world, v);
+    }
     keep(client, world, v);
     broadcast(world, { t: "veh_lock", id, on });
   }
@@ -487,6 +558,7 @@ export function createVehicles(ctx) {
   // also frees the seat, but the hp message still goes on to play.js.
   function handle(client, m) {
     switch (m.t) {
+      case "veh_key": enter(client, m, true); return true;
       case "veh_enter": enter(client, m); return true;
       case "veh_exit": leave(client, m); return true;
       case "veh": drive(client, m); return true;
@@ -506,5 +578,20 @@ export function createVehicles(ctx) {
     return false;
   }
 
-  return { handle, entered, left, closed, seated };
+  // Called only through play.js after verifying the player's inventory ledger.
+  function repairFromKit(client, id) {
+    const world = servers.get(client.room);
+    const v = parked(world, { id });
+    if (!v || v.k === BICYCLE || client.vehicle || v.e || v.seats.some(Boolean) ||
+        v.hp >= 100 || !near(client.state, v, REPAIR_RANGE) || !mayRide(client, world, v) ||
+        Math.hypot(v.vx, v.vy, v.vz) > .5 || placed?.lockedFor?.(world, id, client)) return false;
+    const now = Date.now();
+    if (now - (client.repairAt || 0) < REPAIR_MS) return false;
+    client.repairAt = now;
+    v.hp = 100;
+    v.dents = [];
+    changed(world, client, v, { kit: 1, fix: 1 });
+    return true;
+  }
+  return { handle, entered, left, closed, seated, repairFromKit };
 }
