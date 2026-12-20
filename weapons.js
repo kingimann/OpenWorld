@@ -52,11 +52,15 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     const w = m.w ? weapon(String(m.w)) : null;
     if (m.w && !w) return ac.malformed(client, "unknown weapon drawn");
     const aim = !!w && m.aim === true;
+    // Four two-bit visual selections. Neither these nor the replay
+    // pattern below enter damage, cadence or ammo accounting.
+    const mods = w && ["pistol", "rifle", "shotgun"].includes(w.kind) &&
+      Number.isInteger(m.mods) && m.mods >= 0 && m.mods <= 255 ? m.mods : 0;
     const before = client.arm;
-    client.arm = w ? { id: w.id, aim, at: Date.now() } : null;
+    client.arm = w ? { id: w.id, aim, mods, at: Date.now() } : null;
     if (before?.id !== client.arm?.id) client.shot = null;
-    if (before?.id === client.arm?.id && before?.aim === client.arm?.aim) return;
-    broadcast(world, { t: "arm", id: client.id, w: w ? w.id : "", aim }, client);
+    if (before?.id === client.arm?.id && before?.aim === client.arm?.aim && before?.mods === client.arm?.mods) return;
+    broadcast(world, { t: "arm", id: client.id, w: w ? w.id : "", aim, mods }, client);
   }
 
   // Fire rate: never sooner than RATE_SLACK of the interval after the last
@@ -81,7 +85,10 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     let dx = num(m.dx, 1), dy = num(m.dy, 1), dz = num(m.dz, 1);
     const len = Math.hypot(dx, dy, dz) || 1;
     dx /= len; dy /= len; dz /= len;
-    broadcast(world, { t: "shot", id: client.id, w: w.id, ...o, dx: round(dx), dy: round(dy), dz: round(dz) }, client);
+    const seed = Number.isInteger(m.seed) && m.seed > 0 && m.seed < 2147483647 ? m.seed : 0;
+    const cone = seed ? Math.max(0, num(m.cone, 24)) : 0;
+    const unit = v => Math.round(v * 1e6) / 1e6;
+    broadcast(world, { t: "shot", id: client.id, w: w.id, ...o, dx: unit(dx), dy: unit(dy), dz: unit(dz), seed, cone }, client);
   }
 
   /**
@@ -117,7 +124,7 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
 
   // Everyone's drawn weapon for a player who just arrived.
   function entered(client, world) {
-    const list = [...world.players.values()].filter((c) => c !== client && c.arm).map((c) => ({ id: c.id, w: c.arm.id, aim: c.arm.aim }));
+    const list = [...world.players.values()].filter((c) => c !== client && c.arm).map((c) => ({ id: c.id, w: c.arm.id, aim: c.arm.aim, mods: c.arm.mods || 0 }));
     if (list.length) send(client.ws, { t: "arms", list });
   }
 

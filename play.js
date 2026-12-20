@@ -858,7 +858,7 @@ export function createPlay(ctx) {
   // Item totals in a saved pack: { id: count }. Worn clothes count once each.
   function packCounts(data) {
     const counts = {};
-    const add = (id, n) => { if (Number.isInteger(id) && id > 0 && id < 64 && Number.isInteger(n) && n > 0) counts[id] = (counts[id] || 0) + Math.min(n, 999); };
+    const add = (id, n) => { if (Number.isInteger(id) && id > 0 && id <= 64 && Number.isInteger(n) && n > 0) counts[id] = (counts[id] || 0) + Math.min(n, 999); };
     const hashed = (list, max) => (odhash.current() && Array.isArray(list) && list.length ? list.slice(0, max).map(odhash.savedItem) : null);
     const ids = hashed(data?.hi, 200) ?? (Array.isArray(data?.ids) ? data.ids.slice(0, 200) : []);
     const amounts = Array.isArray(data?.amounts) ? data.amounts : [];
