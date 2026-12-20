@@ -146,7 +146,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), roadLayouts: 7, ...community.health() }));
+                             content: odhash.info(), roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });

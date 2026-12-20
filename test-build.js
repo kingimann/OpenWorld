@@ -6,10 +6,71 @@
 import { spawn } from "node:child_process";
 import http from "node:http";
 import WebSocket from "ws";
+import { createBuild, KINDS } from "./build.js";
 
 const procs = [];
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); for (const p of procs) p.kill("SIGKILL"); process.exit(1); } console.log("ok  ", msg); };
 const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+// Deterministic paid ledger, including partial damage older than the repair cooldown.
+{
+  const w = { owner: "a", placedLoaded: true };
+  const c = { user: "a", room: "test", id: 1, ws: {}, state: { x: 0, y: 0, z: 0 } };
+  const store = new Map(), wallet = { 4: 20, 5: 20, 9: 0 }, direct = [], events = [];
+  let free = false;
+  const placed = {
+    list: () => [...store.values()], get: (_, id) => store.get(id),
+    put: (_, r) => { store.set(r.id, r); return r; }, drop: (_, id) => store.delete(id),
+    setState: (_, id, state) => { store.get(id).state = state; },
+    meta: (_, key) => key === "build.free" ? free : undefined,
+  };
+  const ac = {
+    spend: (_, id, n) => { if (!(wallet[id] >= n)) return false; wallet[id] -= n; return true; },
+    gained: (_, id, n) => { wallet[id] += n; },
+  };
+  const build = createBuild({ servers: new Map([["test", w]]), placed, ac, rank: () => 0,
+    send: (ws, m) => { if (ws === c.ws) direct.push(m); }, broadcast: (_, m) => events.push(m) });
+  function request(m) { direct.length = events.length = 0; build.handle(c, m); return direct[0] || {}; }
+  const place = (grade, kind = "Half wall") => request({ t: "build_place", kind, grade, r: 17 });
+  const funds = () => [wallet[4], wallet[5], wallet[9]].join();
+  assert([["Half wall",225,2],["Low wall",150,1],["Wide window",275,3],["Archway",325,3],["Railing",175,2],["Ramp",300,4]]
+    .every(([name,hp,n]) => KINDS[name].slot === (name === "Ramp" ? "stairs" : "edge") &&
+      KINDS[name].hp === hp && KINDS[name].cost.join() === "4," + n), "all six modules have the expected slot, HP and cost");
+  assert(place(4).t === "build_error" && place(1, "Storage box").t === "build_error" && store.size === 0,
+    "unknown grades and non-structural grades do not place");
+  assert(place(3).t === "build_error" && funds() === "20,20,0" && store.size === 0 && !events.length,
+    "insufficient twine rolls back a graded placement including the base cost");
+  const receipt = place(1);
+  const id = events[0].piece.id;
+  const health = () => JSON.parse(store.get(id).state).hp;
+  const grade = (grade) => request({ t: "build_grade", id, grade });
+  assert(receipt.t === "build_graded" && receipt.fromGrade === 0 && receipt.grade === 1 && direct.length === 1 &&
+    events.length === 1 && events[0].ref === 17 && funds() === "18,17,0" && health() === 450,
+    "stone placement retains base ref and bills only its owner for the additional materials");
+  assert(grade(3).t === "build_error" && funds() === "18,17,0" && health() === 450 && !events.length,
+    "failed upgrade leaves the old piece and ledger intact");
+  wallet[9] = 3;
+  store.get(id).state = JSON.stringify({ hp: 227, hurtAt: Date.now() - 31000 });
+  const delta = grade(3);
+  assert(delta.t === "build_graded" && delta.fromGrade === 1 && delta.grade === 3 && funds() === "16,13,0" &&
+    health() === 454 && events.length === 1 && events[0].ref === 0 && events[0].piece.id === id,
+    "stone to reinforced charges only the two intervening tiers and preserves fractional health");
+  assert(grade(0).t === "build_error" && health() === 454 && funds() === "16,13,0", "paid tier downgrades are refused");
+  const fixed = request({ t: "build_repair", id });
+  assert(fixed.t === "build_repaired" && fixed.wood === 2 && health() === 900 && funds() === "14,13,0",
+    "repair cost and full health use the new maximum");
+  free = true;
+  store.get(id).state = '{"hp":453}';
+  grade(2);
+  assert(health() === 339 && !direct.length, "free downgrades round health down without payment");
+  store.get(id).state = '{"hp":1}';
+  grade(0);
+  assert(health() === 1 && !Object.hasOwn(JSON.parse(store.get(id).data), "grade"), "timber keeps at least 1 HP and omits grade");
+  grade(3);
+  free = false;
+  assert(request({ t: "build_remove", id }).t === "build_refund" && funds() === "15,13,0",
+    "removal refunds half the base wood only, never upgrade materials");
+}
 
 // ---- Stand-in Supabase: Sam and Ann (players), Mo (moderator) ----
 // (Guests are refused like in scripts.js; the test login "guest:x" is a plain player.)
@@ -113,6 +174,17 @@ assert(/^b[0-9a-z]+$/.test(found.piece.id) && found.piece.ownerName === "Sam" &&
 const mine = await piece(sam, "Foundation");
 assert(mine.ref === 2, "the builder gets their reference back (so the game takes the materials then)");
 
+ann.say({ t: "build_grade", id: mine.piece.id, grade: 1 });
+assert(/authorized/.test((await err(ann)).msg), "a visitor cannot change the owner's foundation grade");
+sam.say({ t: "build_grade", id: mine.piece.id, grade: 1.5 });
+assert(/Unknown building grade/.test((await err(sam)).msg), "grades must be discrete tiers");
+sam.say({ t: "build_grade", id: mine.piece.id, grade: 3 });
+for (const peer of [sam, ann]) {
+  const updated = await piece(peer, "Foundation");
+  assert(updated.piece.id === mine.piece.id && updated.ref === 0 && JSON.parse(updated.piece.data).grade === 3 &&
+    JSON.parse(updated.piece.state).hp === 2000, "both players see the reinforced foundation in place");
+}
+
 sam.say({ t: "build_place", kind: "Foundation", x: 2.1, y: 0.3, z: 2, ry: 0 });
 assert(/already there/.test((await err(sam)).msg), "two pieces can't share a spot");
 sam.say({ t: "build_place", kind: "Wall", x: 200, y: 0.3, z: 2, ry: 0 });
@@ -122,8 +194,16 @@ assert(/doorway/.test((await err(sam)).msg), "a door needs a doorway");
 await pause(1500);   // placing is limited to a few pieces a second
 sam.say({ t: "build_place", kind: "Doorway", x: 2, y: 0.3, z: 3.5, ry: 0 });
 const doorway = (await piece(sam, "Doorway")).piece;
-sam.say({ t: "build_place", kind: "Door", x: 2, y: 0.3, z: 3.5, ry: 0 });
+sam.say({ t: "build_place", kind: "Door", x: 2, y: 0.3, z: 3.5, ry: 0, doorStyle: 6 });
 const door = (await piece(sam, "Door")).piece;
+assert(JSON.parse(door.data).doorStyle === 6, "a glass storefront style survives placement");
+await piece(ann, "Door");
+ann.say({ t: "build_door_style", id: door.id, style: 2 });
+assert(/authorized/.test((await err(ann)).msg), "a visitor cannot restyle someone else's door");
+sam.say({ t: "build_door_style", id: door.id, style: 9 });
+assert(/Unknown door style/.test((await err(sam)).msg), "only known door styles can be applied");
+sam.say({ t: "build_door_style", id: doorway.id, style: 3 });
+assert(/fitted door/.test((await err(sam)).msg), "only a fitted door can be restyled");
 assert(door.x === 2 && door.z === 3.5, "a door goes into an empty doorway");
 
 sam.say({ t: "build_place", kind: "Wall", x: 0.5, y: 0.3, z: 2, ry: 90 });
@@ -131,13 +211,23 @@ const wall = (await piece(sam, "Wall")).piece;
 
 // Without a claim anyone may open the door; Sam's pieces don't take Ann's blows without PvP.
 ann.say({ t: "build_door", id: door.id });
-assert(JSON.parse((await sam.next((m) => m.t === "build_state" && m.id === door.id)).state).open === true, "outside a claim anyone can open a door");
+const opened = JSON.parse((await sam.next((m) => m.t === "build_state" && m.id === door.id)).state);
+assert(opened.open && Math.abs(opened.swing) === 1, "visitors opening an unclaimed door also send its swing side");
+sam.say({ t: "build_door_style", id: door.id, style: 8 });
+for (const peer of [ann, sam]) {
+  const changed = (await piece(peer, "Door")).piece;
+  const state = JSON.parse(changed.state);
+  assert(changed.id === door.id && changed.owner === door.owner && JSON.parse(changed.data).doorStyle === 8 &&
+         state.open && state.swing === opened.swing && state.hp === 250, "style reaches both players without resetting the door");
+}
 ann.say({ t: "build_hit", id: wall.id, k: 2 });
 assert(await sam.none((m) => m.t === "build_state" && m.id === wall.id), "others' pieces take no damage while PvP is off");
 sam.say({ t: "build_hit", id: wall.id, k: 2 });
 assert(JSON.parse((await ann.next((m) => m.t === "build_state" && m.id === wall.id)).state).hp === 375, "the owner's hatchet blow takes 25 off their wall");
 sam.say({ t: "build_repair", id: wall.id });
 assert(/moments ago/.test((await err(sam)).msg), "a piece can't be repaired right after a hit");
+sam.say({ t: "build_grade", id: wall.id, grade: 3 });
+assert(/moments ago/.test((await err(sam)).msg), "grading cannot bypass the repair cooldown");
 // Weapons from the weapon slots (weapon-table.js): melee by its pieces factor, shots never.
 await pause(500);
 sam.say({ t: "arm", w: "90b8b1764e0eb970" });   // weapons.js only takes hits from the drawn weapon
@@ -205,6 +295,8 @@ assert((await ann.next((m) => m.t === "build_gone" && m.id === doorway.id)).id =
 // Create mode edit lock: while Sam has the wall selected, even staff can't remove it.
 sam.say({ t: "placed_lock", id: wall.id, on: true });
 await ann.next((m) => m.t === "placed_locked" && m.id === wall.id);
+mo.say({ t: "build_grade", id: wall.id, grade: 1 });
+assert(/editing/.test((await err(mo)).msg), "edit locks prevent competing grade changes");
 mo.say({ t: "build_remove", id: wall.id });
 assert(/editing/.test((await err(mo)).msg), "a piece someone has selected in Create mode can't be removed by others");
 sam.say({ t: "placed_lock", id: wall.id, on: false });
@@ -226,6 +318,8 @@ sam2.say({ t: "create", name: "Sam's base", max: 8, access: "public" });
 await sam2.next((m) => m.t === "welcome");
 sam2.say({ t: "placed_hello" });
 const back = (await sam2.next((m) => m.t === "placed_world")).items.filter((r) => r.cat === "build");
+assert(back.some((r) => r.id === mine.piece.id && JSON.parse(r.data).grade === 3 && JSON.parse(r.state).hp === 2000),
+       "grade and scaled health survive a server restart");
 assert(back.length === 4 && back.some((r) => r.kind === "Claim post" && JSON.parse(r.data).auth.length === 1), "after a restart the base comes back with its claim");
 sam2.say({ t: "build_hello" });
 assert((await sam2.next((m) => m.t === "build_rules")).free === true, "and so does the free building setting");

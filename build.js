@@ -14,7 +14,8 @@
 //     doors only in empty doorways;
 //   - costs: unless the server is set to free building, each piece costs
 //     materials, taken through the anti-cheat item ledger (the game takes
-//     them from the pack when the piece appears); removing gives half back;
+//     them from the pack when the piece appears). A grade charges the steps
+//     above the current tier. Removing returns half the base materials only;
 //   - damage: blows (punch/kick/hatchet, the same HIT_DAMAGE as players) on
 //     your own pieces, or anyone's when the server has PvP on. Melee weapons
 //     (k 10 with w, weapon-table.js) deal their damage times the weapon's
@@ -28,9 +29,9 @@
 // they are saved to Supabase and sent with every placed_world snapshot.
 //
 // Messages (game -> server): build_hello, build_place, build_remove,
-// build_repair, build_door, build_auth, build_hit, build_box, build_free.
+// build_repair, build_grade, build_door, build_door_style, build_auth, build_hit, build_box, build_free.
 // (server -> game): build_rules, build_piece, build_gone, build_state,
-// build_refund, build_repaired, build_error.
+// build_refund, build_repaired, build_graded, build_error.
 
 const FIREWOOD = 4, STONE = 5, TWINE = 9;
 // Keep in step with StudioBase.Kinds in Assets/Studio/Base/StudioBase.cs.
@@ -39,6 +40,12 @@ export const KINDS = {
   "Wall": { slot: "edge", hp: 400, cost: [FIREWOOD, 3] },
   "Doorway": { slot: "edge", hp: 350, cost: [FIREWOOD, 3] },
   "Window": { slot: "edge", hp: 300, cost: [FIREWOOD, 3] },
+  "Half wall": { slot: "edge", hp: 225, cost: [FIREWOOD, 2] },
+  "Low wall": { slot: "edge", hp: 150, cost: [FIREWOOD, 1] },
+  "Wide window": { slot: "edge", hp: 275, cost: [FIREWOOD, 3] },
+  "Archway": { slot: "edge", hp: 325, cost: [FIREWOOD, 3] },
+  "Railing": { slot: "edge", hp: 175, cost: [FIREWOOD, 2] },
+  "Ramp": { slot: "stairs", hp: 300, cost: [FIREWOOD, 4] },
   "Door": { slot: "door", hp: 250, cost: [FIREWOOD, 2, TWINE, 1] },
   "Floor": { slot: "cell", hp: 300, cost: [FIREWOOD, 3] },
   "Stairs": { slot: "stairs", hp: 300, cost: [FIREWOOD, 4] },
@@ -47,6 +54,21 @@ export const KINDS = {
   "Large box": { slot: "free", hp: 220, cost: [FIREWOOD, 6, TWINE, 1], box: 8 * 6 },
   "Claim post": { slot: "free", hp: 300, cost: [FIREWOOD, 2, STONE, 2] },
 };
+// Timber, stone, sheet metal, reinforced. Each step adds to the earlier steps.
+const GRADE_STEPS = [[], [STONE, 3], [FIREWOOD, 2, TWINE, 1], [STONE, 4, TWINE, 2]];
+const structural = (def) => def?.slot === "cell" || def?.slot === "edge" || def?.slot === "stairs";
+const validGrade = (grade) => Number.isInteger(grade) && grade >= 0 && grade < GRADE_STEPS.length;
+const maxHp = (def, grade) => (def?.hp ?? 100) * (1 + grade);
+
+// Merge all charges, including placement if applicable, for one rollback-safe pay().
+function gradeCost(fromGrade, grade, base = []) {
+  const totals = new Map();
+  for (const cost of [base, ...GRADE_STEPS.slice(fromGrade + 1, grade + 1)]) {
+    for (let i = 0; i < cost.length; i += 2) totals.set(cost[i], (totals.get(cost[i]) || 0) + cost[i + 1]);
+  }
+  return [...totals].flat();
+}
+
 const HIT_DAMAGE = [8, 12, 25];   // punch, kick, hatchet (play.js)
 export const CLAIM_RADIUS = 25;
 const LIMITS = {
@@ -85,8 +107,13 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   const pieces = (world) => placed.list(world, "build");
   const free = (world) => { const v = placed.meta(world, "build.free"); return v === undefined ? FREE_DEFAULT : v === true; };
   const everyone = (world) => placed.meta(world, "scripts.everyone") !== false;   // the scripts switch (scripts.js)
-  const stateOf = (r) => { const s = parse(r.state, {}); if (!Number.isInteger(s.hp)) s.hp = KINDS[r.kind]?.hp ?? 100; return s; };
   const dataOf = (r) => parse(r.data, {});
+  const gradeOf = (r) => structural(KINDS[r.kind]) ? int(dataOf(r).grade, 0, GRADE_STEPS.length - 1, 0) : 0;
+  const stateOf = (r) => {
+    const s = parse(r.state, {});
+    if (!Number.isInteger(s.hp)) s.hp = maxHp(KINDS[r.kind], gradeOf(r));
+    return s;
+  };
   const flat = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
   const centre = (r) => ({ x: r.x, y: r.y + (KINDS[r.kind]?.slot === "free" ? 0.5 : 1.4), z: r.z });
@@ -170,6 +197,9 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const def = KINDS[kind];
     if (!canBuild(c, world)) return error(c, c.guest ? "Guests can't build. Create an account to build." : world.official ? "Only staff can build on this server." : "Only the server owner can build here.");
     if (!allowed(c, "place", 4, 8)) return error(c, "Slow down a little.");
+    const grade = m.grade === undefined ? 0 : m.grade;
+    if (!validGrade(grade)) return error(c, "Unknown building grade.");
+    if (grade && !structural(def)) return error(c, "Only structural pieces have grades.");
     const at = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
     if (c.state && dist(at, c.state) > LIMITS.reach) return error(c, "Too far away.");
     const all = pieces(world);
@@ -181,12 +211,15 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const sameSpot = (r) => KINDS[r.kind]?.slot === def.slot && dist(r, at) < 0.3;
     if (def.slot !== "free" && all.some(sameSpot)) return error(c, "Something is already there.");
     if (def.slot === "door" && !all.some((r) => r.kind === "Doorway" && dist(r, at) < 0.3)) return error(c, "Doors go in a doorway.");
-    if (!pay(c, world, def.cost)) return error(c, "You don't have the materials for that.");
+    if (!pay(c, world, grade ? gradeCost(0, grade, def.cost) : def.cost)) return error(c, "You don't have the materials for that.");
     const id = "b" + Date.now().toString(36) + (seq++ % 1296).toString(36).padStart(2, "0");
-    const data = kind === "Claim post" ? JSON.stringify({ auth: [c.user], names: [c.name || ""] }) : "";
+    const data = kind === "Claim post" ? JSON.stringify({ auth: [c.user], names: [c.name || ""] })
+      : kind === "Door" && validDoorStyle(m.doorStyle) ? JSON.stringify({ doorStyle: m.doorStyle })
+      : grade ? JSON.stringify({ grade }) : "";
     const r = placed.put(world, { id, cat: "build", kind, owner: c.user, ownerName: c.name || "", label: kind, ...at,
-                                  ry: round(((num(m.ry, 1e6) % 360) + 360) % 360), data, state: JSON.stringify({ hp: def.hp }) });
+                                  ry: round(((num(m.ry, 1e6) % 360) + 360) % 360), data, state: JSON.stringify({ hp: maxHp(def, grade) }) });
     broadcast(world, { t: "build_piece", piece: wire(r), by: c.id, ref: int(m.r, 0, 1e9, 0) });
+    if (grade && !free(world)) send(c.ws, { t: "build_graded", fromGrade: 0, grade });
   }
 
   function remove(c, world, m) {
@@ -209,7 +242,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (!mayEdit(c, world, r)) return error(c, "Only players authorized here can repair this.");
     if (busy(c, world, r)) return;
     if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
-    const s = stateOf(r), max = KINDS[r.kind].hp;
+    const s = stateOf(r), max = maxHp(KINDS[r.kind], gradeOf(r));
     if (s.hp >= max) return;
     if (Date.now() - (s.hurtAt || 0) < LIMITS.repairWaitMs) return error(c, "It was damaged moments ago. Repair it in a little while.");
     const wood = free(world) ? 0 : Math.ceil(4 * (1 - s.hp / max));
@@ -219,14 +252,60 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (wood) send(c.ws, { t: "build_repaired", wood });
   }
 
+  function changeGrade(c, world, m) {
+    if (!allowed(c, "grade", 4, 8)) return error(c, "Slow down a little.");
+    if (!canBuild(c, world)) return error(c, "You can't build here.");
+    const r = placed.get(world, String(m.id || ""));
+    if (!r || r.cat !== "build" || !structural(KINDS[r.kind])) return error(c, "Only structural pieces have grades.");
+    const grade = m.grade;
+    if (!validGrade(grade)) return error(c, "Unknown building grade.");
+    if (!mayEdit(c, world, r)) return error(c, "Only authorized builders can change this piece.");
+    if (busy(c, world, r)) return;
+    if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
+    const fromGrade = gradeOf(r), paid = !free(world);
+    if (grade === fromGrade) return;
+    if (paid && grade < fromGrade) return error(c, "Lower grades require free building.");
+    const s = stateOf(r), def = KINDS[r.kind];
+    if (Date.now() - (s.hurtAt || 0) < LIMITS.repairWaitMs) return error(c, "It was damaged moments ago. Try again in a little while.");
+    const oldMax = maxHp(def, fromGrade), newMax = maxHp(def, grade);
+    s.hp = Math.max(1, Math.floor(Math.min(s.hp, oldMax) * newMax / oldMax));
+    const data = { ...dataOf(r) };
+    if (grade) data.grade = grade;
+    else delete data.grade;
+    if (paid && !pay(c, world, gradeCost(fromGrade, grade))) return error(c, "You don't have the materials for that.");
+    const next = placed.put(world, { ...r, data: JSON.stringify(data), state: JSON.stringify(s) });
+    broadcast(world, { t: "build_piece", piece: wire(next), by: c.id, ref: 0 });
+    if (paid) send(c.ws, { t: "build_graded", fromGrade, grade });
+  }
+
+  // Zero or absent on legacy records keeps the original barn style.
+  const validDoorStyle = (style) => Number.isInteger(style) && style >= 1 && style <= 8;
+  function doorStyle(c, world, m) {
+    const r = placed.get(world, String(m.id || ""));
+    if (!r || r.cat !== "build" || r.kind !== "Door") return error(c, "Select a fitted door.");
+    if (!validDoorStyle(m.style)) return error(c, "Unknown door style.");
+    if (!mayEdit(c, world, r)) return error(c, "Only authorized builders can change this door.");
+    if (busy(c, world, r)) return;
+    if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
+    if (!allowed(c, "doorStyle", 4, 8)) return error(c, "Slow down a little.");
+    const data = { ...dataOf(r), doorStyle: m.style };
+    const next = placed.put(world, { ...r, data: JSON.stringify(data) });
+    broadcast(world, { t: "build_piece", piece: wire(next), by: c.id, ref: 0 });
+  }
+
   function door(c, world, m) {
     const r = placed.get(world, String(m.id || ""));
-    if (!r || r.kind !== "Door") return;
+    if (!r || r.cat !== "build" || r.kind !== "Door") return;
     if (c.state && dist(centre(r), c.state) > LIMITS.useReach) return;
     if (!allowed(c, "door", 4, 6)) return;
     if (!mayUse(c, world, r)) return error(c, "Locked.");
     const s = stateOf(r);
     s.open = !s.open;
+    if (s.open) {
+      const yaw = (r.ry || 0) * Math.PI / 180;
+      const p = c.state || r;
+      s.swing = (p.x - r.x) * Math.sin(yaw) + (p.z - r.z) * Math.cos(yaw) > 0 ? -1 : 1;
+    }
     setState(world, r, s);
   }
 
@@ -322,6 +401,8 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       case "build_place": place(c, world, m); return true;
       case "build_remove": remove(c, world, m); return true;
       case "build_repair": repair(c, world, m); return true;
+      case "build_grade": changeGrade(c, world, m); return true;
+      case "build_door_style": doorStyle(c, world, m); return true;
       case "build_door": door(c, world, m); return true;
       case "build_auth": auth(c, world, m); return true;
       case "build_hit": hit(c, world, m); return true;
