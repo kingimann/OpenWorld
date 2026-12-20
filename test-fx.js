@@ -151,4 +151,54 @@ fx.handle(sam,{t:"fx_update",items:[field(env[1].id,"Road",{points:p,lanes:2})]}
 assert(get(1).lanes===2,"owner can edit the road");
 for (const points of [[],p.slice(0,1),Array(49).fill(p[0]),[p[0],p[0]],[p[0],{}]])
   assert(checkSettings("Road",JSON.stringify({points})).error,"reject malformed road");
+
+// Old saves and clients omit variant. Every new style should survive placement,
+// owner edits and the exact JSON delivered to the other client.
+assert(get(1).variant===0 && get(1).shoulder===.45, "legacy roads default to the original style");
+const road = data => checkSettings("Road",JSON.stringify({points:p,...data}));
+const styles=Array.from({length:7},(_,variant)=>field("fa0bad00"+variant,"Road",
+    {variant,points:p,width:16,lanes:4,shoulder:3.5,lines:false}));
+reset();
+fx.handle(sam,{t:"fx_place",items:styles});
+const reply=sent.at(-1);
+assert(reply?.t==="fx_put" && reply.items.length===styles.length && styles.every(({id},i)=>{
+  const saved=store.get(id)?.data;
+  if(!saved || reply.items.find(it=>it.id===id)?.data!==saved)return false;
+  const s=JSON.parse(saved);
+  return s.variant===i && s.shoulder===3.5 && s.width===16 && !s.lines && s.lanes===4;
+}),"all seven road variants and full-width shoulders persist and replicate");
+fx.handle(sam,{t:"fx_update",items:[field(env[1].id,"Road",{points:p,variant:6,shoulder:3.25})]});
+assert(get(1).variant===6 && get(1).shoulder===3.25 && sent.at(-1).items[0].data===store.get(env[1].id).data,
+       "the owner can upgrade an existing road and broadcast its new style");
+const low=road({variant:-2,shoulder:-1,width:.01}).parsed;
+const high=road({variant:16,shoulder:19,width:40}).parsed;
+assert(low.variant===0 && low.shoulder===0 && low.width===2 && high.variant===6 && high.shoulder===3.5 && high.width===16,
+       "road widths, shoulders and variants are clamped");
+assert(road({variant:"6"}).parsed.variant===0 && road({variant:2.9}).parsed.variant===3,
+       "non-numeric road variants fall back and fractional indices round to a valid variant");
+
+// Unity serializes all fields of FieldSettings. A valid 48-point road can
+// exceed 4 KiB before normalization even though the persisted form is small.
+const detailed=JSON.stringify({
+  name:"Northbound freeway",variant:6,width:16,shoulder:3.5,lanes:4,lines:true,surface:0,
+  parent:"",v:1,thickness:.14,smooth:.72,wind:0,height:1.6,intensity:1,length:8,depth:1.4,
+  wave:.085,speed:1,opacity:.66,radius:.34,reset:2,travel:3,smoke:true,sparks:true,
+  light:true,damage:false,foam:true,ripples:true,color:"#23818C",
+  points:Array.from({length:48},(_,i)=>({
+    x:Math.fround(i-.000012345567),y:Math.fround(-.0000100210321),z:Math.fround(-.00002997543)
+  }))
+});
+const complete=checkSettings("Road",detailed);
+const frame=JSON.stringify({t:"fx_place",items:[{id:"f012abcde",kind:"Road",data:detailed,x:1,y:0,z:1}]});
+assert(detailed.length>4096 && Buffer.byteLength(frame)<16384 && complete.parsed?.points.length===48 &&
+       complete.parsed.points[47].x===47 && complete.data.length<4096 &&
+       checkSettings("Road",complete.data).data===complete.data,
+       "48 full-precision road points fit one WebSocket message and round-trip in compact form");
+assert(checkSettings("Road",detailed.padEnd(6144)).parsed?.points.length===48 &&
+       checkSettings("Road",detailed.padEnd(6145)).error && checkSettings("Empty","{}".padEnd(4097)).error,
+       "the larger input cap is bounded and exclusive to roads");
+const beforeRoad=store.get(env[1].id).data;
+fx.handle(sam,{t:"fx_update",items:[field(env[1].id,"Road",{points:[...p,{x:513,y:0,z:0}]})]});
+assert(lastError()?.includes("road point") && store.get(env[1].id).data===beforeRoad,
+       "an out-of-bounds edit leaves the existing road intact");
 console.log("fx.js: all checks passed");
