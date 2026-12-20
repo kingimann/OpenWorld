@@ -24,6 +24,18 @@ export const WEAPONS = [
   { legacy: 25, name: "weapon/wren_pistol",     id: "4013a010fe11cbc5", kind: "pistol",  damage: 16, range: 60,   interval: 200, ammo: 18 },
   { legacy: 26, name: "weapon/harrow_carbine",  id: "0d95de6c4430d561", kind: "rifle",   damage: 14, range: 120,  interval: 110, ammo: 19 },
   { legacy: 27, name: "weapon/breaker_shotgun", id: "089e5750c3742112", kind: "shotgun", damage: 7,  range: 32,   interval: 850, ammo: 20, pellets: 8 },
+  { legacy: 53, name: "weapon/finch_compact", id: "26fc0aca21450879", kind: "pistol", damage: 13, range: 43, interval: 155, ammo: 18, pellets: 1 },
+  { legacy: 54, name: "weapon/regent_service_pistol", id: "b1a87e586e7c3d46", kind: "pistol", damage: 20, range: 67, interval: 264, ammo: 18, pellets: 1 },
+  { legacy: 55, name: "weapon/kite_sport_pistol", id: "9735106bd7431e46", kind: "pistol", damage: 17, range: 81, interval: 204, ammo: 18, pellets: 1 },
+  { legacy: 56, name: "weapon/shade_tactical_pistol", id: "742f7b2137ea9e3f", kind: "pistol", damage: 15, range: 58, interval: 118, ammo: 18, pellets: 1 },
+  { legacy: 57, name: "weapon/lynx_pdw", id: "d870909ab9880ffe", kind: "rifle", damage: 11, range: 72, interval: 82, ammo: 19, pellets: 1 },
+  { legacy: 58, name: "weapon/timber_scout_rifle", id: "a6b7ff832385ae43", kind: "rifle", damage: 31, range: 155, interval: 530, ammo: 19, pellets: 1 },
+  { legacy: 59, name: "weapon/kestrel_assault_rifle", id: "d9acc5f7a4155e2c", kind: "rifle", damage: 16, range: 132, interval: 130, ammo: 19, pellets: 1 },
+  { legacy: 60, name: "weapon/sentinel_marksman_rifle", id: "30c2426e735fd6cd", kind: "rifle", damage: 41, range: 205, interval: 775, ammo: 19, pellets: 1 },
+  { legacy: 61, name: "weapon/drift_patrol_rifle", id: "320a2771d0ea017a", kind: "rifle", damage: 18, range: 112, interval: 172, ammo: 19, pellets: 1 },
+  { legacy: 62, name: "weapon/rook_short_shotgun", id: "0562df84943a25bf", kind: "shotgun", damage: 6, range: 23, interval: 690, ammo: 20, pellets: 9 },
+  { legacy: 63, name: "weapon/mariner_shotgun", id: "1ce743c96fee7297", kind: "shotgun", damage: 8, range: 45, interval: 950, ammo: 20, pellets: 7 },
+  { legacy: 64, name: "weapon/oxide_tactical_shotgun", id: "fc4ebc56b1166b52", kind: "shotgun", damage: 6, range: 34, interval: 495, ammo: 20, pellets: 8 },
 ].map((w) => ({ pellets: 1, pieces: 0, ammo: 0, ...w }));
 
 const BY_ID = new Map(WEAPONS.map((w) => [w.id, w]));
@@ -37,7 +49,7 @@ export const ITEM_MAX = 45;   // 34-39 fish, 40 fishing rod, 41 bait worms (fish
 export const CASH = 45, CASH_STACK = 10_000;
 // 51/52 are single-use medical and repair kits. Do not open the intervening solo IDs.
 export const isKit = (id) => id === 51 || id === 52;
-export const isItem = (id) => isKit(id) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
+export const isItem = (id) => isKit(id) || (Number.isInteger(id) && id >= 53 && id <= 64) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
 
 /** Shotgun pellets lose force with distance: full to 8 m, 40% at full range (StudioWeapons.Falloff). */
 export function falloff(w, metres) {

@@ -4,7 +4,18 @@
 // ground items (odhash.js ids 17-27).
 import { spawn } from "node:child_process";
 import WebSocket from "ws";
-import { generate } from "./odhash.js";
+import { generate, itemId } from "./odhash.js";
+import { WEAPONS, weaponById, isItem } from "./weapon-table.js";
+const extra = WEAPONS.filter(w => w.legacy >= 53);
+assertCatalog();
+function assertCatalog() {
+  if (extra.length !== 12 || new Set(extra.map(w => w.id)).size !== 12) throw Error("duplicate armory ids");
+  for (const w of extra) {
+    if (w.id !== generate(w.name) || weaponById(w.id) !== w || itemId({ id: w.legacy, h: w.id }) !== w.legacy ||
+        itemId({ id: w.legacy + 1, h: w.id }) || w.ammo < 18 || w.ammo > 20) throw Error("catalog mismatch " + w.name);
+  }
+  if ([16,46,47,48,49,50,53.5,65].some(isItem)) throw Error("unexpected inventory id");
+}
 
 const procs = [];
 async function start(port, env) {
@@ -61,20 +72,24 @@ const armed = await ben.next((m) => m.t === "arm");
 assert(armed.id === annId && armed.w === PISTOL && armed.aim === true, "a drawn weapon and its aim reach the others");
 ann.say({ t: "arm", w: "0123456789abcdef" });
 assert(await ben.none((m) => m.t === "arm"), "an unknown weapon is not relayed");
-ann.say({ t: "arm", w: PISTOL, aim: false });
+ann.say({ t: "arm", w: PISTOL, aim: true, mods: 999 });
+assert(await ben.none((m) => m.t === "arm", 160), "out of range attachment bits are ignored");
+ann.say({ t: "arm", w: PISTOL, aim: true, mods: 132 });
+assert((await ben.next(m => m.t === "arm")).mods === 132, "attachment-only change reaches a second player");
+ann.say({ t: "arm", w: PISTOL, aim: false, mods: 132 });
 await ben.next((m) => m.t === "arm" && m.aim === false);
 const cal = await guest("Cal");
 cal.say({ t: "join", server: room.server.id });
 await cal.next((m) => m.t === "welcome");
 const arms = await cal.next((m) => m.t === "arms");
-assert(arms.list.length === 1 && arms.list[0].id === annId && arms.list[0].w === PISTOL, "a player who arrives is told what everyone has drawn");
+assert(arms.list.length === 1 && arms.list[0].id === annId && arms.list[0].w === PISTOL && arms.list[0].mods === 132, "a player who arrives is told what everyone has drawn");
 
 // ---- Shots and fire rate ----
-const shoot = (c, w, dx = 1) => c.say({ t: "shot", w, x: at.x, y: at.y + 1.4, z: at.z, dx, dy: 0, dz: 0 });
+const shoot = (c, w, dx = 1) => c.say({ t: "shot", w, x: at.x, y: at.y + 1.4, z: at.z, dx, dy: 0, dz: 0, seed: 31951, cone: 2.75 });
 shoot(ann, PISTOL);
 shoot(ann, PISTOL);
 const seen = await ben.next((m) => m.t === "shot");
-assert(seen.id === annId && seen.w === PISTOL && seen.dx === 1, "a shot is relayed to the others");
+assert(seen.id === annId && seen.w === PISTOL && seen.dx === 1 && seen.seed === 31951 && seen.cone === 2.75, "a shot is relayed to the others");
 assert(await ben.none((m) => m.t === "shot", 150), "a second pistol shot straight away is refused (fire rate)");
 ann.say({ t: "hit", id: benId, k: 11, w: PISTOL, n: 1 });
 const hurt = await ben.next((m) => m.t === "hurt");
@@ -144,6 +159,16 @@ assert(arrows.item.id === 17 && arrows.item.h === ARROWS && arrows.item.a === 6,
 ann.say({ t: "drop", ref: 8, h: generate("weapon/field_hatchet"), id: 16, a: 1, x: at.x + .5, y: at.y, z: at.z });
 assert(await ben.none((m) => m.t === "item"), "the hatchet is still never a ground item");
 
+for (const gun of extra) {
+  ann.say({t:"arm", w:gun.id, mods:255, aim:true});
+  const note = await ben.next(m => m.t === "arm" && m.w === gun.id);
+  assert(note.mods === 255, "equipped online " + gun.name);
+  await pause(210);
+}
+ben.say({t:"arm", w:extra[4].id, mods:82});
+await ann.next(m => m.t === "arm" && m.w === extra[4].id);
+shoot(ben, extra[4].id, -1);
+assert((await ann.next(m => m.t==="shot" && m.w===extra[4].id)).seed===31951, "new rifle fires in the other direction");
 for (const p of procs) p.kill("SIGKILL");
 console.log("weapons: all checks passed");
 process.exit(0);
