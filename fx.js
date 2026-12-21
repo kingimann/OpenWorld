@@ -82,7 +82,10 @@ export function checkSettings(kind, raw) {
     if (kind === "Blaze") Object.assign(s, {
       height: num(d.height,.2,6,1.6), width: num(d.width,.25,8,1.1), intensity: num(d.intensity,.2,2,1),
       wind: num(d.wind,-1,1,0), color: hex(d.color,"#FF7B24"), smoke: bool(d.smoke,true),
-      sparks: bool(d.sparks,true), light: bool(d.light,true), damage: bool(d.damage,false)
+      sparks: bool(d.sparks,true), light: bool(d.light,true), damage: d.damage === true,
+      // Spread is a subset of damaging fire. The same owner/staff checks
+      // below guard both new and edited fires, including position changes.
+      spread: d.damage === true && d.spread === true, spreadRate: num(d.spreadRate, .25, 2, 1)
     });
     if (kind === "Roadside") Object.assign(s,{variant:index(d.variant,0,8),light:bool(d.light,true)});
     // Workshop scenery owns no inventory. Variant IDs follow WorkshopKit.Names.
@@ -126,6 +129,23 @@ export function checkState(raw) {
   return JSON.stringify({ on: s.on === 1 ? 1 : s.on === 0 ? 0 : -1, color: hex(s.color, ""),
                           intensity: Number.isFinite(s.intensity) && s.intensity >= 0 ? num(s.intensity, 0, 8, -1) : -1,
                           rate: Number.isFinite(s.rate) && s.rate >= 0 ? num(s.rate, 0, 200, -1) : -1 });
+}
+
+// Full replacement, including [] when the last patch goes out. Send once per
+// change per viewer so late arrivals catch up even when the fire is stable.
+// These patches belong only to the live simulation, never to a saved map.
+export function sendFirePatches(world, patches, sendText) {
+  if (world.draft) return;
+  const wire = JSON.stringify({ t: "fire_patches", patches });
+  for (const c of world.players.values()) {
+    if (c.draft || c.draftJoining || c.room !== world.id) {
+      c.fireWire = null;
+      continue;
+    }
+    if (c.fireWire === wire || !c.ws || c.ws.readyState !== c.ws.OPEN) continue;
+    sendText(c, wire);
+    c.fireWire = wire;
+  }
 }
 
 export function createFX({ servers, send, broadcast, rank, placed }) {

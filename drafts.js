@@ -30,6 +30,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { allows } from "./perms.js";
 import { isStockShape } from "./models.js";
+import { checkSettings as checkFX } from "./fx.js";
 
 const KEEP_MS = Number(process.env.DRAFT_KEEP_MS) || 30 * 60 * 1000;
 const COUNT_MS = 300;
@@ -109,6 +110,9 @@ export function createDrafts({ servers, placed, send, sendText = (ws, text) => w
   function quiet(broadcast) {
     return (world, obj, except) => {
       if (!world || world.draft) return broadcast(world, obj, except);
+      // Both filtered and unfiltered live resets can clear transient fire FX.
+      if (obj.t === "world_reset")
+        for (const p of world.players.values()) if (p !== except && !p.draft) p.fireWire = null;
       let any = false;
       for (const p of world.players.values()) if (p.draft) { any = true; break; }
       if (!any) return broadcast(world, obj, except);
@@ -249,6 +253,9 @@ export function createDrafts({ servers, placed, send, sendText = (ws, text) => w
       const cat = (d || b).cat;
       if (cat === "vehicle" || b?.cat === "vehicle") return denied("Vehicles can only be edited in Live.");
       if (cat === "wedit" && !has("world")) return denied("You need world editing permission.");
+      if (!staff && d && cat === "fx" && d.kind === "Blaze" &&
+          (checkFX("Blaze", d.data).parsed?.damage || (b?.kind === "Blaze" && checkFX("Blaze", b.data).parsed?.damage)))
+        return denied("Only the server owner or staff can publish changes to damaging fire.");
       if (d && !b && placeable.has(cat) && !canBuild && !(publicTools && cat !== "build"))
         return denied("You need building permission.");
       if (b && b.owner && b.owner !== c.user && placeable.has(cat) && cat !== "build" && !canEdit)

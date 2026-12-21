@@ -1,7 +1,10 @@
 // Local checks for fx.js: settings cleaning (checkSettings, checkState) and the
 // place / update / remove rules, limits, parenting and edit locks with a
 // stand-in placed store.
-import { checkSettings, checkState, createFX, FX_LIMITS } from "./fx.js";
+import { checkSettings, checkState, createFX, FX_LIMITS, sendFirePatches } from "./fx.js";
+import { fireSnapshot } from "./fire.js";
+import { createDrafts } from "./drafts.js";
+import { createPlaced } from "./placed.js";
 
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); process.exit(1); } console.log("ok  ", msg); };
 
@@ -143,10 +146,27 @@ const countBefore=sent.length;
 fx.handle(ann,{t:"fx_hit",id:env[0].id,x:2,y:.2});
 fx.handle(ann,{t:"fx_hit",id:env[1].id,x:0,y:0});
 assert(sent.length===countBefore,"out-of-bounds and non-target hits are ignored");
-fx.handle(sam,{t:"fx_update",items:[field(env[3].id,"Blaze",{damage:true})]});
-assert(!get(3).damage && lastError()?.includes("owner"),"builders cannot enable damaging fire");
-fx.handle({...sam,user:world.owner},{t:"fx_update",items:[field(env[3].id,"Blaze",{damage:true})]});
-assert(get(3).damage,"host can enable fire damage");
+const blaze = settings => checkSettings("Blaze", JSON.stringify(settings)).parsed;
+const oldBlaze = blaze({});
+assert(!oldBlaze.damage && !oldBlaze.spread && oldBlaze.spreadRate===1,
+  "old and decorative fire stays harmless and stationary");
+assert(!blaze({spread:true}).spread && !blaze({damage:1,spread:true}).spread &&
+  !blaze({damage:true,spread:"true"}).spread && !blaze({damage:true}).spread,
+  "fire spread needs both literal switches enabled");
+const wildfire = {damage:true, spread:true, spreadRate:8};
+assert(blaze({spreadRate:-6}).spreadRate===.25 && blaze({spreadRate:"2"}).spreadRate===1 &&
+  blaze(wildfire).spreadRate===2, "spread rate is numeric and bounded");
+fx.handle(sam,{t:"fx_place",items:[field("f9810000a","Blaze",wildfire)]});
+assert(!store.has("f9810000a") && lastError()?.includes("owner"), "builders cannot place spreading fire");
+fx.handle(sam,{t:"fx_update",items:[field(env[3].id,"Blaze",wildfire)]});
+assert(!get(3).damage && !get(3).spread && lastError()?.includes("owner"),"builders cannot enable damaging fire");
+fx.handle({...sam,user:world.owner},{t:"fx_update",items:[field(env[3].id,"Blaze",wildfire)]});
+assert(get(3).damage && get(3).spread && get(3).spreadRate===2,"host can enable and tune spreading fire");
+fx.handle(sam,{t:"fx_update",items:[{id:env[3].id,x:6}]});
+assert(store.get(env[3].id).x===3 && lastError()?.includes("owner"),"creator cannot move fire made dangerous by host");
+fx.handle({...ann,rank:1},{t:"fx_update",items:[field(env[3].id,"Blaze",{...wildfire,spreadRate:.8})]});
+assert(get(3).spreadRate===.8,"staff can edit spreading fire");
+reset();
 fx.handle(ann,{t:"fx_update",items:[field(env[1].id,"Road",{points:p,lanes:2})]});
 assert(get(1).lanes===4,"other users cannot change a road");
 fx.handle(sam,{t:"fx_update",items:[field(env[1].id,"Road",{points:p,lanes:2})]});
@@ -245,5 +265,59 @@ assert(after.variant===7 && after.finish===5 && sent.at(-1).items[0].data===stor
   "workshop finish and model changes reach other players");
 const bounds=checkSettings("Workshop",JSON.stringify({variant:500,finish:-3})).parsed;
 assert(bounds.variant===8 && bounds.finish===0,"unknown workshop options stay in range");
+// Simulate two live sockets plus an editor, a joining editor and a stale
+// membership. Fire patches are complete replacements, never map edits.
+{
+  const peer = () => ({ room:"live", ws:{ OPEN:1, readyState:1 }, received:[] });
+  const a=peer(), b=peer(), editor=peer(), joining=peer(), elsewhere=peer();
+  editor.draft={}; joining.draftJoining=true; elsewhere.room="elsewhere";
+  const live={id:"live",players:new Map([[1,a],[2,b],[3,editor],[4,joining],[5,elsewhere]])};
+  const deliver=(c,wire)=>c.received.push(JSON.parse(wire));
+  const fxRows=[field("f12345678","Blaze",blaze(wildfire)),field("f12345679","Nature",{variant:10})];
+  const objects={list:(w,cat)=>cat==="fx" ? fxRows : []};
+  fireSnapshot(live,objects,1000);
+  const patches=fireSnapshot(live,objects,2000);
+  assert(patches.length===1 && patches[0].id===fxRows[1].id,"the live simulation sets the burning target");
+  sendFirePatches(live,patches,deliver);
+  assert(a.received[0]?.t==="fire_patches" && JSON.stringify(a.received[0].patches)===JSON.stringify(patches) &&
+    JSON.stringify(a.received)===JSON.stringify(b.received),"both live players get the same replacement fire snapshot");
+  assert(!editor.received.length && !joining.received.length && !elsewhere.received.length,
+    "no patch broadcasts to private editors, draft transitions or other worlds");
+  const late=peer();
+  live.players.set(6,late);
+  sendFirePatches(live,[...patches],deliver);
+  assert(a.received.length===1 && b.received.length===1 && late.received[0]?.patches.length===1,
+    "unchanged snapshots catch up late joins without repeating for others");
+  a.draft={};
+  sendFirePatches(live,patches,deliver);
+  a.draft=null;
+  sendFirePatches(live,patches,deliver);
+  assert(a.received.length===2 && b.received.length===1,"return from draft resyncs the same live fire");
+  sendFirePatches({...live,draft:true},[],deliver);
+  assert(a.received.length===2 && b.received.length===1,"draft simulation cannot publish to live players");
+  fxRows.shift();
+  sendFirePatches(live,fireSnapshot(live,objects,3000),deliver);
+  sendFirePatches(live,[],deliver);
+  assert(a.received.length===3 && b.received.length===2 && [a,b,late].every(c=>c.received.at(-1).patches.length===0),
+    "extinguishing the last fire sends a single clear to each live player");
+  createDrafts({sendText:()=>{}}).quiet(()=>{})(live,{t:"world_reset"});
+  sendFirePatches(live,[],deliver);
+  assert(a.received.length===4 && b.received.length===3,"world resets force a fresh snapshot even if unchanged");
+}
+{
+  const live={id:"fire",name:"Fire",owner:"former",players:new Map(),placedLoaded:true};
+  const c={user:live.owner,room:live.id,ws:[]}, send=(arr,m)=>arr.push(m);
+  const placed=createPlaced({send});
+  const drafts=createDrafts({servers:new Map([[live.id,live]]),placed,send});
+  drafts.handle(c,{t:"draft_on"});
+  await Promise.resolve();
+  const row={...field("f12345678","Blaze",blaze(wildfire)),cat:"fx",owner:c.user};
+  placed.put(c.draft,row);
+  live.owner="new";
+  drafts.handle(c,{t:"draft_publish"});
+  assert(c.ws.at(-1)?.error?.includes("damaging fire") && !placed.get(live,row.id) && placed.get(c.draft,row.id),
+    "former host cannot publish a private fire after losing permission");
+  drafts.closed(live);
+}
 await import("./test-shelf-storage.js");
 console.log("fx.js: all checks passed");
