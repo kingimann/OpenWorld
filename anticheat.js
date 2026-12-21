@@ -26,7 +26,7 @@
 // Online staff get an alert for each action and can read the recent log
 // ({t:"ac_log"}). Everything is also printed to the server log.
 
-import { isKit, isTracked } from "./weapon-table.js";
+import { isItem, isKit, isTracked } from "./weapon-table.js";
 
 const env = (name, fallback) => (process.env[name] === undefined || process.env[name] === "" ? fallback : Number(process.env[name]));
 const ENABLED = process.env.AC_ENABLED !== "0";
@@ -205,7 +205,11 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   const supplyCount = (c, id) => isTracked(id) ? room(c, id) : 0;
   const kitCount = (c, id) => isKit(id) ? supplyCount(c, id) : 0;
   const ownsKit = (c, id) => kitCount(c, id) >= 1;
+  // A regular save already in flight must not undo an accepted vehicle
+  // exchange. Release the corresponding expectation on a later ledger event.
+  const pendingCargo = new WeakMap();
   function gained(c, id, amount) {
+    if (amount) pendingCargo.get(c)?.delete(id);
     if (id === CASH && cash) { if (Number.isInteger(amount) && amount !== 0) cash.add(c, amount); return; }
     const l = ledger(c); l.set(id, (l.get(id) || 0) + amount);
     if (isTracked(id) && c.save) c.saveDirty = true;
@@ -261,6 +265,37 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     return true;
   }
 
+  // Positive deltas go into the pack. Validate the entire exchange before
+  // granting anything, including the one authoritative purse. No starting
+  // allowance or staff exemption can fund an unverified vehicle deposit.
+  function transferCargo(c, delta, counts) {
+    const have = ledger(c);
+    for (const [id, n] of delta) {
+      if (!isItem(id) || !Number.isSafeInteger(n)) return false;
+      if (id === CASH) {
+        const balance = cash?.get(c);
+        if (!Number.isInteger(balance) || balance+n < 0 || balance+n > 999999) return false;
+        continue;
+      }
+      const after = (have.get(id) || 0) + n;
+      if (after < 0 || after > 16384 || (counts[id] || 0) > after) return false;
+    }
+    for (const [key, n] of Object.entries(counts)) {
+      const id = Number(key);
+      if (id === CASH || n > room(c,id)+(delta.get(id) || 0)) return false;
+    }
+    for (const id of new Set([...have.keys(), ...delta.keys()])) {
+      if (isTracked(id) && (counts[id] || 0) !== supplyCount(c,id)+(delta.get(id) || 0)) return false;
+    }
+    const pending = pendingCargo.get(c) || new Map();
+    for (const [id,n] of delta) {
+      gained(c,id,n);
+      if (id !== CASH) pending.set(id,counts[id] || 0);
+    }
+    pendingCargo.set(c,pending);
+    return true;
+  }
+
   // Saved progress raises the allowance by what the saved pack holds.
   function loadedPack(c, counts) {
     for (const [id, n] of Object.entries(counts || {})) if (+id !== CASH && Number.isInteger(+id) && Number.isInteger(n) && n > 0 && n < 1000) gained(c, +id, n);   // cash comes from save.coins (shop.js)
@@ -268,12 +303,15 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   // A save may only hold what this player could have: otherwise a made-up
   // pack saved now would come back as real items next time.
   function allowsPack(c, counts) {
+    const pending = pendingCargo.get(c);
+    if (pending) for (const [id,n] of pending) if ((counts[id] || 0) !== n) return false;
     const skipOrdinary = exempt(c);
     for (const [id, n] of Object.entries(counts || {})) {
       if (+id === CASH) continue;   // the server writes the purse into every save; the game matches its cash to it
       if (skipOrdinary && !isTracked(+id)) continue;
       if (n > room(c, +id)) { flag(c, "items", `save holds ${n} of item ${id}, more than the server saw`, { once: 60_000, key: "save" }); return false; }
     }
+    pendingCargo.delete(c);
     return true;
   }
 
@@ -312,6 +350,6 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     return false;
   }
 
-  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, craft, ownsKit, kitCount, supplyCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
+  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, craft, transferCargo, ownsKit, kitCount, supplyCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
            exempt, vehicleSpeed: VEHICLE_SPEED };
 }

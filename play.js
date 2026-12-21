@@ -43,7 +43,7 @@ import { createNpcs } from "./npc.js";
 import { createBlueprintStore } from "./blueprint-store.js";
 import { createShop } from "./shop.js";
 import { createGrenades } from "./grenades.js";
-import { CASH, CASH_STACK, isKit, isSupply, isPocketItem, isItem, isTracked, TRACKED_ITEMS } from "./weapon-table.js";
+import { CASH, CASH_STACK, WEAPONS, isKit, isSupply, isPocketItem, isItem, isTracked, TRACKED_ITEMS } from "./weapon-table.js";
 import { fireDamage, fireSnapshot, resetFire } from "./fire.js";
 import { sendFirePatches } from "./fx.js";
 import { createNeeds } from "./needs.js";
@@ -54,6 +54,14 @@ import { createWildlife } from "./wildlife.js";
 import { createCamp } from "./camp.js";
 import { DROP_CAT, defaultDrops, dropsText } from "./drops.js";
 
+// Magazine limits in StudioWeapons. Saved pack ammo totals already include
+// loaded rounds. A compartment only stores them on the individual weapon.
+const MAGAZINES = new Map([
+  [24,1],[25,12],[26,30],[27,6],[53,10],[54,15],[55,14],[56,20],
+  [57,32],[58,10],[59,30],[60,8],[61,24],[62,5],[63,7],[64,8]
+]);
+const AMMO_ID = new Map(WEAPONS.map(w => [w.legacy,w.ammo]));
+const conditionedItem = id => [7,8,10,40].includes(id) || AMMO_ID.has(id);
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
 const MAX_ITEMS = 300;            // items lying around in one server
@@ -924,6 +932,11 @@ export function createPlay(ctx) {
         }
         ctx.loaded?.(client, saved);
       }
+      // The first real pack uses InventoryModel.Starter, including worn
+      // clothing. Credit that fixed kit once, never a client-provided list.
+      if (saved?.ids == null && saved?.hi == null) {
+        ac.loadedPack?.(client,{1:2,2:3,3:4,4:4,5:2,7:1,8:1,9:3,11:1,12:1,14:1,28:1,31:1});
+      }
     }
     if (!current()) return false;
     if (ctx.blueprintRpc && !guest) client.blueprintBase = structuredClone(saved ?? {});
@@ -1009,6 +1022,85 @@ export function createPlay(ctx) {
       client.save = next;
       client.saveDirty = true;
     }
+    return true;
+  }
+
+  // Compare each copy's condition and rounds, independent of where it sits
+  // or the order in which duplicate tools appear in the two inventories.
+  function cargoInventory(data, grid) {
+    if (!validPlayerSave(data) || (!Array.isArray(data.ids) && !Array.isArray(data.hi)) ||
+        !Array.isArray(data.amounts) || !Array.isArray(grid)) return null;
+    function decode(ids, hashes) {
+      if (!odhash.current() || !hashes?.length) return ids || [];
+      const values = hashes.map(odhash.savedItem);
+      if (ids?.length && (ids.length !== values.length || ids.some((id,i) => id !== values[i]))) return null;
+      return values;
+    }
+    const ids = decode(data.ids,data.hi), worn = decode(data.worn,data.hw);
+    if (!ids || !worn || ids.includes(CASH)) return null;
+    const counts = packCounts(data), stored = {}, tools = [];
+    const ammo = {};
+    const add = (totals,id,n) => { totals[id] = (totals[id] || 0) + n; };
+    function detail(id,wear,loaded) {
+      if (!Number.isInteger(wear) || wear < 0 || wear > 10000 ||
+          !Number.isInteger(loaded) || loaded < 0 || loaded > (MAGAZINES.get(id) || 0)) return false;
+      tools.push(id + "/" + wear + "/" + loaded);
+      return true;
+    }
+    // Index zero is the permanent hatchet. It cannot move into a vehicle.
+    if (!detail(16,data.itemWear?.[0] ?? 0,data.itemLoaded?.[0] ?? 0)) return null;
+    for (const [i,id] of ids.entries()) {
+      if (!conditionedItem(id)) continue;
+      for (let n=0; n<data.amounts[i]; n++) {
+        const index=tools.length, loaded=data.itemLoaded?.[index] ?? 0;
+        if (!detail(id,data.itemWear?.[index] ?? 0,loaded)) return null;
+        if (loaded) add(ammo,AMMO_ID.get(id),loaded);
+      }
+    }
+    for (const list of [data.itemWear,data.itemLoaded]) {
+      if (list?.length && (list.length !== tools.length || list.some(n => !Number.isInteger(n)))) return null;
+    }
+    for (const [id,n] of Object.entries(ammo)) if ((counts[id] || 0) < n) return null;
+    for (const item of grid) {
+      if (!item || !isItem(item.id) || item.inner?.length || odhash.itemId(item) !== item.id ||
+          !Number.isInteger(item.a) || item.a < 1 || item.a > CASH_STACK) return null;
+      const {id,a,wear=0,loaded=0} = item;
+      if (conditionedItem(id)) {
+        if (a !== 1 || !detail(id,wear,loaded)) return null;
+        if (loaded) add(stored,AMMO_ID.get(id),loaded);
+      } else if (wear || loaded) return null;
+      add(stored,id,a);
+    }
+    return {counts,stored,tools:tools.sort()};
+  }
+
+  // A storage update carries the pack *after* the proposed move. Validate
+  // against the last synchronized pack, then commit the complete change once.
+  function transferCargo(client,before,after,data) {
+    if (!canSave(client) || client.replaced || client.blueprintBusy || client.draft || client.draftJoining ||
+        !client.user || (byUser.has(client.user) && byUser.get(client.user) !== client)) return false;
+    const old = cargoInventory(client.save,before), next = cargoInventory(data,after);
+    if (!old || !next || old.tools.length !== next.tools.length ||
+        old.tools.some((tool,i) => tool !== next.tools[i])) return false;
+    const delta = new Map();
+    for (const key of Object.keys({...old.counts,...next.counts,...old.stored,...next.stored})) {
+      const id=Number(key), change=(old.stored[id] || 0)-(next.stored[id] || 0);
+      if (id !== CASH && (old.counts[id] || 0)+change !== (next.counts[id] || 0)) return false;
+      if (change) delta.set(id,change);
+    }
+    // Never accept position, health, balances or a purchase fence from a
+    // compartment message. Replace only pack fields, including legacy saves.
+    const save = {...client.save};
+    for (const key of ["ids","hi","amounts","worn","hw","itemWear","itemLoaded"]) {
+      if (data[key] == null) delete save[key];
+      else save[key] = [...data[key]];
+    }
+    if (JSON.stringify(save).length > 12000 || !ac.transferCargo(client,delta,next.counts)) return false;
+    stampSupplies(client,save);
+    shop.stamp(client,save);
+    needs.stamp(client,save);
+    client.save = save;
+    client.saveDirty = true;
     return true;
   }
 
@@ -1288,7 +1380,7 @@ export function createPlay(ctx) {
     rpc: ctx.blueprintRpc, canSave, craft, ac, playerWrites,
     stamp(c, pack) { stampSupplies(c, pack); shop.stamp(c, pack); needs.stamp(c, pack); }
   }) : null;
-  return { handle, entered, left, closed, craft, blueprint, purchaseConflict, npcImpact: npcs.vehicleImpact, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
+  return { handle, entered, left, closed, craft, transferCargo, blueprint, purchaseConflict, npcImpact: npcs.vehicleImpact, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
            weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what),   // build.js and npc.js weapon hits
            charge: (c, coins) => shop.charge(c, coins) };   // the coin purse for other modules (apartments.js)
 }

@@ -27,6 +27,7 @@
 // down (hp 0). While seated, and for VEHICLE_GRACE_MS after, anticheat.js uses
 // the vehicle speed limit for the player's own movement (client.vehicle,
 // client.vehicleUntil).
+import { createVehicleStorage } from "./vehicle-storage.js";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 const VEH_LIMIT = Math.max(1, Number(process.env.VEH_LIMIT) || 200);   // vehicles kept per server
@@ -52,6 +53,9 @@ const VEHICLES = [
   { name: "TrailSUV", seats: 4, impact: 1 },
   { name: "Minivan", seats: 3, impact: 1.15 },
   { name: "CamperVan", seats: 3, impact: 1.15 },
+  { name: "TowTruck", seats: 2, impact: 1.15 },
+  { name: "Rollback", seats: 2, impact: 1.15 },
+  { name: "MovingTruck", seats: 2, impact: 1.15 },
 ];
 const vehicleKind = k => Number.isInteger(k) && VEHICLES[k] ? k : -1;
 const BICYCLE = 5;               // takes no fuel
@@ -167,6 +171,7 @@ export function createVehicles(ctx) {
   // ---------------- Arriving and leaving ----------------
 
   function entered(client, world) {
+    storage.close(client);
     client.vehicle = null;
     client.seat = -1;
     send(client.ws, { t: "veh_all", list: [...stateOf(world).values()].map(summary) });
@@ -192,6 +197,7 @@ export function createVehicles(ctx) {
   }
 
   function left(client, world) {
+    storage.close(client);
     exit(client, world);
     for (const v of world?.vehicles?.values() || []) {
       if (v.pusher === client.id) v.pusher = null;
@@ -244,13 +250,19 @@ export function createVehicles(ctx) {
   }
 
   function streetVehicle(world, list, id, k, at, ry) {
-    if (!makeRoom(world, list)) return null;
+    // IDs in the placed namespace must already have a saved vehicle.
+    if (PLACE_ID.test(id) || !makeRoom(world, list)) return null;
     const half = (pick(ry, -100000, 100000, 0) * Math.PI) / 360;
     const v = { id, k, x: r3(at.x), y: r3(at.y), z: r3(at.z), qx: 0, qy: r4(Math.sin(half)), qz: 0, qw: r4(Math.cos(half)),
           vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0, seats: Array(VEHICLES[k].seats).fill(""), at: Date.now(), movedAt: 0, pusher: null, pushAt: 0 };
     list.set(id, v);
     return v;
   }
+
+  const storage = createVehicleStorage(ctx, {
+    idOf, vehicleKind, stateOf, mayRide,
+    discover: (world, id, m) => streetVehicle(world, world.vehicles, id, m.k, m, m.ry)
+  });
 
   function pickVehicle(c, world, m) {
     const id = idOf(m), list = stateOf(world);
@@ -289,7 +301,7 @@ export function createVehicles(ctx) {
     const list = stateOf(world);
     const known = list.get(id);
     const k = vehicleKind(m.k);
-    if (k < 0 || (known && known.k !== k)) return reject("Unknown vehicle.");
+    if (k < 0 || (known && known.k !== k) || (!known && PLACE_ID.test(id))) return reject("Unknown vehicle.");
     const seat = key ? 0 : int(m.seat, 0, VEHICLES[k].seats - 1, -1);
     if (seat < 0) return reject("No such seat.");
     if (client.vehicle) return reject("You are already in a vehicle.");
@@ -364,7 +376,7 @@ export function createVehicles(ctx) {
     const now = Date.now();
     if (!v) {
       const k = vehicleKind(m.k);
-      if (k < 0 || !Number.isFinite(m.x) || !Number.isFinite(m.y) || !Number.isFinite(m.z)) return;
+      if (k < 0 || PLACE_ID.test(id) || !Number.isFinite(m.x) || !Number.isFinite(m.y) || !Number.isFinite(m.z)) return;
       const x = clamp(m.x, -5000, 5000), y = clamp(m.y, -5000, 5000), z = clamp(m.z, -5000, 5000);
       if (Math.hypot(me.x - x, me.y - y, me.z - z) > PUSH_RANGE || !makeRoom(world, list)) return;
       const q = quat(m, { qx: 0, qy: 0, qz: 0, qw: 1 });
@@ -584,6 +596,7 @@ export function createVehicles(ctx) {
     if (!world) return;
     const v = editable(client, world, m);
     if (!v) return;
+    if (storage.hasContents(world, v)) return deny(client, v.id, "Empty the cargo and both cabin compartments before removing this vehicle.");
     stateOf(world).delete(v.id);
     placed?.drop(world, v.id);
     broadcast(world, { t: "veh_gone", id: v.id });
@@ -638,6 +651,7 @@ export function createVehicles(ctx) {
       return true;
     }
     switch (m.t) {
+      case "veh_storage": storage.handle(client, m); return true;
       case "veh_key": enter(client, m, true); return true;
       case "veh_enter": enter(client, m); return true;
       case "veh_exit": leave(client, m); return true;

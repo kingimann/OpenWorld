@@ -127,7 +127,7 @@ async function openGarage() {
 }
 const {owner,visitor,w,placed,vehicles,replies,damage} = await openGarage();
 const prototype = {x:2,y:0,z:1,paint:97,qy:Math.SQRT1_2,qw:Math.SQRT1_2};
-for (const k of [6,-1,15,8.5,"9",null]) {
+for (const k of [6,-1,18,8.5,"9",null]) {
   const m = {...prototype,id:"b01234567",k};
   vehicles.handle(owner,{...m,t:"veh_place"});
   vehicles.handle(owner,{...m,t:"veh_enter",seat:0});

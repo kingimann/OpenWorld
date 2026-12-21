@@ -64,7 +64,7 @@ const cal = await player("Cal");
 assert(Array.isArray(ann.all.list) && ann.all.list.length === 0, "veh_all comes right after the welcome (empty at first)");
 
 const health = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json();
-assert(health.vehicleFleet === 1 && [ann, ben, cal].every(c => c.welcome.vehicleFleet === 1),
+assert(health.vehicleFleet === 2 && health.vehicleStorage === 1 && [ann, ben, cal].every(c => c.welcome.vehicleFleet === 2 && c.welcome.vehicleStorage === 1),
        "health and all clients' welcome packets advertise the vehicle fleet");
 
 const V = "p1_2_0";
