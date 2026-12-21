@@ -212,7 +212,7 @@ assert(!store.has("c:t00000001") && last("comp_gone")?.id === "t00000001", "an o
 console.log("all component checks passed");
 
 // Cross-project parity and server-side validation of visual connections.
-assert(SCHEMA.types.length === 21 && SCHEMA.types.some(x => x.type === "Connection"), "the editor's Connection type is supported");
+assert(SCHEMA.types.length === 22 && SCHEMA.types.some(x => x.type === "Connection"), "the editor's Connection and Door Motion types are supported");
 const sourceId = "t00000091", doorId = "t00000092";
 store.set(sourceId, {id:sourceId, cat:"script", kind:"Block", owner:"sam", x:0,y:0,z:0});
 store.set(doorId, {id:doorId, cat:"script", kind:"Door", owner:"sam", x:1,y:0,z:0});
@@ -250,6 +250,17 @@ door.owner = "sam";
 door.state = JSON.stringify({sign:"Welcome",open:false});
 const trigger = comp("BoxCollider",{trigger:"true",center:"0,0.8,0",size:"2,2,2"});
 const hold = link("Hold door open",doorId,"Player enters");
+const motion = opening => comp("DoorMotion",{opening});
+const choices = ["Standard swing","Swing out","Right hinge","Double swing","Slide left","Slide right","Split slide","Bi-fold","Overhead"];
+assert(choices.every(opening=>checkSet(set([motion(opening)]),"script",tags).data===set([motion(opening)])),
+  "all nine door motions round trip");
+assert(checkSet(set([motion("Unknown")]),"script",tags).error && checkSet(set([motion("Slide left")]),"model",tags).error &&
+  checkSet(set([motion("Slide left"),motion("Slide right")]),"script",tags).error, "bad, mismatched and duplicate motions refused");
+sam.compRate={};
+comps.handle(sam,{t:"comp_set",id:padId,data:set([motion("Slide left")])});
+assert(told("sam")?.t==="comp_error" && !store.has("c:"+padId),"a plate cannot masquerade as a door");
+comps.handle(sam,{t:"comp_set",id:doorId,data:set([motion("Split slide")])});
+assert(store.get("c:"+doorId)?.data===set([motion("Split slide")]),"script Door accepts a split slide before sensor wiring");
 const savePad = (who=sam,id=padId,parts=[trigger,hold]) => {
   who.compRate = {};
   const before = said.length;

@@ -450,14 +450,20 @@ assert(/doorway/.test((await err(sam)).msg), "a door needs a doorway");
 await pause(1500);   // placing is limited to a few pieces a second
 sam.say({ t: "build_place", kind: "Doorway", x: 2, y: 0.3, z: 3.5, ry: 0 });
 const doorway = (await piece(sam, "Doorway")).piece;
-sam.say({ t: "build_place", kind: "Door", x: 2, y: 0.3, z: 3.5, ry: 0, doorStyle: 6 });
+for (const doorMotion of [-1,9,3.5,null,"2"]) {
+  sam.say({ t:"build_place",kind:"Door",x:2,y:.3,z:3.5,ry:0,doorMotion });
+  assert(/Unknown door motion/.test((await err(sam)).msg),"invalid opening refused before placement");
+}
+sam.say({ t: "build_place", kind: "Door", x: 2, y: 0.3, z: 3.5, ry: 0, doorStyle: 6, doorMotion: 6 });
 const door = (await piece(sam, "Door")).piece;
 assert(JSON.parse(door.data).doorStyle === 6, "a glass storefront style survives placement");
-await piece(ann, "Door");
-ann.say({ t: "build_door_style", id: door.id, style: 2 });
+assert(JSON.parse((await piece(ann, "Door")).piece.data).doorMotion===6,"second player sees the split slide");
+ann.say({ t: "build_door_style", id: door.id, style: 2, doorMotion: 7 });
 assert(/authorized/.test((await err(ann)).msg), "a visitor cannot restyle someone else's door");
 sam.say({ t: "build_door_style", id: door.id, style: 9 });
 assert(/Unknown door style/.test((await err(sam)).msg), "only known door styles can be applied");
+sam.say({ t:"build_door_style",id:door.id,style:2,doorMotion:9 });
+assert(/Unknown door motion/.test((await err(sam)).msg),"an invalid opening cannot change an installed door");
 sam.say({ t: "build_door_style", id: doorway.id, style: 3 });
 assert(/fitted door/.test((await err(sam)).msg), "only a fitted door can be restyled");
 assert(door.x === 2 && door.z === 3.5, "a door goes into an empty doorway");
@@ -474,7 +480,14 @@ for (const peer of [ann, sam]) {
   const changed = (await piece(peer, "Door")).piece;
   const state = JSON.parse(changed.state);
   assert(changed.id === door.id && changed.owner === door.owner && JSON.parse(changed.data).doorStyle === 8 &&
-         state.open && state.swing === opened.swing && state.hp === 250, "style reaches both players without resetting the door");
+         JSON.parse(changed.data).doorMotion === 6 && state.open && state.swing === opened.swing && state.hp === 250, "style reaches both players without resetting the door or its opening");
+}
+for (const doorMotion of [0,8]) {
+  sam.say({t:"build_door_style",id:door.id,style:8,doorMotion});
+  for (const peer of [ann,sam]) {
+    const changed=(await piece(peer,"Door")).piece;
+    assert(JSON.parse(changed.data).doorMotion===doorMotion && JSON.parse(changed.state).open,"both players see the new motion on the same open door");
+  }
 }
 ann.say({ t: "build_hit", id: wall.id, k: 2 });
 assert(await sam.none((m) => m.t === "build_state" && m.id === wall.id), "others' pieces take no damage while PvP is off");

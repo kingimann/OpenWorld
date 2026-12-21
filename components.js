@@ -109,6 +109,11 @@ export function checkSet(raw, cat, tags) {
       if (!def.fields.find(f => f.key === "action").options.includes(action)) return { error: "Choose a supported connection action." };
     }
     const keys = Array.isArray(e.k) ? e.k : [], vals = Array.isArray(e.v) ? e.v : [];
+    if (e.t === "DoorMotion") {
+      const opening = def.fields.find(f => f.key === "opening");
+      if (keys.length !== 1 || keys[0] !== "opening" || vals.length !== 1 || !opening.options.includes(vals[0]))
+        return { error: "Choose a supported door opening." };
+    }
     const k = [], v = [];
     for (const f of def.fields) {
       const i = keys.indexOf(f.key);
@@ -319,7 +324,7 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
     for (const [id, h] of live.hp) { hpIds.push(id); hp.push(h.hp); hpMax.push(h.max); hpWait.push(h.until === Infinity ? -1 : Math.max(0, (h.until - now) / 1000)); }
     const takenIds = [], takenWait = [];
     for (const [id, until] of live.taken) if (until > now) { takenIds.push(id); takenWait.push((until - now) / 1000); }
-    send(c.ws, { t: "comp_live", ...sensors.snapshot(world), tags: JSON.stringify(tagsOf(world)), auth, by, hpIds, hp, hpMax, hpWait, takenIds, takenWait });
+    send(c.ws, { t: "comp_live", doorMotions: 9, ...sensors.snapshot(world), tags: JSON.stringify(tagsOf(world)), auth, by, hpIds, hp, hpMax, hpWait, takenIds, takenWait });
   }
 
   function linksError(world, source, set) {
@@ -362,6 +367,8 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
     if (!allowed(c, "set", 4, 10)) return error(c, "Slow down a little.");
     const checked = checkSet(m.data, r.cat, tagsOf(world));
     if (checked.error) return error(c, checked.error);
+    if ((r.cat !== "script" || r.kind !== "Door") && checked.set?.c.some(e => e.t === "DoorMotion"))
+      return error(c, "Door Motion can only be added to a scripted Door.");
     const invalidLink = linksError(world, r, checked.set) || sensors.validate(c,world,r,checked.set);
     if (invalidLink) return error(c, invalidLink);
     // World budgets, counting every other object's set.
