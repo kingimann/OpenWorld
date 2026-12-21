@@ -199,6 +199,19 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     mark(world, r.id);
     return r;
   }
+  // Insert only. Normalize and reserve the entire set before the one payment.
+  // No async work or notifications between the debit and the last insertion.
+  function insertBatch(world, records, charge) {
+    const map = mapOf(world), rows = records.map(clean), ids = new Set();
+    if (!rows.length) return null;
+    for (const r of rows) {
+      if (!r.id || !r.cat || map.has(r.id) || ids.has(r.id)) return null;
+      ids.add(r.id);
+    }
+    if (!charge()) return null;
+    for (const r of rows) { map.set(r.id, r); mark(world, r.id); }
+    return rows;
+  }
   function setState(world, id, state) {
     const r = get(world, id);
     if (!r) return null;
@@ -403,5 +416,5 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     return false;
   }
 
-  return { keyOf, ready, list, get, put, setState, drop, meta, snapshot, keeperOf, handle, flushAll, flushWorld, editable, virtual, lockedFor, sweep, onDrop };
+  return { keyOf, ready, list, get, put, insertBatch, setState, drop, meta, snapshot, keeperOf, handle, flushAll, flushWorld, editable, virtual, lockedFor, sweep, onDrop };
 }

@@ -8,6 +8,10 @@ import http from "node:http";
 import WebSocket from "ws";
 import { createBuild, KINDS } from "./build.js";
 import { createAntiCheat } from "./anticheat.js";
+import { createPlaced } from "./placed.js";
+import { createPlay } from "./play.js";
+import { HOUSES } from "./house-plans.js";
+import { wireOf } from "./odhash.js";
 import { strict as check } from "node:assert";
 
 const procs = [];
@@ -194,6 +198,104 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   console.log("ok   ten station recipes, ledger, authority, reach, membership, draft refusal, retry and rate checks");
 }
 
+// The actual placed store, pack cache and ledger must agree on one house.
+// Use an account with split stacks so both save formats pay the whole bill.
+{
+  const rank = () => 0, replies = [], events = [];
+  const c = { id:"builder", user:"alice", room:"town", token:"account", ws:{}, hp:100, state:{x:0,y:0,z:0} };
+  const w = { id:c.room, owner:c.user, players:new Map([[c.id,c]]) };
+  const send = (ws,m) => { check.equal(ws,c.ws); replies.push(m); };
+  const broadcast = (world,m) => { check.equal(world,w); events.push(m); };
+  const servers = new Map([[w.id,w]]), placed = createPlaced({send,broadcast}), ac = createAntiCheat({rank});
+  const play = createPlay({servers, rank, ac, send, broadcast, byUser:new Map(), parties:new Map(), partyOf:new Map(), notice(){}});
+  const build = createBuild({servers, placed, ac, rank, send, broadcast, exchange:play.craft});
+  await placed.ready(w);
+  placed.meta(w,"build.free",true);
+  let serial=0;
+  function ask(options={}, reset=true) {
+    if (reset) c.buildRate = {};
+    events.length=0;
+    const op = (++serial).toString(16).padStart(32,"0");
+    const request = {t:"build_house", op, plan:"pine", mode:"survival", x:9,y:0,z:0,ry:0, ...options};
+    build.handle(c,request);
+    check.equal(replies.length,1);
+    const msg=replies.pop();
+    check.equal(msg.t,"build_house_result");
+    check.equal(msg.op,request.op);
+    check.equal(typeof msg.ok,"boolean");
+    check.equal(typeof msg.why,"string");
+    check.equal(msg.ok,!msg.why);
+    return msg;
+  }
+  function stock(wood,stone,twine) {
+    const ids=[4,5,4,9];
+    c.save={hi:ids.map(wireOf),amounts:[wood-7,stone,7,twine],worn:[11]};
+    c.saveDirty=false;
+    for (const [id,n] of [[4,wood],[5,stone],[9,twine]]) ac.gained(c,id,n-(c.ac?.ledger.get(id)||0));
+  }
+  function refuse(opts) {
+    const before=structuredClone([placed.list(w),c.save,c.ac.ledger,c.saveDirty]);
+    const msg=ask(opts);
+    check.equal(msg.ok,false,JSON.stringify(opts));
+    check.equal(events.length,0);
+    check.deepEqual([placed.list(w),c.save,c.ac.ledger,c.saveDirty],before);
+    return msg;
+  }
+  check.deepEqual(KINDS["Gable roof"],{slot:"cell",hp:320,cost:[4,3]});
+  check.deepEqual(HOUSES.map(p=>p.key),["pine","cott","lodge"]);
+  stock(21,1,1);
+  const short=refuse({});
+  stock(21,2,1);
+  check.deepEqual(refuse({op:short.op}),short);
+  for (const bad of [{mode:undefined},{mode:"free"},{op:"bad"},{plan:"unknown"},{x:NaN},{y:Infinity},
+                     {z:"4"},{ry:45},{ry:Infinity},{x:0},{x:27}]) refuse(bad);
+  for (const [o,k,v] of [[c,"guest",true],[c,"draft",{}],[c,"draftJoining",{}],[c,"hp",0],[c,"state",null],
+      [c,"room",null],[c,"replaced",true],[w,"placedLoaded",false],[c,"save",{}],
+      [c,"save",{ids:[4,5,9],amounts:[20,2,1]}]]) {
+    const old=o[k]; o[k]=v; refuse({}); o[k]=old;
+  }
+  w.players.delete(c.id); refuse({}); w.players.set(c.id,c);
+  w.owner="other"; w.official=true; refuse({mode:"create"});
+  w.official=false; placed.meta(w,"scripts.everyone",false); refuse({}); w.owner=c.user;
+  const occupied = {id:"other",state:{x:9,y:0,z:3.35}};
+  w.players.set(occupied.id,occupied); refuse({plan:"cott",ry:90,mode:"create"}); w.players.delete(occupied.id);
+  w.vehicles=new Map([["parked",{x:9,y:0,z:0}]]); refuse({}); w.vehicles.clear();
+  for (const obj of [{cat:"build",kind:"Claim post",x:35},{cat:"build",kind:"Foundation",x:11.9},
+                      {cat:"build",kind:"Wall",x:11.7},{cat:"fx",kind:"Workshop",x:9}]) {
+    placed.put(w,{id:"busy",owner:"other",y:0,z:0,...obj}); refuse({}); placed.drop(w,"busy");
+  }
+  for (const limit of ["perPlayer","perServer"]) {
+    const old=build.LIMITS[limit]; build.LIMITS[limit]=6; refuse({}); build.LIMITS[limit]=old;
+  }
+  check.equal(placed.insertBatch(w,[{id:"a",cat:"build"},{id:"a",cat:"build"}],
+    ()=>check.fail("charged for conflicting ids")),null);
+  for (const [key,n,wood,stone,style] of [["pine",7,21,2,1],["cott",11,34,4,3],["lodge",19,60,8,6]]) {
+    stock(wood,stone,1);
+    const opts={plan:key,ry:90,grade:3,freePlacement:true,cost:[],parts:[{kind:"Furnace"}]};
+    const ok=ask(opts);
+    check.equal(ok.ok,true,ok.why);
+    check.equal(events.length,n);
+    check.equal(placed.list(w,"build").length,n);
+    check.ok(events.every(m=>m.t==="build_piece" && m.by===c.id && m.ref===0 && !m.freePlacement &&
+      JSON.parse(m.piece.state).hp===KINDS[m.piece.kind].hp));
+    const door=events.find(m=>m.piece.kind==="Door").piece;
+    check.deepEqual(JSON.parse(door.data),{doorStyle:style});
+    check.deepEqual([door.x,door.z,door.ry],[key==="lodge"?6:7.5,key==="pine"?0:1.5,270]);
+    check.deepEqual(c.save,{hi:[],ids:[],amounts:[],worn:[11]});
+    check.equal(c.saveDirty,true);
+    check.deepEqual([...c.ac.ledger.values()],[0,0,0]);
+    check.deepEqual(ask({...opts,op:ok.op}),ok);
+    check.equal(events.length,0);
+    refuse({...opts,x:15,op:ok.op});
+    for(const row of placed.list(w)) placed.drop(w,row.id);
+  }
+  check.equal(ask({mode:"create",ry:-90}).ok,true);
+  check.ok(events.every(m=>m.freePlacement && JSON.parse(m.piece.data).freePlacement));
+  check.equal(ask({mode:"create",x:-9},false).ok,true);
+  check.match(ask({mode:"create",z:10},false).why,/Wait/);
+  console.log("ok   all three house plans, atomic cost, rotation, claims, occupancy, permissions, retries, rate and capacity");
+}
+
 // ---- Stand-in Supabase: Sam and Ann (players), Mo (moderator) ----
 // (Guests are refused like in scripts.js; the test login "guest:x" is a plain player.)
 const USERS = {
@@ -202,6 +304,7 @@ const USERS = {
   "tok-mo": { id: "00000000-0000-0000-0000-0000000000b2", name: "Mo", role: "moderator" },
 };
 const saved = new Map();
+let housePack = false;
 const mock = http.createServer(async (req, res) => {
   const reply = (code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
   let raw = "";
@@ -223,6 +326,8 @@ const mock = http.createServer(async (req, res) => {
   if (req.url.startsWith("/rest/v1/profiles")) return reply(200, [{ username: u.name.toLowerCase(), display_name: u.name, role: u.role }]);
   if (req.url === "/rest/v1/rpc/load_player_state" && auth === "tok-ann")
     return reply(200, { ids: [3, 42, 4], amounts: [3, 1, 1] });
+  if (housePack && req.url === "/rest/v1/rpc/load_player_state" && auth === "tok-sam")
+    return reply(200, { ids: [4, 5, 9], amounts: [21, 2, 1] });
   if (req.url === "/rest/v1/rpc/my_ban") return reply(200, []);
   if (req.url === "/rest/v1/rpc/friend_ids") return reply(200, []);
   reply(200, null);
@@ -504,11 +609,12 @@ const key = [...saved.keys()].find((k) => k.startsWith("p:"));
 const rows = key ? [...saved.get(key).values()].filter((r) => r.cat === "build") : [];
 assert(rows.length === 5, "pieces are written to Supabase (foundation, claim post, Ann's wall, box, equipment case)");
 first.kill("SIGKILL");
+housePack = true;
 await start();
 const sam2 = client({ t: "hello", token: "tok-sam", v: 2 });
 await sam2.next((m) => m.t === "lobby");
 sam2.say({ t: "create", name: "Sam's base", max: 8, access: "public" });
-await sam2.next((m) => m.t === "welcome");
+const restoredRoom = await sam2.next((m) => m.t === "welcome");
 sam2.say({ t: "placed_hello" });
 const back = (await sam2.next((m) => m.t === "placed_world")).items.filter((r) => r.cat === "build");
 assert(back.some((r) => r.id === mine.piece.id && JSON.parse(r.data).grade === 3 && JSON.parse(r.state).hp === 2000),
@@ -519,6 +625,25 @@ const caseState = restored && JSON.parse(restored.state);
 assert(restored?.ry === 45 && caseState.rev === 1 && caseState.items[0]?.id === 2, "the case retains its orientation, revision and item after restart");
 sam2.say({ t: "build_hello" });
 assert((await sam2.next((m) => m.t === "build_rules")).free === true, "and so does the free building setting");
+
+assert(rules.houses === true, "server advertises house blueprints");
+const observer = await join("tok-ann", restoredRoom.server.id);
+const plan = { t:"build_house", plan:"pine", mode:"survival", x:12, y:0, z:12, ry:90, op:"d".repeat(32) };
+sam2.say(plan);
+const built = await sam2.next(m=>m.t==="build_house_result");
+assert(built.ok && built.op===plan.op, "a fully paid blueprint is accepted on a legacy free server");
+for (const part of HOUSES[0].parts) {
+  const [mine, theirs] = await Promise.all([piece(sam2,part.kind),piece(observer,part.kind)]);
+  check.deepEqual(mine,theirs);
+  check.equal(theirs.ref,0);
+  check.equal(theirs.freePlacement,false);
+}
+sam2.say(plan);
+assert((await sam2.next(m=>m.t==="build_house_result")).ok &&
+       await observer.none(m=>m.t==="build_house_result" || m.t==="build_piece",150),
+       "both clients see each piece once and only the owner receives the receipt");
+sam2.say({...plan,x:-12,op:"e".repeat(32)});
+assert(!(await sam2.next(m=>m.t==="build_house_result")).ok,"a second house cannot reuse spent materials");
 
 for (const p of procs) p.kill("SIGKILL");
 mock.close();
