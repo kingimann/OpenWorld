@@ -47,9 +47,11 @@ export const weaponById = (hex) => (typeof hex === "string" ? BY_ID.get(hex) || 
 export const ITEM_MAX = 45;   // 34-39 fish, 40 fishing rod, 41 bait worms (fish-table.js); 42-44 meat and hide; 45 cash
 /** Cash (bank notes). One unit is $1. Its ledger is the purse (shop.js / anticheat.js), stacks hold up to CASH_STACK. */
 export const CASH = 45, CASH_STACK = 10_000;
-// 51/52 are single-use medical and repair kits. Do not open the intervening solo IDs.
+// Frag and smoke share the strict inventory ledger with the two kits.
+export const isGrenade = (id) => id === 48 || id === 49;
 export const isKit = (id) => id === 51 || id === 52;
-export const isItem = (id) => isKit(id) || (Number.isInteger(id) && id >= 53 && id <= 64) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
+export const isSupply = (id) => isKit(id) || isGrenade(id);
+export const isItem = (id) => isSupply(id) || (Number.isInteger(id) && id >= 53 && id <= 64) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
 
 /** Shotgun pellets lose force with distance: full to 8 m, 40% at full range (StudioWeapons.Falloff). */
 export function falloff(w, metres) {

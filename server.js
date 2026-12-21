@@ -146,7 +146,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, ...community.health() }));
+                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -406,7 +406,7 @@ async function secretRpc(fn, body) {
 }
 const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), rank, leaveServer: (c, why, reason) => leaveServer(c, why, reason),
                              kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
-const play = createPlay({ repairFromKit: (c, id) => vehicles.repairFromKit(c, id), servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
+const play = createPlay({ vehicleBlast: (...args) => vehicles.blast(...args), repairFromKit: (c, id) => vehicles.repairFromKit(c, id), servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac,
                           loaded: (c, saved) => quests.loaded(c, saved),
                           skyOf: (world) => sky.stateOf(world),   // fishing rolls by time of day and weather (fishing.js)

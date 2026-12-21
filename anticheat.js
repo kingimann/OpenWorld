@@ -26,7 +26,7 @@
 // Online staff get an alert for each action and can read the recent log
 // ({t:"ac_log"}). Everything is also printed to the server log.
 
-import { isKit } from "./weapon-table.js";
+import { isKit, isSupply } from "./weapon-table.js";
 
 const env = (name, fallback) => (process.env[name] === undefined || process.env[name] === "" ? fallback : Number(process.env[name]));
 const ENABLED = process.env.AC_ENABLED !== "0";
@@ -199,15 +199,16 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     const s = score(c);
     return s.ledger;
   }
-  // No starting kits, even on servers with scoring disabled. Only purchases,
-  // validated transfers, grants and saved holdings can fund a kit action.
-  const room = (c, id) => (isKit(id) ? 0 : STARTER) + (ledger(c).get(id) || 0);
-  const kitCount = (c, id) => isKit(id) ? room(c, id) : 0;
+  // No starting kits or grenades, even on servers with scoring disabled. Only purchases,
+  // validated transfers, grants and saved holdings can fund a supply action.
+  const room = (c, id) => (isSupply(id) ? 0 : STARTER) + (ledger(c).get(id) || 0);
+  const supplyCount = (c, id) => isSupply(id) ? room(c, id) : 0;
+  const kitCount = (c, id) => isKit(id) ? supplyCount(c, id) : 0;
   const ownsKit = (c, id) => kitCount(c, id) >= 1;
   function gained(c, id, amount) {
     if (id === CASH && cash) { if (Number.isInteger(amount) && amount !== 0) cash.add(c, amount); return; }
     const l = ledger(c); l.set(id, (l.get(id) || 0) + amount);
-    if (isKit(id) && c.save) c.saveDirty = true;
+    if (isSupply(id) && c.save) c.saveDirty = true;
   }
   // Returns false (and flags) when the player tries to put out more than they could have.
   function spend(c, id, amount, what) {
@@ -217,7 +218,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
       if (amount > 0) cash.add(c, -amount);
       return true;
     }
-    if (exempt(c) && !isKit(id)) return true;
+    if (exempt(c) && !isSupply(id)) return true;
     if (room(c, id) < amount) { flag(c, "items", `${what}: ${amount} of item ${id} the server never saw them get`); return false; }
     gained(c, id, -amount);
     return true;
@@ -228,7 +229,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   // every ten seconds. `label` names what ran out ("food"); ammo by default.
   function consume(c, id, amount, what, label) {
     if (id === CASH && cash) return spend(c, id, amount, what);
-    if (exempt(c) && !isKit(id)) return true;
+    if (exempt(c) && !isSupply(id)) return true;
     if (room(c, id) < amount) {
       const noun = label ? `${label} (item ${id})` : id === 17 ? "arrows" : "rounds";
       flag(c, "items", `${what}: no ${noun} the server saw them get`, { once: 10_000, weight: 2, key: label || "ammo" });
@@ -241,7 +242,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   // the rod). Strict: the starting allowance doesn't count. Never flags.
   function holds(c, id, amount = 1) {
     if (id === CASH && cash) return cashHas(c, amount);
-    if (exempt(c)) return true;
+    if (exempt(c) && !isSupply(id)) return true;
     return (ledger(c).get(id) || 0) >= amount;
   }
   // Saved progress raises the allowance by what the saved pack holds.
@@ -254,7 +255,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     const skipOrdinary = exempt(c);
     for (const [id, n] of Object.entries(counts || {})) {
       if (+id === CASH) continue;   // the server writes the purse into every save; the game matches its cash to it
-      if (skipOrdinary && !isKit(+id)) continue;
+      if (skipOrdinary && !isSupply(+id)) continue;
       if (n > room(c, +id)) { flag(c, "items", `save holds ${n} of item ${id}, more than the server saw`, { once: 60_000, key: "save" }); return false; }
     }
     return true;
@@ -295,6 +296,6 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     return false;
   }
 
-  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, ownsKit, kitCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
+  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, ownsKit, kitCount, supplyCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
            exempt, vehicleSpeed: VEHICLE_SPEED };
 }

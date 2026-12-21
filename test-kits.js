@@ -13,7 +13,7 @@ for (const [id, name] of [[aid, "item/first_aid_kit"], [repair, "item/car_repair
   assert.equal(itemId({ id, h: wireOf(id) }), id);
   assert.equal(loadShops().prices.get(id).sell, 0);
 }
-for (let id = 46; id <= 50; id++) assert.equal(itemId({ id }), 0);
+for (const id of [46, 47, 50]) assert.equal(itemId({ id }), 0);
 assert.equal(itemId({ id: repair, h: wireOf(aid) }), 0);
 
 const replies = [], events = [];
