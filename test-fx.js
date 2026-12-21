@@ -222,4 +222,5 @@ assert(changedRack.variant===9 && changedRack.finish===5 && changedRack.stocked 
   sent.at(-1).items[0].data===store.get(rack).data,"shelf edits update the shared world");
 const bounded = checkSettings("Shelving",JSON.stringify({variant:80,finish:-7,stocked:"true"})).parsed;
 assert(bounded.variant===9 && bounded.finish===0 && !bounded.stocked,"invalid shelf options resolve safely");
+await import("./test-shelf-storage.js");
 console.log("fx.js: all checks passed");

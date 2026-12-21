@@ -4,10 +4,37 @@
 import { spawn } from "node:child_process";
 import http from "node:http";
 import WebSocket from "ws";
+import { createDrafts } from "./drafts.js";
+import { createPlaced } from "./placed.js";
 
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); for (const p of procs) p.kill("SIGKILL"); process.exit(1); } console.log("ok  ", msg); };
 const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const procs = [];
+
+// Both forms of storage can be filled live after an editor deletes an empty copy.
+{
+  const live = { id: "town", name: "Town", players: new Map(), placedLoaded: true };
+  const c = { user: "sam", name: "Sam", room: live.id, ws: [] };
+  const send = (ws, m) => ws.push(m);
+  const placed = createPlaced({ send });
+  const drafts = createDrafts({ servers: new Map([[live.id, live]]), placed, send });
+  placed.put(live, { id: "rack", cat: "fx", kind: "Shelving" });
+  placed.put(live, { id: "box", cat: "build", kind: "Equipment case" });
+  drafts.handle(c, { t: "draft_on" });
+  await Promise.resolve();
+  const full = JSON.stringify({ shelfStorage: true, rev: 1, items: [{ id: 2, a: 1 }] });
+  for (const id of ["rack", "box"]) {
+    placed.drop(c.draft, id);
+    placed.setState(live, id, full);
+  }
+  drafts.handle(c, { t: "draft_publish" });
+  assert(c.ws.find(m => m.t === "draft_published").skipped.length === 2 &&
+    ["rack", "box"].every(id => placed.get(live, id)?.state === full), "publish protects live deposits after private removal");
+  for (const id of ["rack", "box"]) placed.setState(live, id, '{"items":[]}');
+  drafts.handle(c, { t: "draft_publish" });
+  assert(placed.list(live).length === 0, "the same removals can publish once the live storage is empty");
+  drafts.closed(live);
+}
 
 // ---- Stand-in Supabase: Sam (player) and Mo (moderator) ----
 const saved = new Map();   // stand-in placed_objects: world key -> Map id -> row

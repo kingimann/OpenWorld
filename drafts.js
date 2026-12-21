@@ -210,6 +210,14 @@ export function createDrafts({ servers, placed, send, rank = () => 0 }) {
       const lock = placed.lockedFor?.(live, id, c);
       if (lock) { skipped.push({ id, label, why: `${lock.name || "someone"} is editing it` }); continue; }
       if (same(d, l)) continue;   // already live
+      // State is deliberately absent from same(). A live deposit can follow a
+      // private deletion. Preserve that storage and let the editor retry later.
+      if (l?.state && (l.cat === "build" || (l.cat === "fx" && l.kind === "Shelving")) &&
+          (!d || d.cat !== l.cat || d.kind !== l.kind)) {
+        let occupied = true;
+        try { occupied = !!JSON.parse(l.state)?.items?.length; } catch { /* keep unreadable state */ }
+        if (occupied) { skipped.push({ id, label, why: "empty the live storage first" }); continue; }
+      }
       if (!d) { if (placed.drop(live, id)) removed++; }
       else { placed.put(live, { ...d, state: l ? l.state : d.state }); put++; }
       if (live.scriptRevs && (d || b)?.cat === "script") {   // scripts.js edit conflicts: what others hold is out of date now
