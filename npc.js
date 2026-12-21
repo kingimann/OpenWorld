@@ -227,7 +227,7 @@ export function createNpcs(ctx) {
       rec.downAt = now;
       rec.upAt = now + RESPAWN_MS;
       broadcast(world, { t: "npc_down", id, by: client.id, byName: client.name });
-    } else if (!rec.owner) setOwner(world, rec, client);
+    } else if (!rec.owner && world.players.get(client.id) === client) setOwner(world, rec, client);
   }
 
   // The owner's NPC hit a player. Range from the NPC's last report and timing
@@ -285,5 +285,15 @@ export function createNpcs(ctx) {
     return false;
   }
 
-  return { handle, entered, left, closed, vehicleImpact };
+  // Only recent positions from the NPC system are eligible for splash damage.
+  function blast(world, client, falloff) {
+    const now = Date.now();
+    for (const rec of world.npcs?.values() || []) {
+      if (rec.down || !rec.seenAt || now - rec.seenAt > SEEN_MS) continue;
+      const amount = falloff(rec, .90);
+      if (amount > 0) applyDamage(world, rec, client, now, amount, 13);
+    }
+  }
+
+  return { handle, entered, left, closed, vehicleImpact, blast };
 }

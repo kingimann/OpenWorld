@@ -621,5 +621,17 @@ export function createVehicles(ctx) {
     changed(world, client, v, { kit: 1, fix: 1 });
     return true;
   }
-  return { handle, entered, left, closed, seated, repairFromKit };
+  // World health, never client-supplied damage. Spare vehicles on non-PvP maps.
+  function blast(world, client, falloff) {
+    if (!world.pvp) return;
+    for (const v of world.vehicles?.values() || []) {
+      const dmg = Math.round(falloff(v, .65) * .55);
+      if (!dmg || !(v.hp > 0)) continue;
+      v.hp = r3(Math.max(0, v.hp - dmg));
+      if (!v.hp) v.e = 0;
+      changed(world, client, v);
+    }
+  }
+
+  return { handle, entered, left, closed, seated, repairFromKit, blast };
 }

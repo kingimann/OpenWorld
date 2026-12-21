@@ -14,7 +14,7 @@ function assertCatalog() {
     if (w.id !== generate(w.name) || weaponById(w.id) !== w || itemId({ id: w.legacy, h: w.id }) !== w.legacy ||
         itemId({ id: w.legacy + 1, h: w.id }) || w.ammo < 18 || w.ammo > 20) throw Error("catalog mismatch " + w.name);
   }
-  if ([16,46,47,48,49,50,53.5,65].some(isItem)) throw Error("unexpected inventory id");
+  if (![48,49].every(isItem) || [16,46,47,50,53.5,65].some(isItem)) throw Error("unexpected inventory id");
 }
 
 const procs = [];

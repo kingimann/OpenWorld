@@ -41,7 +41,8 @@
 
 import { createNpcs } from "./npc.js";
 import { createShop } from "./shop.js";
-import { CASH, CASH_STACK, isKit } from "./weapon-table.js";
+import { createGrenades } from "./grenades.js";
+import { CASH, CASH_STACK, isKit, isSupply } from "./weapon-table.js";
 import { fireDamage } from "./fire.js";
 import { createNeeds } from "./needs.js";
 import { createFishing } from "./fishing.js";
@@ -134,6 +135,8 @@ export function createPlay(ctx) {
   const camp = createCamp({ servers, send, broadcast, ac, here, touch, rank });   // campfires and cooking (camp.js)
   const needs = createNeeds({ send, ac, here, serverDamage, fire: c => fireDamage(servers.get(c.room), c, store()) });   // hunger, thirst and food (needs.js)
   const fishing = createFishing({ send, ac, here, skyOf });   // casts, bites and catches (fishing.js)
+  const grenades = createGrenades({ servers, send, broadcast, ac, here, damage, touch, unshield,
+                                    npcBlast: npcs.blast, vehicleBlast: ctx.vehicleBlast });
   let nextBag = 1;
 
   // Per-world state is kept on the world object itself.
@@ -159,7 +162,7 @@ export function createPlay(ctx) {
     // Saved ground items may still be loading: they include the starting items, so don't seed twice.
     const canSeed = !w.seeded && !(policy(world).mode === "save" && !world.placedLoaded);
     send(client.ws, {
-      t: "world", kits: true, pvp: !!world.pvp, seed: canSeed, drops: policy(world).mode, dropMinutes: policy(world).minutes,
+      t: "world", kits: true, grenades: true, pvp: !!world.pvp, seed: canSeed, drops: policy(world).mode, dropMinutes: policy(world).minutes,
       items: [...w.items.values()],
       chests: [...w.chests.entries()].map(([c, v]) => ({ c, rev: v.rev, items: v.items })),
       bags: [...w.bags.values()].map(bagNote),
@@ -174,6 +177,7 @@ export function createPlay(ctx) {
     if (w.chat.length) send(client.ws, { t: "chat_history", messages: w.chat });
     if (client.hp !== 100) broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
     npcs.entered(client, world);
+    grenades.entered(client, world);
     sendWaypoint(client, world);   // the party's waypoint in this server, if one is set
     weapons.entered(client, world);   // what everyone has drawn (weapons.js)
     wildlife.entered(client, world);
@@ -195,6 +199,7 @@ export function createPlay(ctx) {
   function closed(world) {
     world.play = null;
     npcs.closed(world);
+    grenades.closed(world);
     wildlife.closed(world);
     camp.closed(world);
   }
@@ -467,7 +472,7 @@ export function createPlay(ctx) {
     return world ? [world, stateOf(world)] : [null, null];
   }
 
-  const containsKit = (i) => isKit(i.id) || i.inner?.some((child) => isKit(child.id));
+  const containsSupply = (i) => isSupply(i.id) || i.inner?.some((child) => isSupply(child.id));
 
   // Requests are serialized by the client's ordered socket. Neither the
   // amount restored nor the price of the action comes from its payload.
@@ -494,7 +499,7 @@ export function createPlay(ctx) {
     ac.gained(client, id, -1);
     client.kitAt = now;
     if (client.save) {
-      stampKits(client, client.save);
+      stampSupplies(client, client.save);
       if (id === 51) client.save.hp = client.hp;
     }
     touch(client);
@@ -510,9 +515,9 @@ export function createPlay(ctx) {
     // Thrown items can land a little way off; starting items are spread around the arrival point.
     const seeding = m.seed === true && w.seedBy === client.user && Date.now() < w.seedUntil && w.seedLeft > 0 && starterLeft(w, item);
     if (client.state && !ac.reach(client, "dropping an item", dist(pos, client.state), seeding ? 14 : 12)) return;
-    // The starter pile never includes kits. A player cannot supply them as
+    // The starter pile never includes kits or grenades. A player cannot supply them as
     // initial contents, either loose or inside another item.
-    if (seeding && containsKit(item)) return;
+    if (seeding && containsSupply(item)) return;
     if (seeding) { w.seedLeft--; w.seedItems.set(item.id, w.seedItems.get(item.id) - item.a); }
     else if (!ac.spend(client, item.id, item.a, "drop") || !(item.inner || []).every((i) => ac.spend(client, i.id, i.a, "drop in a bag"))) return;
     // The owner chose to destroy dropped items: it left the pack (ledger charged above) and is gone.
@@ -650,7 +655,7 @@ export function createPlay(ctx) {
       return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items, refused: true });
     }
     const before = current.items || (Array.isArray(m.before) ? m.before.slice(0, 40).map((i) => cleanItem(i)).filter(Boolean) : []);
-    if (!current.items && before.some(containsKit))
+    if (!current.items && before.some(containsSupply))
       return send(client.ws, { t: "chest", c, rev: current.rev, items: [], refused: true });
     const items = m.items.slice(0, 40).map((i) => cleanItem(i)).filter(Boolean);
     // Items that left the chest went to this player; items that arrived must be theirs to give.
@@ -816,26 +821,27 @@ export function createPlay(ctx) {
   }
 
   // A disconnect can race the client acknowledgement. Keep server-owned
-  // quantities in both save formats, even if an older game omits the kits.
-  // Removing or appending a kit never shifts itemWear (kits have no wear).
-  function stampKits(client, data) {
+  // quantities in both save formats, even if an older game omits these supplies.
+  // Neither kits nor grenades have wear. Preserve all other itemWear positions.
+  function stampSupplies(client, data) {
     if (!data || typeof data !== "object" || Array.isArray(data)) return;
     const hashed = !!odhash.current() && Array.isArray(data.hi) && data.hi.length > 0;
     const ids = hashed ? data.hi.map(odhash.savedItem) : Array.isArray(data.ids) ? data.ids : [];
-    const counts = [51, 52].map((id) => ac.kitCount(client, id));
-    if (!counts.some(Boolean) && !ids.some(isKit)) return;
+    const supplies = [48, 49, 51, 52];
+    const counts = supplies.map((id) => ac.supplyCount(client, id));
+    if (!counts.some(Boolean) && !ids.some(isSupply)) return;
     const next = [], amounts = [], hashes = [];
     ids.forEach((id, i) => {
-      if (isKit(id)) return;
+      if (isSupply(id)) return;
       next.push(id);
       amounts.push(data.amounts?.[i] ?? 0);
       if (hashed) hashes.push(data.hi[i]);
     });
     counts.forEach((n, i) => {
       if (n <= 0) return;
-      next.push(51 + i);
+      next.push(supplies[i]);
       amounts.push(n);
-      if (hashed) hashes.push(odhash.wireOf(51 + i));
+      if (hashed) hashes.push(odhash.wireOf(supplies[i]));
     });
     data.ids = next;
     data.amounts = amounts;
@@ -848,7 +854,7 @@ export function createPlay(ctx) {
     if (raw.length > 12_000) return;
     if (!savedHashesKnown(m.data)) return ac.malformed(client, "unknown item id in a save");
     if (!ac.allowsPack(client, packCounts(m.data))) return;
-    stampKits(client, m.data);
+    stampSupplies(client, m.data);
     shop.stamp(client, m.data);   // the server's purse, whatever the game sent (shop.js)
     needs.stamp(client, m.data);   // hunger and thirst no higher than the server allows (needs.js)
     client.save = m.data;
@@ -882,7 +888,7 @@ export function createPlay(ctx) {
   async function save(client) {
     if (client.guest || !client.saveDirty || !client.save || !client.token || String(client.token).startsWith("guest:")) return;
     client.saveDirty = false;
-    stampKits(client, client.save);
+    stampSupplies(client, client.save);
     needs.stamp(client, client.save);   // hunger and thirst may have dropped since the game saved (needs.js)
     const ok = await rest(client.token, "rpc/save_player_state", { state: client.save });
     if (ok === null) client.saveDirty = true;   // try again later (for example before the SQL ran)
@@ -967,6 +973,7 @@ export function createPlay(ctx) {
       case "staff_give": return give(client, m);
       case "staff_heal": return staffHeal(client, m);
       case "ping": return ping(client, m);
+      case "grenade_throw": return grenades.release(client, m);
       case "kit_use": return useKit(client, m);
       case "drop": return drop(client, m);
       case "take": return take(client, m);
