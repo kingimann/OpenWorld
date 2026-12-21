@@ -1,0 +1,214 @@
+// Disposable room for the Unity editor and CI. Only the normal game protocol
+// crosses the sockets. No game account, cloud endpoint or saved level is used.
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import http from "node:http";
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+import { setTimeout as wait } from "node:timers/promises";
+import WebSocket from "ws";
+import { replaceablePose, standingState } from "./movement.js";
+
+const option = (key, fallback, lo, hi) => {
+  const value = Number(process.argv.find(v => v.startsWith("--" + key + "="))?.split("=")[1]);
+  return Number.isFinite(value) ? Math.max(lo, Math.min(hi, value)) : fallback;
+};
+const clients = Math.trunc(option("players", 2, 2, 8));
+const delay = Math.trunc(option("delay", 0, 0, 350));
+const skip = Math.trunc(option("skip", 0, 0, 50));
+const width = option("width", 2, .5, 6);
+const depth = option("depth", 2, .5, 6);
+const pause = process.argv.includes("--view") ? 440 : 5;
+const names = ["Avery","Blake","Cleo","Dev","Ellis","Finn","Gia","Harper"];
+const peers = [];
+const start = Date.now();
+let child, room, door, phase = "", failure = "", dropped = 0, stopped = false;
+const plateX = 1.17 + width / 2;
+const number = n => String(Math.round(n * 100) / 100);
+const mask = fn => peers.reduce((m,p,i) => m | (fn(p) ? 1 << i : 0),0);
+function trace(kind, label, actor = -1) {
+  const event = { kind, label, actor, ms: Date.now()-start, count: clients, dropped,
+    connected: mask(p=>p.online), inside: mask(p=>p.online && p.inside),
+    known: mask(p=>p.online && p.known), open: mask(p=>p.online && p.open) };
+  console.log(JSON.stringify(event));
+  if (kind === "step") phase=label;
+}
+async function until(test, reason, timeout=6500) {
+  const end=Date.now()+timeout;
+  while (!test()) {
+    if (failure || Date.now()>=end) throw Error(failure || reason);
+    await wait(15);
+  }
+}
+const auth = http.createServer((req,res) => {
+  req.resume();
+  const reply = body => { res.setHeader("Content-Type","application/json"); res.end(JSON.stringify(body)); };
+  const name=(req.headers.authorization || "").replace("Bearer lab-","");
+  if(!names.includes(name)){res.writeHead(401);res.end();return;}
+  const i=names.indexOf(name);
+  const id="00000000-0000-4000-8000-00000000000"+(i+1);
+  if(req.url==="/auth/v1/user")return reply({ id,email:name+"@test.invalid",user_metadata:{ username:name } });
+  if(req.url.startsWith("/rest/v1/profiles?"))return reply([{username:name,role:"player"}]);
+  if(req.url.startsWith("/rest/v1/rpc/"))return reply(null);
+  reply([]);
+});
+async function boot() {
+  await new Promise((resolve,reject)=>auth.once("error",reject).listen(0,"127.0.0.1",resolve));
+  const env={ALLOW_GUESTS:"0",SPAWN_POINTS:"0,0,0,0",OFFICIAL_SERVERS:"",
+    SUPABASE_URL:"http://127.0.0.1:"+auth.address().port,SUPABASE_KEY:"local",NODE_ENV:"test"};
+  for(const key of ["SystemRoot","TEMP","TMP","PATH"]) if(process.env[key])env[key]=process.env[key];
+  child=fork(fileURLToPath(new URL("./server.js",import.meta.url)),["--local-room"],{
+    cwd:fileURLToPath(new URL(".",import.meta.url)),execArgv:[],env,windowsHide:true,
+    stdio:["ignore","ignore","pipe","ipc"]});
+  child.stderr.on("data", d=>process.stderr.write(d));
+  child.on("exit",()=>{if(!stopped)failure="The test server stopped unexpectedly.";});
+  child.on("error",e=>{failure=e.message;});
+  let port=0;
+  child.on("message",m=>{if(m.t==="listening")port=m.port;});
+  await until(()=>port,"Timed out waiting for loopback server.");
+  return "ws://127.0.0.1:"+port+"/ws";
+}
+
+function client(index,url) {
+  const ws=new WebSocket(url);
+  const p={index,ws,online:false,inside:false,known:false,open:false,events:[],jumps:0};
+  peers[index]=p;
+  ws.on("error",e=>{if(!p.leaving)failure=e.message;});
+  ws.on("close",()=>{p.online=false;if(!p.leaving)failure="Unexpected disconnect for "+names[index];});
+  ws.on("message",buf=>{
+    const m=JSON.parse(buf.toString());
+    if(m.t==="comp_door" && m.id===door){p.known=m.controlled;p.open=m.open;p.changes=(p.changes||0)+1;}
+    if(m.t==="comp_live"){
+      const i=m.doorIds?.indexOf(door) ?? -1;
+      p.known=i>=0;p.open=i>=0 && m.doorOpen[i];
+    }
+    if(m.t==="s"){
+      if((m.f & 4) && m.id===peers[1]?.id)p.jumps++;
+      p.seen=m;
+      return;
+    }
+    if(["error","script_error","comp_error","server_error","join_error"].includes(m.t))failure=m.msg || m.t;
+    if(["lobby","welcome","placed_world","script_thing","comp_set","comp_live","spawn","despawn"].includes(m.t))p.events.push(m);
+  });
+  p.send=async m=>{if(delay)await wait(delay);ws.send(JSON.stringify(m));};
+  p.next=async (t,ok=()=>true)=>{
+    const find=()=>p.events.findIndex(m=>m.t===t && ok(m));
+    await until(()=>find()>=0,names[index]+" did not receive "+t);
+    return p.events.splice(find(),1)[0];
+  };
+  return p;
+}
+async function join(index,url) {
+  const p=client(index,url);
+  await once(p.ws,"open");
+  await p.send({t:"hello",token:"lab-"+names[index],v:2});
+  await p.next("lobby");
+  await p.send(room?{t:"join",server:room}:{t:"create",name:"Local playtest",access:"private",max:clients});
+  const entry=await p.next("welcome");
+  room=entry.server.id;
+  p.online=true;p.id=entry.id;p.netId=entry.yourNetId;p.snapshot=entry.snapshot;
+  await p.send({t:"script_hello"});
+  await p.next("placed_world");
+  await p.send({t:"comp_hello"});
+  const state=await p.next("comp_live");
+  assert.equal(state.sensors,true,"Room is missing the shared door update");
+  return p;
+}
+async function place(kind,x) {
+  const owner=peers[0];
+  await owner.send({t:"script_place",kind,label:"Test "+kind,x,y:0,z:0,ry:0});
+  const notes=await Promise.all(peers.map(p=>p.next("script_thing",m=>m.thing.kind===kind)));
+  assert(notes.every(m=>m.thing.id===notes[0].thing.id),"Object identities disagree");
+  return notes[0].thing.id;
+}
+async function link() {
+  const source=await place("Plate",plateX);
+  door=await place("Door",plateX+1.65);
+  const entry=(t,o)=>({t,on:true,k:Object.keys(o),v:Object.values(o)});
+  const data=JSON.stringify({v:1,c:[
+    entry("BoxCollider",{trigger:"true",center:"0,0.8,0",size:[number(width),"2",number(depth)].join(",")}),
+    entry("Connection",{event:"Player enters",target:door,action:"Hold door open"})]});
+  await peers[0].send({t:"comp_set",id:source,data});
+  await Promise.all(peers.map(p=>p.next("comp_set",m=>m.id===source)));
+  await until(()=>peers.every(p=>p.known && !p.open),"Sensor did not register closed on every peer");
+}
+async function verify(open,label,actor) {
+  const agrees=()=>peers.filter(p=>p.online).every(p=>p.known && p.open===open);
+  await until(agrees,"Peers did not agree on "+(open?"open":"closed")+" state");
+  await wait(Math.max(175,pause));
+  assert(agrees(),"Door changed after settling");
+  trace("check",label,actor);
+}
+let sent=0;
+async function walk(p,inside,jump=false,acrossDepth=false){
+  const edge=acrossDepth?depth/2+.25:0, centre=acrossDepth?0:plateX;
+  const from=p.inside?centre:edge, to=inside?centre:edge;
+  const x=acrossDepth?plateX:to, z=acrossDepth?to:0;
+  const steps=Math.ceil(Math.abs(to-from)/.52);
+  for(let i=1;i<=steps;i++){
+    await wait(64);
+    if(i<steps && skip && Math.floor(++sent*skip/100)>Math.floor((sent-1)*skip/100)){dropped++;continue;}
+    const coord=from+(to-from)*i/steps;
+    await p.send({t:"s",x:acrossDepth?plateX:coord,y:0,z:acrossDepth?coord:0,h:0,f:jump && i===steps?4:0,r:-1});
+  }
+  p.inside=inside;
+  const viewer=peers.find(x=>x!==p && x.online);
+  await until(()=>viewer.seen?.id===p.id && Math.abs(viewer.seen.x-x)<.01 && Math.abs(viewer.seen.z-z)<.01,"Movement did not reach observer");
+}
+async function leave(p){
+  p.leaving=true;
+  const closed=once(p.ws,"close");p.ws.terminate();await closed;
+}
+async function run(){
+  assert(replaceablePose({t:"s",f:2,r:9}));
+  for(const bit of [4,8,16])assert(!replaceablePose({t:"s",f:bit,r:-1}));
+  assert(!replaceablePose({t:"s",f:0,r:0}));
+  assert.deepEqual(standingState({f:30,r:4}),{f:2,r:-1});
+  trace("step","Starting a private local room");
+  const url=await boot();
+  let a=await join(0,url);
+  await Promise.all(Array.from({length:clients-1},(_,i)=>join(i+1,url)));
+  const b=peers[1];
+  trace("check",clients+" test players connected");
+  trace("step","Linking a plate to a door");
+  await link();
+  await verify(false,"All players see the closed door");
+  trace("step","Avery walks onto the plate",0);
+  await walk(a,true);
+  await verify(true,"Everyone sees it open",0);
+  await walk(a,false,false,true);
+  await verify(false,"Avery steps past the front edge",0);
+  await walk(a,true,false,true);
+  await verify(true,"Avery steps back onto the plate",0);
+  await walk(b,true,true);
+  await until(()=>peers.every(p=>p===b || p.jumps>0),"An observer missed the jump");
+  trace("check","Blake joins Avery and jumps once",1);
+  const changes=b.changes;
+  await walk(a,false);
+  await verify(true,"Avery leaves the plate. Blake holds it open",0);
+  assert(peers.every(p=>p===b || p.jumps===1),"Blake should jump once for each observer");
+  assert.equal(b.changes,changes,"Unexpected door toggle");
+  const oldId=a.netId;
+  await leave(a);
+  trace("step","Reconnecting Avery while Blake stays inside",0);
+  await wait(220);
+  a=await join(0,url);
+  assert(oldId && a.netId===oldId,"Room did not restore Avery's identity");
+  const pose=a.snapshot.find(x=>x.id===b.id);
+  assert(pose && !(pose.f & 4),"Stale jump in room snapshot");
+  assert(a.known && a.open,"Rejoining peer missed the occupied door");
+  trace("check","Avery returns with the same identity and current door state",0);
+  await leave(b);
+  await verify(false,"Blake disconnects. The empty plate releases the door",1);
+  assert(!failure,failure);
+  trace("done","All checks passed");
+}
+const watchdog=setTimeout(()=>{trace("fail","Timed out during "+phase);process.exit(1);},60000);
+try { await run(); }
+catch(e) { trace("fail",phase+" — "+e.message); process.exitCode=1; }
+finally {
+  clearTimeout(watchdog); stopped=true;
+  for(const p of peers)if(p){p.leaving=true;p.ws.terminate();}
+  if(child?.connected)child.disconnect();
+  auth.closeAllConnections();auth.close();
+}

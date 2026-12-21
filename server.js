@@ -51,6 +51,7 @@ import { createFX } from "./fx.js";
 import { createMaterials, checkMaterial, hasImage } from "./materials.js";
 import { createTerrain } from "./terrain.js";
 import { createVoxel } from "./voxel.js";
+import { replaceablePose, standingState } from "./movement.js";
 import { createComponents } from "./components.js";
 import { createMedia } from "./media.js";
 import { createCommunity } from "./community.js";
@@ -147,7 +148,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 9, houseBlueprints: 3, fireSpread: 1, ...community.health() }));
+                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 9, houseBlueprints: 3, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -288,7 +289,7 @@ const STATE_BACKLOG = 256 * 1024;
 function broadcast(world, obj, except) {
   if (!world) return;
   const text = JSON.stringify(obj);
-  const state = obj.t === "s";
+  const state = replaceablePose(obj);
   if (TAPPED.has(obj.t)) progress.seen(world, obj);   // XP for what the server accepted (progress.js)
   for (const c of world.players.values()) {
     if (c === except || c.ws.readyState !== c.ws.OPEN) continue;
@@ -418,7 +419,12 @@ async function secretRpc(fn, body) {
 }
 const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), rank, leaveServer: (c, why, reason) => leaveServer(c, why, reason),
                              kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
-const play = createPlay({ playerRpc: (token, fn, body) => call(token, fn, body, true),
+const atomicBlueprints = process.env.ATOMIC_BLUEPRINTS === "1" && !HOSTING;
+if (atomicBlueprints && (!SUPABASE_URL || !SUPABASE_SECRET))
+  throw new Error("ATOMIC_BLUEPRINTS requires SUPABASE_URL and SUPABASE_SECRET on the main service");
+const play = createPlay({
+                          blueprintRpc: atomicBlueprints ? secretCall : null,
+                          playerRpc: (token, fn, body) => call(token, fn, body, true),
                           vehicleBlast: (...args) => vehicles.blast(...args), repairFromKit: (c, id) => vehicles.repairFromKit(c, id), servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac,
                           loaded: (c, saved) => quests.loaded(c, saved),
@@ -458,7 +464,7 @@ const scripts = createScripts({ servers: editServers, send, broadcast: editBroad
 const ui = createUI({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-made interfaces (ui.js)
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
 // A destroyed box leaves its contents in a bag (play.js spawnBag, with the death bags of PR 5).
-const build = createBuild({ servers: editServers, placed, send, broadcast: editBroadcast, rank, ac, exchange: play.craft, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items),
+const build = createBuild({ servers: editServers, placed, send, broadcast: editBroadcast, rank, ac, exchange: play.craft, blueprint: play.blueprint, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items),
                             weaponHit: (c, m, metres, what) => play.weaponHit(c, m, metres, what) });   // weapon damage on pieces (weapons.js)
 // Rentable apartments: rent with shop coins, door keys, locker, furniture, respawn at home (apartments.js), kept in the placed store as private cat "apt".
 const apartments = createApartments({ servers, placed, send, ac, partyOf, notice: (u, msg) => notice(u, msg), charge: (c, coins) => play.charge(c, coins) });
@@ -607,7 +613,7 @@ function sameSecret(world, password) {
 
 function entity(c, extra = {}) {
   return { netId: c.netId, id: c.id, user: c.user, name: c.name, username: c.username, role: c.role,
-           ...(c.guest && { guest: true }), party: partyOf.get(c.user) || "", ...c.state, ...extra };
+           ...(c.guest && { guest: true }), party: partyOf.get(c.user) || "", ...standingState(c.state), ...extra };
 }
 
 function ghostEntity(g) {
@@ -789,7 +795,7 @@ function leaveServer(client, why, reason = why === null ? "disconnected" : "left
     play.left(client, world);
     vehicles.left(client, world);   // frees the seat, veh_exit (vehicles.js)
     if ((reason === "disconnected" || reason === "timeout") && client.user && client.state) {
-      const g = { netId: client.netId, id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, guest: !!client.guest, state: { ...client.state, vx: 0, vz: 0, mx: 0, my: 0, f: client.state.f & 96 } };
+      const g = { netId: client.netId, id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, guest: !!client.guest, state: { ...client.state, vx: 0, vz: 0, mx: 0, my: 0, f: client.state.f & 96, r: -1 } };
       g.timer = setTimeout(() => despawnGhost(world, g.user, reason), REJOIN_GRACE_MS);
       world.ghosts.set(client.user, g);
       broadcast(world, { t: "away", netId: client.netId, id: client.id });
@@ -1392,10 +1398,14 @@ wss.on("connection", (ws) => {
       case "party_kick": return kick(client, m.to);
       case "party_lead": return promote(client, m.to);
       default:
+        if (play.purchaseConflict(client, m)) return;
         if (progress.handle(client, m)) return;   // progress_get, perk_buy, perk_reset (progress.js)
         if (quests.handle(client, m)) return;   // quest rewards, party quests; stamps saves (quests.js)
+        if (m.t === "draft_publish" && build.isReserved(servers.get(client.room)))
+          return send(client.ws, { t: "draft_published", put: 0, removed: 0, skipped: [], error: "A house is being saved. Please retry." });
         if (client.room && drafts.handle(client, m)) return;   // draft_on, draft_off, draft_publish (drafts.js)
         if (client.room && drafts.refuse(client, m)) return;   // item gives and priced building stay live-only
+        if (m.t === "placed_state" && client.room && components.controlsDoor?.(drafts.worldOf(client), m.id)) return;
         if (client.room && servers.has(client.room) && drafts.run(client, () => placed.handle(client, drafts.worldOf(client), m))) return;   // placed_hello, placed_state (placed.js)
         if (client.room && servers.has(client.room) && perms.handle(client, servers.get(client.room), m)) return;   // permissions, kick and ban (perms.js)
         if (client.room && drafts.run(client, () => worldEdit.handle(client, m))) return;   // moved, deleted and added city objects (worldedit.js)
@@ -1775,7 +1785,15 @@ async function shutdown(msg, exitCode = 0) {
 process.on("SIGTERM", () => shutdown());
 process.on("SIGINT", () => shutdown());
 
-server.listen(PORT, () => {
+// The Unity test room only accepts local peers. Ask the OS for an unused
+// port and report it privately to the parent, which owns this process.
+const localLab = process.send && process.argv.includes("--local-room");
+if (localLab) process.once("disconnect", () => process.exit(0));
+server.listen(localLab ? { port: 0, host: "127.0.0.1" } : PORT, () => {
+  if (localLab) {
+    process.send({ t: "listening", port: server.address().port });
+    return;
+  }
   console.log(`Listening on ${PORT}${ALLOW_GUESTS ? " (guests allowed)" : ""}${community.hosting ? " (player-hosted)" : ""}`);
   community.start();
   if (admin && !ADMIN_PORT) dashboardHello(PORT);

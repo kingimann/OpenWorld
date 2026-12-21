@@ -184,7 +184,7 @@
       "fields": [
         { "key": "event", "label": "Event", "kind": "choice", "def": "Button pressed", "options": ["Button pressed", "Player enters", "Player exits", "Object breaks", "Item collected", "Collision"] },
         { "key": "target", "label": "Target", "kind": "text", "def": "", "len": 96, "tip": "The target object's ID stays the same when you rename it." },
-        { "key": "action", "label": "Action", "kind": "choice", "def": "Toggle door", "options": ["Toggle door", "Open door", "Close door", "Toggle light", "Turn light on", "Turn light off", "Toggle mover", "Start mover", "Stop mover", "Toggle particles", "Play particles", "Stop particles", "Play sound", "Stop sound"] }
+        { "key": "action", "label": "Action", "kind": "choice", "def": "Toggle door", "options": ["Toggle door", "Open door", "Close door", "Hold door open", "Toggle light", "Turn light on", "Turn light off", "Toggle mover", "Start mover", "Stop mover", "Toggle particles", "Play particles", "Stop particles", "Play sound", "Stop sound"] }
       ] },
     { "type": "SoundEmitter", "title": "Sound Emitter", "group": "Audio", "max": 1, "virtual": true,
       "help": "A sound from the Sound browser that rides on this object (made in the Sounds tool).",

@@ -187,6 +187,8 @@ export function createBank({ servers, byUser, send, notice, ac, store, now = () 
       send(c.ws, { t: "bank_result", r, ok, why: why || undefined, open: !!s.open, balance: s.balance || 0, coins: Number.isInteger(c.coins) ? c.coins : 0 });
     };
     if (guest(c)) return answer(false, "Create an account to use the bank.", { open: false, balance: 0 });
+    if (c.blueprintBusy && (m.t === "bank_deposit" || m.t === "bank_withdraw"))
+      return answer(false, "Wait for your house purchase to finish.");
     const refused = where(c, m);
     if (refused) return answer(false, refused);
     if ((c.hp ?? 100) <= 0) return answer(false, "You can't do that while knocked out.");

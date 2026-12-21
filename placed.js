@@ -212,6 +212,20 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     for (const r of rows) { map.set(r.id, r); mark(world, r.id); }
     return rows;
   }
+  // These rows were committed in one transaction with the buyer's pack.
+  // Do not requeue them to the ordinary upsert path. Preserve a later edit
+  // or deletion if the world was closed and reopened during reconciliation.
+  function installPurchase(world, records) {
+    const map = mapOf(world), pending = dirty.get(keyOf(world))?.pending;
+    const added = [];
+    for (const row of records) {
+      if (map.has(row.id) || pending?.has(row.id)) continue;
+      const r = clean(row);
+      map.set(r.id, r);
+      added.push(r);
+    }
+    return added;
+  }
   function setState(world, id, state) {
     const r = get(world, id);
     if (!r) return null;
@@ -416,5 +430,5 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     return false;
   }
 
-  return { keyOf, ready, list, get, put, insertBatch, setState, drop, meta, snapshot, keeperOf, handle, flushAll, flushWorld, editable, virtual, lockedFor, sweep, onDrop };
+  return { keyOf, ready, list, get, put, insertBatch, installPurchase, setState, drop, meta, snapshot, keeperOf, handle, flushAll, flushWorld, editable, virtual, lockedFor, sweep, onDrop };
 }

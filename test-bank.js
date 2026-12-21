@@ -77,6 +77,12 @@ res = await ask(ann, { t: "bank_open" });
 assert(res.ok && res.open && res.balance === 0, "opening an account at a teller");
 res = await ask(ann, { t: "bank_deposit", a: 40 });
 assert(res.ok && res.balance === 40 && ann.coins === 60 && res.coins === 60, "depositing $40 moves it from the purse to the account");
+ann.blueprintBusy = true;
+for (const t of ["bank_withdraw","bank_deposit"]) {
+  res = await ask(ann, { t, a: 1 });
+  assert(!res.ok && /house purchase/.test(res.why) && res.balance === 40 && res.coins === 60, t + " waits for the house receipt");
+}
+delete ann.blueprintBusy;
 res = await ask(ann, { t: "bank_deposit", a: 1000 });
 assert(!res.ok && ann.coins === 60 && res.balance === 40, "can't deposit more cash than you carry");
 res = await ask(ann, { t: "bank_withdraw", a: 15 });

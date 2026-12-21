@@ -138,7 +138,7 @@ import { HOUSES } from "./house-plans.js";
 import { isShelf, validShelfGrid } from "./shelf-storage.js";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
-export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag, weaponHit, exchange = ac?.craft }) {
+export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag, weaponHit, exchange = ac?.craft, blueprint = null }) {
   let seq = 0;
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "build_error", msg });
@@ -416,6 +416,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (!r || (!shelf && (r.cat !== "build" || !KINDS[r.kind]?.box))) return;
     const s = shelf ? parse(r.state, { shelfStorage: true, rev: 0, items: [] }) : stateOf(r);
     const refuse = () => send(c.ws, { t: "build_state", id: r.id, state: JSON.stringify(s), refused: true });
+    if (c.blueprintBusy) return refuse();
     if (int(m.rev, 0, 1e9, -1) !== (s.rev || 0)) return refuse();
     if (!mayUse(c, world, r)) return refuse();
     if (c.state && dist(centre(r), c.state) > LIMITS.useReach) return refuse();
@@ -492,10 +493,16 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   // Only server blueprints define parts, styles and quantities. The player
   // chooses a plan, its centre on the floor, and one of four quarter turns.
   const houseReceipts = new Map();
-  function house(c, world, m) {
+  // Player worlds can be reopened with a different room id during an RPC.
+  const reservations = new Map();
+  const reserved = world => !!(blueprint && world && !world.draft && reservations.has(placed.keyOf(world)));
+  function house(c, world, m, tx = null) {
     const op = typeof m.op === "string" && m.op.length <= 64 ? m.op : "";
     const deny = why => send(c.ws, { t: "build_house_result", op, ok: false, why });
     if (!c.user || !/^[0-9a-f]{32}$/.test(op)) return deny("Invalid house request.");
+    // A repeated click or room transition must not cause a refund while
+    // the authoritative receipt for this operation is still outstanding.
+    if (!tx && c.blueprintBusy?.key === c.user + ":" + op) return;
     if (!world || world.players?.get(c.id) !== c || c.replaced) return deny("Join a server to build.");
     if (c.draft || c.draftJoining || world.draft) return deny("Return to the live world to build a house.");
     if (!world.placedLoaded) return deny("Wait for placed buildings to load.");
@@ -511,10 +518,14 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       houseReceipts.delete(first);
     }
     const key = c.user + ":" + op;
-    const request = JSON.stringify([c.room, m.plan, m.mode, m.x, m.y, m.z, m.ry]);
+    const durable = blueprint && m.mode === "survival";
+    const request = JSON.stringify([durable ? placed.keyOf(world) : c.room, m.plan, m.mode, m.x, m.y, m.z, m.ry]);
     const known = houseReceipts.get(key);
     if (known) return known.request === request ? send(c.ws, known.result) : deny("House request changed.");
-    if (!allowed(c, "house", .5, 2)) return deny("Wait a moment before placing another house.");
+    if (!tx && (c.blueprintBusy || reserved(world))) {
+      return deny("A house placement is in progress. Please retry.");
+    }
+    if (!tx && !allowed(c, "house", .5, 2)) return deny("Wait a moment before placing another house.");
     const reply = (ok, why) => {
       const result = { t: "build_house_result", op, ok, why };
       if (houseReceipts.size >= 16384) houseReceipts.delete(houseReceipts.keys().next().value);
@@ -524,6 +535,27 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const freePlacement = m.mode === "create";
     if (String(c.token).startsWith("guest:") || !canBuild(c, world) || (freePlacement && !creative(c, world)))
       return reply(false, "You don't have permission to build here.");
+    if (!tx && durable) {
+      // A committed retry must succeed before geometry tests see its own house.
+      const args = { p_user: c.user, p_world: placed.keyOf(world), p_op: op, p_request: request };
+      const lock = c.blueprintBusy = world.blueprintBusy = { key, request, args };
+      reservations.set(args.p_world, lock);
+      lock.unlock = () => {
+        if (reservations.get(args.p_world) === lock) reservations.delete(args.p_world);
+        if (c.blueprintBusy === lock) delete c.blueprintBusy;
+        if (world.blueprintBusy === lock) delete world.blueprintBusy;
+      };
+      blueprint.lookup(c, args).then(status => {
+        if (c.ws.readyState !== c.ws.OPEN || c.user !== args.p_user) return;
+        if (status === "replay") return reply(true, "");
+        if (status !== "new") return deny("Could not verify this house request. Please retry.");
+        if (worldOf(c) !== world) return deny("Return to the original world.");
+        house(c, world, m, lock); // revalidate position, membership and rights after I/O
+      }).catch(() => deny("Could not verify this house request.")).finally(() => {
+        if (!lock.committing) lock.unlock();
+      });
+      return;
+    }
     if (!Number.isFinite(c.hp) || c.hp <= 0 || !validPoint(c.state)) return reply(false, "You must be alive to build.");
     const all = placed.list(world);
     const existing = all.filter(r => r.cat === "build");
@@ -585,6 +617,22 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       }
     }
 
+    if (tx) {
+      blueprint.commit(c, tx.args, [...bill].flat(), rows, () => {
+        const added = placed.installPurchase(world, rows);
+        for (const live of servers.values()) {
+          if (!live.placedLoaded || live.draft || placed.keyOf(live) !== tx.args.p_world) continue;
+          for (const r of added) broadcast(live, { t: "build_piece", piece: wire(r), by: c.id, ref: 0, freePlacement: false });
+        }
+      }, status => {
+        tx.unlock();
+        if (status === "committed") reply(true, "");
+        else if (["refused","short","busy"].includes(status))
+          reply(false, "Could not place this house. Check your saved materials and try again.");
+      });
+      tx.committing = true;
+      return;
+    }
     const saved = placed.insertBatch(world, rows, () => freePlacement || exchange?.(c, [...bill].flat(), null, 0));
     if (!saved) return reply(false, "Could not place this house. Check your saved materials and try again.");
     for (const r of saved) broadcast(world, { t: "build_piece", piece: wire(r), by: c.id, ref: 0, freePlacement });
@@ -592,6 +640,12 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   }
 
   function run(c, world, m) {
+    // The pack is reserved even if the buyer changed rooms. Other players
+    // can still use storage, doors and their own inventory normally.
+    if (c.blueprintBusy && ["build_place","build_remove","build_repair","build_grade"].includes(m.t)) {
+      error(c, "Please wait for your house purchase to finish.");
+      return true;
+    }
     if (m.mode !== undefined && m.mode !== "survival" && m.mode !== "create") {
       error(c, "Unknown building mode."); return true;
     }
@@ -600,7 +654,10 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     }
     switch (m.t) {
       case "build_hello": hello(c, world); return true;
-      case "build_place": place(c, world, m); return true;
+      case "build_place":
+        if (reserved(world)) error(c, "A house placement is in progress. Please retry.");
+        else place(c, world, m);
+        return true;
       case "build_remove": remove(c, world, m); return true;
       case "build_repair": repair(c, world, m); return true;
       case "build_grade": changeGrade(c, world, m); return true;
@@ -617,12 +674,16 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   function handle(c, m) {
     if (typeof m.t !== "string" || !m.t.startsWith("build_")) return false;
     const world = worldOf(c);
-    if (m.t === "build_craft") { craft(c, world, m); return true; }
+    if (m.t === "build_craft") {
+      if (c.blueprintBusy) send(c.ws, { t: "build_crafted", op: m.op, ok: false, why: "House placement in progress." });
+      else craft(c, world, m);
+      return true;
+    }
     if (m.t === "build_house") { house(c, world, m); return true; }
     if (!world) return true;
     if (!world.placedLoaded) { placed.ready(world).then(() => { if (c.room === world.id) run(c, world, m); }); return true; }
     return run(c, world, m);
   }
 
-  return { handle, KINDS, LIMITS };
+  return { handle, isReserved: reserved, KINDS, LIMITS };
 }

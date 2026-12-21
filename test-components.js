@@ -237,3 +237,97 @@ const rigid = checkSet(set([comp("Rigidbody",{interpolation:"Extrapolate",freeze
 const kept = (part,key,value)=>part.v[part.k.indexOf(key)]===value;
 assert(kept(rigid.set.c[0],"interpolation","Extrapolate") && kept(rigid.set.c[0],"freezeRotationX","true") &&
   kept(rigid.set.c[0],"detection","Speculative") && kept(rigid.set.c[1],"contactOffset","0.037"),"motion constraints and collider contact offset survive a save");
+
+// Pressure plates use only authenticated world members' authoritative positions.
+// No trigger packet from the player is required.
+placed.setState = (w,id,state) => { store.get(id).state = state; };
+const padId = "t00000093", pad2 = "t00000094";
+const pad = { id:padId, cat:"script", kind:"Plate", owner:"sam", x:0,y:0,z:0 };
+store.set(padId,pad);
+store.set(pad2,{...pad,id:pad2,x:7});
+const door = store.get(doorId);
+door.owner = "sam";
+door.state = JSON.stringify({sign:"Welcome",open:false});
+const trigger = comp("BoxCollider",{trigger:"true",center:"0,0.8,0",size:"2,2,2"});
+const hold = link("Hold door open",doorId,"Player enters");
+const savePad = (who=sam,id=padId,parts=[trigger,hold]) => {
+  who.compRate = {};
+  const before = said.length;
+  comps.handle(who,{t:"comp_set",id,data:set(parts)});
+  return said.length>before ? said.at(-1).msg : "";
+};
+assert(savePad(guest) && savePad(ann), "neither a guest nor another builder can wire Sam's sensor");
+world.locks = {[doorId]:ann};
+assert(savePad().includes("edited"), "sensor respects the door edit lock");
+world.locks = {};
+meta.set("scripts.everyone",false);
+assert(savePad().includes("permission"), "sensor wiring checks builder rights");
+meta.delete("scripts.everyone");
+store.set("claim",{id:"claim",cat:"build",kind:"Claim post",owner:"ann",x:1,z:0,data:"{}"});
+assert(savePad().includes("claim"), "sensor rejects placement in another player's claim");
+store.delete("claim");
+door.owner = "ann";
+assert(savePad().includes("same owner"), "sensors preserve target ownership");
+door.owner = "sam";
+door.data = JSON.stringify({nodes:[{type:"LockedDoor"}]});
+assert(savePad().includes("plain Door"), "a locked door cannot be bypassed by a sensor");
+door.data = JSON.stringify({nodes:[{type:"OnInteract"},{type:"Door"}]});
+assert(savePad(sam,padId,[hold]) && savePad(sam,padId,[trigger,hold,comp("Mover")]) &&
+  savePad(sam,padId,[trigger,link("Hold door open")]) && savePad(sam,padId,[trigger,link("Toggle door",doorId,"Player enters")]),
+  "unbounded, moving and incompatible sensors cannot be created");
+const at = (p,x,z=0,y=0) => { p.state = {x,y,z}; };
+at(sam,4); at(ann,4);
+world.players = new Map([[1,sam],[2,ann]]);
+assert(!savePad() && comps.controlsDoor(world,doorId) && !last("comp_door").open, "empty plate starts closed");
+const opened = () => JSON.parse(door.state).open;
+const poll = () => { comps.tickDoors(world); return opened(); };
+at(sam,0);
+assert(poll() && last("comp_door").open && JSON.parse(door.state).sign==="Welcome" && JSON.parse(door.state).x===1,
+  "first occupant opens door without erasing the door pose or unrelated state");
+const count = sent.length;
+at(ann,.45); poll(); at(sam,4);
+assert(poll() && sent.length===count, "no extra toggles or broadcasts when the first of two leaves");
+comps.handle(sam,{t:"comp_hello"});
+const snapshots = told("sam");
+assert(snapshots.sensors && snapshots.doorIds[0]===doorId && snapshots.doorOpen[0], "late join sees open door from server");
+world.players.delete(2);
+assert(!poll(), "disconnect closes the door after the last occupant leaves");
+world.players.set(2,ann);
+assert(poll(), "rejoining in the volume reopens the door");
+ann.hp = 0;
+assert(!poll(), "dead players do not hold the door");
+ann.hp = 100; ann.draft = {};
+assert(!poll(), "private draft players cannot drive a live door");
+ann.draft = null;
+comps.handle(ann,{t:"comp_preview",preview:true});
+assert(!poll(), "a builder testing in the live editor is excluded from shared sensors");
+at(sam,0);
+assert(poll(), "local Play does not exclude the other player");
+at(sam,4);
+comps.handle(ann,{t:"comp_hello",preview:true});
+assert(!poll() && !told("ann").doorOpen[0], "rejoining in Play restores the exclusion");
+comps.handle(ann,{t:"comp_preview",preview:false});
+assert(poll(), "Stop restores ordinary door participation");
+comps.handle(ann,{t:"comp_preview",preview:true});
+const systemNow = Date.now;
+Date.now = () => systemNow()+16000;
+assert(poll(), "a missed Stop cannot leave the player excluded indefinitely");
+Date.now = systemNow;
+at(ann,0,0,3);
+assert(!poll(), "players upstairs do not trip the ground-floor plate");
+at(ann,7);
+assert(!savePad(sam,pad2) && poll(), "a second sensor can drive the same door");
+at(sam,0); at(ann,4);
+assert(poll(), "leaving the second plate cannot close an occupied first plate");
+placed.drop(world,padId);
+assert(!poll() && comps.controlsDoor(world,doorId), "deleting one plate releases only that input");
+store.set(pad2,{...store.get(pad2),ry:90,sx:2});
+assert(!savePad(sam,pad2,[comp("BoxCollider",{trigger:"true",center:"1,0.5,0",size:"1,2,1"}),hold]),"rotated scaled sensor accepted");
+at(sam,7,-2);
+assert(poll(), "rotated center and nonuniform box scale match the editable local volume");
+at(sam,7.6,-2);
+assert(!poll(), "player outside narrow sensor width stays outside");
+at(sam,7,-2); poll();
+placed.drop(world,pad2);
+assert(!opened() && !comps.controlsDoor(world,doorId) && !last("comp_door").controlled,
+  "last removed sensor closes and releases the door for ordinary interactions");
