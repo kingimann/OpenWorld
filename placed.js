@@ -367,6 +367,12 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     }
   }
 
+  async function flushWorld(world, attempts = 1) {
+    const key = keyOf(world);
+    await flush(key, attempts);
+    return !dirty.has(key);
+  }
+
   async function flushAll({ attempts = 1 } = {}) {
     await Promise.all([...dirty.keys()].map(key => flush(key, attempts)));
     return dirty.size === 0;
@@ -397,5 +403,5 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     return false;
   }
 
-  return { keyOf, ready, list, get, put, setState, drop, meta, snapshot, keeperOf, handle, flushAll, editable, virtual, lockedFor, sweep, onDrop };
+  return { keyOf, ready, list, get, put, setState, drop, meta, snapshot, keeperOf, handle, flushAll, flushWorld, editable, virtual, lockedFor, sweep, onDrop };
 }
