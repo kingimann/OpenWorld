@@ -946,6 +946,47 @@ export function createPlay(ctx) {
     if (hashed) data.hi = hashes;
   }
 
+  // Mirror the exchange in the cached pack before replying. A disconnect
+  // after the ledger charge must not save the old ingredients with a new kit.
+  // Ingredients are loose stacks only. Append products in order so existing
+  // tool wear and loaded-round entries still refer to the same instances.
+  function craft(client, cost, product, quantity) {
+    const data = client.save;
+    let next;
+    const guest = client.guest || String(client.token).startsWith("guest:");
+    if (!guest) {
+      if (!canSave(client) || !validPlayerSave(data) || !(data.ids || data.hi)) return false;
+      const hashed = odhash.current() && data.hi?.length;
+      const ids = hashed ? data.hi.map(odhash.savedItem) : data.ids || [];
+      const left = new Map();
+      for (let i = 0; i < cost.length; i += 2) left.set(cost[i], (left.get(cost[i]) || 0) + cost[i + 1]);
+      next = { ...data, ids: [], amounts: [] };
+      if (hashed) next.hi = [];
+      ids.forEach((id, i) => {
+        const available = data.amounts[i], need = left.get(id) || 0;
+        const taken = Math.min(available, need);
+        if (taken) left.set(id, need - taken);
+        if (taken === available) return;
+        next.ids.push(id);
+        next.amounts.push(available - taken);
+        if (hashed) next.hi.push(data.hi[i]);
+      });
+      // A pickup may have reached the ledger before the player's latest pack.
+      // Require both to fund the entire exchange before changing either.
+      for (const remaining of left.values()) if (remaining !== 0) return false;
+      next.ids.push(product);
+      next.amounts.push(quantity);
+      if (hashed) next.hi.push(odhash.wireOf(product));
+      if (!validPlayerSave(next)) return false;
+    }
+    if (!ac.craft(client, cost, product, quantity)) return false;
+    if (next) {
+      client.save = next;
+      client.saveDirty = true;
+    }
+    return true;
+  }
+
   function keep(client, m) {
     if (!canSave(client) || (m.user != null && m.user !== client.user)) return;
     if (!validPlayerSave(m.data)) return ac.malformed(client, "invalid pack in a save");
@@ -1164,7 +1205,7 @@ export function createPlay(ctx) {
     return bag.b;
   }
 
-  return { handle, entered, left, closed, npcImpact: npcs.vehicleImpact, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
+  return { handle, entered, left, closed, craft, npcImpact: npcs.vehicleImpact, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
            weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what),   // build.js and npc.js weapon hits
            charge: (c, coins) => shop.charge(c, coins) };   // the coin purse for other modules (apartments.js)
 }

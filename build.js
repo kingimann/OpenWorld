@@ -29,9 +29,9 @@
 // they are saved to Supabase and sent with every placed_world snapshot.
 //
 // Messages (game -> server): build_hello, build_place, build_remove,
-// build_repair, build_grade, build_door, build_door_style, build_auth, build_hit, build_box, build_free.
+// build_repair, build_grade, build_door, build_door_style, build_auth, build_hit, build_box, build_free, build_craft.
 // (server -> game): build_rules, build_piece, build_gone, build_state,
-// build_refund, build_repaired, build_graded, build_error.
+// build_refund, build_repaired, build_graded, build_error, build_crafted.
 
 const FIREWOOD = 4, STONE = 5, TWINE = 9;
 // Keep in step with StudioBase.Kinds in Assets/Studio/Base/StudioBase.cs.
@@ -64,7 +64,25 @@ export const KINDS = {
   "Metal trash can": { slot: "free", hp: 125, cost: [FIREWOOD, 2, STONE, 1], box: 4 * 4 },
   "Recycling bin": { slot: "free", hp: 130, cost: [FIREWOOD, 3], box: 5 * 4 },
   "Equipment case": { slot: "free", hp: 165, cost: [FIREWOOD, 3, STONE, 1, TWINE, 1], box: 6 * 3 },
+  "Workbench": { slot: "free", hp: 300, cost: [FIREWOOD, 5, STONE, 2, TWINE, 1] },
+  "Furnace": { slot: "free", hp: 400, cost: [STONE, 8, FIREWOOD, 3] },
 };
+
+// Station kind, product id, quantity, then ingredient id/count pairs.
+// Never accept quantities, costs, timing or products from the caller.
+const RECIPES = new Map([
+  ["twine",   ["Workbench",  9, 2, 3, 3]],
+  ["bandage", ["Workbench",  6, 1, 3, 2, 9, 1]],
+  ["torch",   ["Workbench", 10, 1, 4, 1, 9, 1]],
+  ["arrows",  ["Workbench", 17, 6, 4, 1, 5, 1, 9, 1]],
+  ["bat",     ["Workbench", 23, 1, 4, 3, 9, 1]],
+  ["satchel", ["Workbench", 14, 1, 44, 2, 9, 2]],
+  ["aid",     ["Workbench", 51, 1, 6, 2, 3, 3, 9, 1]],
+  ["roast",   ["Furnace",   43, 1, 42, 1, 4, 1]],
+  ["crowbar", ["Furnace",   22, 1, 5, 4, 4, 2]],
+  ["lantern", ["Furnace",    7, 1, 5, 3, 4, 2, 9, 1]],
+]);
+
 // Timber, stone, sheet metal, reinforced. Each step adds to the earlier steps.
 const GRADE_STEPS = [[], [STONE, 3], [FIREWOOD, 2, TWINE, 1], [STONE, 4, TWINE, 2]];
 const structural = (def) => def?.slot === "cell" || def?.slot === "edge" || def?.slot === "stairs";
@@ -118,7 +136,7 @@ import * as odhash from "./odhash.js";
 import { isShelf, validShelfGrid } from "./shelf-storage.js";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
-export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag, weaponHit }) {
+export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag, weaponHit, exchange = ac?.craft }) {
   let seq = 0;
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "build_error", msg });
@@ -211,7 +229,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   }
 
   function hello(c, world) {
-    send(c.ws, { t: "build_rules", shelfStorage: true, buildModes: true, canCreate: creative(c, world), free: free(world), officialAll: OFFICIAL_BUILD === "all" });
+    send(c.ws, { t: "build_rules", stations: true, shelfStorage: true, buildModes: true, canCreate: creative(c, world), free: free(world), officialAll: OFFICIAL_BUILD === "all" });
   }
 
   function place(c, world, m) {
@@ -423,7 +441,50 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   function setFree(c, world, m) {
     if (world.official ? rank(c) < 2 : world.owner !== c.user && rank(c) < 2) return error(c, "Only the server owner can change building costs.");
     placed.meta(world, "build.free", m.free === true);
-    broadcast(world, { t: "build_rules", shelfStorage: true, free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
+    broadcast(world, { t: "build_rules", stations: true, shelfStorage: true, free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
+  }
+
+  // A lost reply may be retried. Bind each operation to the account and
+  // its exact request, remember failures too, and never multicast a receipt.
+  const craftReceipts = new Map();
+  function craft(c, world, m) {
+    const op = typeof m.op === "string" && m.op.length <= 64 ? m.op : "";
+    const deny = why => send(c.ws, { t: "build_crafted", op, ok: false, why });
+    if (!c.user || !/^[0-9a-f]{32}$/.test(op)) return deny("Invalid crafting request.");
+    const now = Date.now();
+    while (craftReceipts.size) {
+      const key = craftReceipts.keys().next().value;
+      if (craftReceipts.get(key).expires > now) break;
+      craftReceipts.delete(key);
+    }
+    const key = c.user + ":" + op;
+    const known = craftReceipts.get(key);
+    if (known) {
+      if (known.station !== m.id || known.recipe !== m.recipe) return deny("Crafting request changed.");
+      return send(c.ws, known.result);
+    }
+    if (!world || world.players?.get(c.id) !== c || c.replaced) return deny("Join a server to craft.");
+    if (c.draft || c.draftJoining) return deny("Switch to the live world to craft.");
+    if (!world.placedLoaded) return deny("Wait for the stations to load.");
+    if (!allowed(c, "craft", 2, 3)) return deny("Wait a moment before crafting again.");
+    const recipe = RECIPES.get(m.recipe);
+    if (!recipe || typeof m.id !== "string" || !m.id || m.id.length > 128) return deny("Unknown station or recipe.");
+    const reply = (ok, why) => {
+      const result = { t: "build_crafted", op, ok, why };
+      if (craftReceipts.size >= 16384) craftReceipts.delete(craftReceipts.keys().next().value);
+      craftReceipts.set(key, { station: m.id, recipe: m.recipe, result, expires: now + 300000 });
+      send(c.ws, result);
+    };
+    const [kind, product, amount, ...cost] = recipe;
+    const piece = placed.get(world, m.id);
+    if (!piece || piece.cat !== "build" || piece.kind !== kind || stateOf(piece).hp <= 0)
+      return reply(false, "Use a working " + kind.toLowerCase() + " for this recipe.");
+    if (!Number.isFinite(c.hp) || c.hp <= 0 || !c.state) return reply(false, "You must be alive to craft.");
+    if (![c.state.x, c.state.y, c.state.z, piece.x, piece.y, piece.z].every(Number.isFinite) || dist(c.state, piece) > 4.5) return reply(false, "Move closer to the station.");
+    if (!mayUse(c, world, piece)) return reply(false, "This station is locked.");
+    // Neither the editor nor legacy free-building rules waive recipe costs.
+    if (!exchange?.(c, cost, product, amount)) return reply(false, "Not enough verified supplies for this recipe.");
+    reply(true, "");
   }
 
   function run(c, world, m) {
@@ -452,6 +513,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   function handle(c, m) {
     if (typeof m.t !== "string" || !m.t.startsWith("build_")) return false;
     const world = worldOf(c);
+    if (m.t === "build_craft") { craft(c, world, m); return true; }
     if (!world) return true;
     if (!world.placedLoaded) { placed.ready(world).then(() => { if (c.room === world.id) run(c, world, m); }); return true; }
     return run(c, world, m);

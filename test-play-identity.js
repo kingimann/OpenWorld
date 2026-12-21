@@ -154,6 +154,66 @@ assert.equal(writes.at(-1).state.amounts[0], 201);
 assert.equal(saved(reconnect).data.amounts[0], 201);
 assert.equal(reconnect.saveDirty, false);
 
+// A confirmed pickup by itself cannot fund a persistent craft. A failed
+// conversion must leave both the saved pack and the ledger untouched.
+const delayedPack = client("delayed-pack");
+assert.equal(await play.signedIn(delayedPack), true);
+ac.gained(delayedPack, 3, 3);
+for (const snapshot of [null, {}, { ids: [3] }, { ids: [3], amounts: [2] },
+    { hi: [wireOf(3), wireOf(3)], amounts: [1, 1] }, { ids: [4], amounts: [3] }]) {
+  delayedPack.save = structuredClone(snapshot);
+  assert.equal(play.craft(delayedPack, [3, 3], 9, 2), false);
+  assert.deepEqual(delayedPack.save, snapshot);
+  assert.equal(delayedPack.saveDirty, false);
+  assert.equal(ac.holds(delayedPack, 3, 3), true);
+  assert.equal(ac.holds(delayedPack, 9), false);
+}
+delayedPack.save = { ids: [3], amounts: [3] };
+delayedPack.playerLoad = "pending";
+assert.equal(play.craft(delayedPack, [3, 3], 9, 2), false);
+delayedPack.playerLoad = "ready";
+assert.equal(play.craft(delayedPack, [3, 3], 9, 2), true);
+assert.deepEqual(delayedPack.save, { ids: [9], amounts: [2] });
+assert.equal(ac.holds(delayedPack, 3), false);
+assert.equal(ac.holds(delayedPack, 9, 2), true);
+await play.offline(delayedPack);
+for (const c of [client("guest-craft", true), client("local-craft")]) {
+  if (!c.guest) c.token = "guest:Local";
+  assert.equal(await play.signedIn(c), true);
+  ac.gained(c, 3, 3);
+  assert.equal(play.craft(c, [3, 3], 9, 2), true);
+  assert.equal(play.craft(c, [3, 3], 9, 2), false);
+  assert.equal(ac.holds(c, 9, 2), true);
+  assert.equal(c.saveDirty, false);
+  await play.offline(c);
+}
+console.log("Station crafting requires a complete saved pack for accounts and a funded ledger for guests.");
+
+// Disconnect immediately after the server accepts a craft and before any
+// subsequent client save. Verify both hash-only and integer pack formats.
+for (const useHashes of [false, true]) {
+  const smith = client("smith-" + useHashes);
+  const ids = [25, 6, 3, 3, 9, 4, 9];
+  const initial = { v: 2, amounts: [1, 2, 1, 2, 1, 1, 1], worn: [11], itemWear: [0, 235], itemLoaded: [0, 1] };
+  if (useHashes) initial.hi = ids.map(wireOf);
+  else initial.ids = ids;
+  rows.set(smith.token, initial);
+  store = null;
+  assert.equal(await play.signedIn(smith), true);
+  assert.equal(play.craft(smith, [6, 2, 3, 3, 9, 1], 51, 1), true);
+  assert.equal(play.craft(smith, [4, 1, 9, 1], 10, 1), true);
+  assert.equal(play.craft(smith, [4, 1, 9, 1], 10, 1), false);
+  assert.equal(await play.offline(smith), true);
+  const savedSmith = rows.get(smith.token);
+  assert.deepEqual(savedSmith.ids, [25, 10, 51]);
+  assert.deepEqual(savedSmith.amounts, [1, 1, 1]);
+  if (useHashes) assert.deepEqual(savedSmith.hi, [25, 10, 51].map(wireOf));
+  assert.deepEqual(savedSmith.itemWear, [0, 235]);
+  assert.deepEqual(savedSmith.itemLoaded, [0, 1]);
+  assert.deepEqual(savedSmith.worn, [11]);
+}
+console.log("Station disconnect saves retain crafted tools and kits without restoring ingredients.");
+
 let tries = 0;
 store = () => ++tries === 1 ? { error: "transient" } : { data: null };
 keep(reconnect, pack(200));
