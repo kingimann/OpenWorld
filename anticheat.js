@@ -245,6 +245,21 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     if (exempt(c) && !isSupply(id)) return true;
     return (ledger(c).get(id) || 0) >= amount;
   }
+  // Only confirmed inventory funds a conversion. The ordinary starting
+  // tolerance and staff score exemptions must never create ingredients.
+  // Costs and products come exclusively from the station recipe table.
+  function craft(c, cost, product, quantity) {
+    const have = ledger(c);
+    const required = new Map();
+    for (let i = 0; i < cost.length; i += 2)
+      required.set(cost[i], (required.get(cost[i]) || 0) + cost[i + 1]);
+    for (const [id, n] of required) if ((have.get(id) || 0) < n) return false;
+    if ((have.get(product) || 0) + quantity > 16384) return false;
+    for (const [id, n] of required) gained(c, id, -n);
+    gained(c, product, quantity);
+    return true;
+  }
+
   // Saved progress raises the allowance by what the saved pack holds.
   function loadedPack(c, counts) {
     for (const [id, n] of Object.entries(counts || {})) if (+id !== CASH && Number.isInteger(+id) && Number.isInteger(n) && n > 0 && n < 1000) gained(c, +id, n);   // cash comes from save.coins (shop.js)
@@ -296,6 +311,6 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     return false;
   }
 
-  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, ownsKit, kitCount, supplyCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
+  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, craft, ownsKit, kitCount, supplyCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
            exempt, vehicleSpeed: VEHICLE_SPEED };
 }

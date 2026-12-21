@@ -7,6 +7,8 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 import WebSocket from "ws";
 import { createBuild, KINDS } from "./build.js";
+import { createAntiCheat } from "./anticheat.js";
+import { strict as check } from "node:assert";
 
 const procs = [];
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); for (const p of procs) p.kill("SIGKILL"); process.exit(1); } console.log("ok  ", msg); };
@@ -118,6 +120,80 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   assert(stock === 1, "only a paid frame refunds half its recipe rounded down");
 }
 
+// Actual item ledger, including its usual staff exemption. A recipe must
+// debit the exact materials, regardless of rank or free placement.
+{
+  const c = { id: "p", user: "sam", room: "home", ws: {}, hp: 100, state: { x: 0, y: 0, z: 0 } };
+  const w = { id: c.room, placedLoaded: true, players: new Map([[c.id, c]]) };
+  const s = { id: "station", x: 4.5, y: 0, z: 0, kind: "Workbench", cat: "build", state: '{"hp":300}' };
+  const objects = new Map([[s.id, s]]);
+  const placed = { get: (_, id) => objects.get(id), list: () => [...objects.values()], meta: () => true };
+  const rank = () => 0, ac = createAntiCheat({ rank: () => 3 });
+  let serial = 0;
+  const direct = [];
+  const build = createBuild({ servers: new Map([[w.id, w]]), placed, ac, rank,
+    broadcast: () => check.fail("broadcast crafting"), send: (ws, m) => { check.equal(ws, c.ws); direct.push(m); } });
+  const next = () => (++serial).toString(16).padStart(32, "0");
+  function request(recipe = "twine", op = next(), reset = true) {
+    if (reset) c.buildRate = {};
+    build.handle(c, { t: "build_craft", id: s.id, recipe, op, mode: "create", amount: 600 });
+    check.equal(direct.length, 1);
+    const message = direct.pop();
+    check.equal(message.t, "build_crafted");
+    check.equal(message.op, op);
+    check.equal(typeof message.ok, "boolean");
+    check.equal(typeof message.why, "string");
+    check.equal(!message.ok, !!message.why);
+    return message;
+  }
+  const failed = request();
+  check.equal(failed.ok, false);
+  ac.gained(c, 3, 3);
+  check.deepEqual(request("twine", failed.op), failed);
+  check.equal(request("toString").ok, false);
+  check.equal(request("twine", "bad").ok, false);
+  check.equal(request("roast").ok, false);
+  for (const [o, key, bad] of [[c, "draft", {}], [c, "draftJoining", {}], [c, "room", null],
+       [c, "hp", 0], [c, "state", null], [w, "placedLoaded", false], [s, "x", 4.51], [s, "x", NaN],
+       [s, "kind", "Storage box"], [s, "cat", "fx"], [s, "state", '{"hp":0}']]) {
+    const saved = o[key]; o[key] = bad;
+    check.equal(request().ok, false, key);
+    o[key] = saved;
+  }
+  w.players.delete(c.id);
+  check.equal(request().ok, false);
+  w.players.set(c.id, c);
+  objects.set("claim", { owner: "ann", kind: "Claim post", x: 4, z: 0, data: '{"auth":["ann"]}' });
+  check.equal(request().ok, false);
+  objects.clear(); objects.set(s.id, s);
+  check.equal(c.ac.ledger.get(3), 3);
+  check.equal(request("bandage").ok, false);
+  check.equal(c.ac.ledger.get(3), 3, "no partial charge");
+  const made = request();
+  check.ok(made.ok);
+  check.deepEqual(request("twine", made.op), made);
+  check.equal(request("bandage", made.op).ok, false);
+  check.equal(c.ac.ledger.get(3), 0);
+  check.equal(c.ac.ledger.get(9), 2);
+  for (const [recipe, product, amount, ...cost] of [
+    ["bandage",6,1,3,2,9,1], ["torch",10,1,4,1,9,1], ["arrows",17,6,4,1,5,1,9,1],
+    ["bat",23,1,4,3,9,1], ["satchel",14,1,44,2,9,2], ["aid",51,1,6,2,3,3,9,1],
+    ["roast",43,1,42,1,4,1], ["crowbar",22,1,5,4,4,2], ["lantern",7,1,5,3,4,2,9,1],
+  ]) {
+    if (recipe === "roast") s.kind = "Furnace";
+    c.ac.ledger.clear();
+    for (let i = 0; i < cost.length; i += 2) ac.gained(c, cost[i], cost[i+1]);
+    check.ok(request(recipe).ok, recipe);
+    check.deepEqual([...c.ac.ledger].filter(([, n]) => n), [[product, amount]], recipe);
+    if (product === 51) check.equal(ac.kitCount(c, product), 1);
+  }
+  ac.gained(c, 42, 4); ac.gained(c, 4, 4);
+  c.buildRate = {};
+  for (let i = 0; i < 4; ++i) check.equal(request("roast", next(), false).ok, i < 3);
+  check.equal(c.ac.ledger.get(42), 1);
+  console.log("ok   ten station recipes, ledger, authority, reach, membership, draft refusal, retry and rate checks");
+}
+
 // ---- Stand-in Supabase: Sam and Ann (players), Mo (moderator) ----
 // (Guests are refused like in scripts.js; the test login "guest:x" is a plain player.)
 const USERS = {
@@ -145,6 +221,8 @@ const mock = http.createServer(async (req, res) => {
   if (!u) return reply(401, { msg: "bad token" });
   if (req.url === "/auth/v1/user") return reply(200, { id: u.id, email: "x@x.com", user_metadata: { username: u.name.toLowerCase() } });
   if (req.url.startsWith("/rest/v1/profiles")) return reply(200, [{ username: u.name.toLowerCase(), display_name: u.name, role: u.role }]);
+  if (req.url === "/rest/v1/rpc/load_player_state" && auth === "tok-ann")
+    return reply(200, { ids: [3, 42, 4], amounts: [3, 1, 1] });
   if (req.url === "/rest/v1/rpc/my_ban") return reply(200, []);
   if (req.url === "/rest/v1/rpc/friend_ids") return reply(200, []);
   reply(200, null);
@@ -213,6 +291,33 @@ assert(/server owner/.test((await err(ann)).msg), "only the server owner changes
 sam.say({ t: "build_free", free: true });
 assert((await ann.next((m) => m.t === "build_rules")).free === true, "the owner can switch to free building and everyone hears it");
 
+
+// A visitor uses both live stations. Free construction never supplies the recipe.
+assert(rules.stations === true, "server advertises station recipes");
+{
+  const station = async (kind, x) => {
+    sam.say({ t: "build_place", mode: "create", kind, x, y: 0, z: 0 });
+    return (await piece(ann, kind)).piece;
+  };
+  const bench = await station("Workbench", 1), stove = await station("Furnace", -1);
+  assert(!KINDS.Workbench.box && !KINDS.Furnace.box && KINDS.Workbench.cost.join() === "4,5,5,2,9,1" &&
+      KINDS.Furnace.cost.join() === "5,8,4,3" && JSON.parse(bench.state).hp === 300 && JSON.parse(stove.state).hp === 400,
+    "non-storage workbench and furnace have the matching costs and health");
+  const craft = async (id, recipe, op) => {
+    ann.say({ t: "build_craft", id, recipe, op });
+    return ann.next(m => m.t === "build_crafted" && m.op === op);
+  };
+  assert((await craft(bench.id, "twine", "1".repeat(32))).ok &&
+         (await craft(bench.id, "twine", "1".repeat(32))).ok &&
+         !(await craft(bench.id, "twine", "2".repeat(32))).ok, "one verified ingredient stack supports a single craft with a safe retry");
+  assert((await craft(stove.id, "roast", "3".repeat(32))).ok &&
+         await sam.none(m => m.t === "build_crafted", 180), "furnace conversion replies only to the visitor");
+  for (const { id } of [bench, stove]) {
+    sam.say({ t: "build_remove", mode: "create", id });
+    await ann.next(m => m.t === "build_gone" && m.id === id);
+  }
+  await pause(450);
+}
 
 sam.say({ t: "build_place", kind: "Foundation", x: 2, y: 0.3, z: 2, ry: 0, r: 2 });
 const found = await piece(ann, "Foundation");

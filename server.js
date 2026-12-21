@@ -147,7 +147,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, ...community.health() }));
+                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -454,7 +454,7 @@ const scripts = createScripts({ servers: editServers, send, broadcast: editBroad
 const ui = createUI({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-made interfaces (ui.js)
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
 // A destroyed box leaves its contents in a bag (play.js spawnBag, with the death bags of PR 5).
-const build = createBuild({ servers: editServers, placed, send, broadcast: editBroadcast, rank, ac, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items),
+const build = createBuild({ servers: editServers, placed, send, broadcast: editBroadcast, rank, ac, exchange: play.craft, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items),
                             weaponHit: (c, m, metres, what) => play.weaponHit(c, m, metres, what) });   // weapon damage on pieces (weapons.js)
 // Rentable apartments: rent with shop coins, door keys, locker, furniture, respawn at home (apartments.js), kept in the placed store as private cat "apt".
 const apartments = createApartments({ servers, placed, send, ac, partyOf, notice: (u, msg) => notice(u, msg), charge: (c, coins) => play.charge(c, coins) });
@@ -1364,6 +1364,9 @@ wss.on("connection", (ws) => {
       case "match_cancel": return cancelMatch(client);
       case "server_invite": return serverInvite(client, m.to);
       case "server_settings": return serverSettings(client, m);
+      // Station use always replies to the reserving pack, including in the
+      // lobby and during draft transitions. It never runs on a draft view.
+      case "build_craft": return build.handle(client, m);
       case "community_hide": return community.hide(client, m.id);
       case "leave_server": return leaveServer(client, "");
       case "kick": return kickPlayer(client, m.id);
