@@ -43,7 +43,8 @@ import { createNpcs } from "./npc.js";
 import { createShop } from "./shop.js";
 import { createGrenades } from "./grenades.js";
 import { CASH, CASH_STACK, isKit, isSupply } from "./weapon-table.js";
-import { fireDamage } from "./fire.js";
+import { fireDamage, fireSnapshot, resetFire } from "./fire.js";
+import { sendFirePatches } from "./fx.js";
 import { createNeeds } from "./needs.js";
 import { createFishing } from "./fishing.js";
 import * as odhash from "./odhash.js";
@@ -160,6 +161,7 @@ export function createPlay(ctx) {
 
   function entered(client, world) {
     const w = stateOf(world);
+    client.fireWire = null;
     ac.teleported(client);   // arrive anywhere
     client.activeAt = Date.now();
     client.afkWarned = false;
@@ -192,6 +194,8 @@ export function createPlay(ctx) {
   }
 
   function left(client, world) {
+    resetFire(client);
+    client.fireWire = null;
     weapons.left(client);
     needs.left(client);
     fishing.left(client);
@@ -329,6 +333,7 @@ export function createPlay(ctx) {
 
   // After the respawn: a few seconds when no one can hurt them (ends early if they attack).
   function respawned(client) {
+    resetFire(client);
     const [world] = here(client);
     client.downAt = 0;
     client.shieldUntil = Date.now() + SHIELD_MS;
@@ -1101,6 +1106,17 @@ export function createPlay(ctx) {
   }
 
   // ---------------- Timers ----------------
+
+  // Share the same world simulation used for damage. A single update per
+  // occupied world also keeps the visuals alive when survival is disabled.
+  setInterval(() => {
+    const placed = store(), now = Date.now();
+    if (!placed?.list) return;
+    for (const world of servers.values()) {
+      if (world.draft || !world.players.size) continue;
+      sendFirePatches(world, fireSnapshot(world, placed, now), sendText);
+    }
+  }, 1000);
 
   setInterval(() => {
     const now = Date.now();

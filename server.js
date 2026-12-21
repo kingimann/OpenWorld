@@ -147,7 +147,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 9, houseBlueprints: 3, ...community.health() }));
+                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 9, houseBlueprints: 3, fireSpread: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -272,6 +272,10 @@ function sendEmotes(client, world) {
 }
 
 function send(ws, obj) {
+  // A map resync (including a quick round trip through a private draft)
+  // can clear client FX before the next simulation tick.
+  if ((obj.t === "world_reload" || obj.t === "placed_world" || obj.t === "world_reset") && ws.client)
+    ws.client.fireWire = null;
   if (ws.readyState === ws.OPEN) sendText(ws, JSON.stringify(obj));
   if (TAPPED.has(obj.t)) progress.sent(ws.client, obj);   // XP for what the server accepted (progress.js)
 }
