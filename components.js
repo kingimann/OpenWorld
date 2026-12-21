@@ -19,13 +19,14 @@
 //     interact presses, and relays component script events (trigger, collide,
 //     use, broken) as script_fire.
 //
-// Messages (game -> server): comp_hello, comp_set {id, cat, data}, comp_tags {data},
+// Messages (game -> server): comp_hello {preview?}, comp_preview {preview}, comp_set {id, cat, data}, comp_tags {data},
 // comp_claim {id}, comp_phys {ids, p}, comp_hit {id, amount}, comp_pickup {id},
 // comp_use {id}, comp_event {id, ev, node, amount}.
 // (server -> game): comp_live, comp_set, comp_gone, comp_tags, comp_auth, comp_phys,
-// comp_hp, comp_taken, comp_given, comp_used, comp_error, script_fire.
+// comp_hp, comp_taken, comp_given, comp_used, comp_door, comp_error, script_fire.
 
 import { readFileSync } from "node:fs";
+import { createDoorSensors, HOLD } from "./door-sensors.js";
 import { NODE_TYPES } from "./scripts.js";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
@@ -101,8 +102,10 @@ export function checkSet(raw, cat, tags) {
     }
     if (e.t === "Connection") {
       const fields = Array.isArray(e.k) ? e.k : [], values = Array.isArray(e.v) ? e.v : [];
-      if (values[fields.indexOf("event")] !== "Button pressed") return { error: "Only button presses can drive online connections." };
       const action = values[fields.indexOf("action")];
+      const event = values[fields.indexOf("event")];
+      if (event !== (action === HOLD ? "Player enters" : "Button pressed"))
+        return { error: "Online connections support button presses or Player enters → Hold door open." };
       if (!def.fields.find(f => f.key === "action").options.includes(action)) return { error: "Choose a supported connection action." };
     }
     const keys = Array.isArray(e.k) ? e.k : [], vals = Array.isArray(e.v) ? e.v : [];
@@ -179,6 +182,8 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
     if (!r || !r.data) return null;
     try { return JSON.parse(r.data); } catch { return null; }
   };
+
+  const sensors = createDoorSensors({ placed, broadcast, rank, setOf });
 
   function allowed(c, kind, perSecond, burst) {
     const now = Date.now();
@@ -314,7 +319,7 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
     for (const [id, h] of live.hp) { hpIds.push(id); hp.push(h.hp); hpMax.push(h.max); hpWait.push(h.until === Infinity ? -1 : Math.max(0, (h.until - now) / 1000)); }
     const takenIds = [], takenWait = [];
     for (const [id, until] of live.taken) if (until > now) { takenIds.push(id); takenWait.push((until - now) / 1000); }
-    send(c.ws, { t: "comp_live", tags: JSON.stringify(tagsOf(world)), auth, by, hpIds, hp, hpMax, hpWait, takenIds, takenWait });
+    send(c.ws, { t: "comp_live", ...sensors.snapshot(world), tags: JSON.stringify(tagsOf(world)), auth, by, hpIds, hp, hpMax, hpWait, takenIds, takenWait });
   }
 
   function linksError(world, source, set) {
@@ -330,7 +335,7 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
       const builtIn = (cat, kind) => target.cat === cat && target.kind === kind;
       let ok = false;
       switch (action) {
-        case "Toggle door": case "Open door": case "Close door": ok = builtIn("script", "Door"); break;
+        case HOLD: case "Toggle door": case "Open door": case "Close door": ok = builtIn("script", "Door"); break;
         case "Toggle light": case "Turn light on": case "Turn light off":
           ok = builtIn("script", "Lamp") || builtIn("fx", "Light") || has("Light"); break;
         case "Toggle mover": case "Start mover": case "Stop mover": ok = has("Mover"); break;
@@ -357,7 +362,7 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
     if (!allowed(c, "set", 4, 10)) return error(c, "Slow down a little.");
     const checked = checkSet(m.data, r.cat, tagsOf(world));
     if (checked.error) return error(c, checked.error);
-    const invalidLink = linksError(world, r, checked.set);
+    const invalidLink = linksError(world, r, checked.set) || sensors.validate(c,world,r,checked.set);
     if (invalidLink) return error(c, invalidLink);
     // World budgets, counting every other object's set.
     const total = costOf(checked.set);
@@ -385,6 +390,7 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
     else live.hp.delete(target);
     live.bodies.delete(target);
     broadcast(world, { t: "comp_set", id: target, data: checked.data });
+    if (checked.data.includes(HOLD) || sensors.controlsDoor(world,target) || sensors.hasSource(world,target)) sensors.tickDoors(world,true);
     if (health) broadcast(world, { t: "comp_hp", id: target, hp: live.hp.get(target).hp, max: live.hp.get(target).max, wait: 0 });
   }
 
@@ -501,9 +507,19 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
   const timer = setInterval(tick, 1000);
   timer.unref?.();
 
+  const doorTimer = setInterval(() => {
+    for (const world of servers.values())
+      if (world.placed && (world.players?.size || sensors.active(world))) sensors.tickDoors(world);
+  }, 100);
+  doorTimer.unref?.();
+
   // An object went: its components go too.
   placed.onDrop?.((world, id) => {
-    if (id.startsWith("c:")) return;
+    if (id.startsWith("c:")) {
+      if (sensors.hasSource(world,id.slice(2))) sensors.tickDoors(world,true);
+      return;
+    }
+    if (sensors.controlsDoor(world,id)) sensors.tickDoors(world,true);
     if (placed.drop(world, idOf(id))) broadcast(world, { t: "comp_gone", id });
     const live = world.comp;
     if (live) { live.hp.delete(id); live.taken.delete(id); live.bodies.delete(id); live.auth.delete(id); }
@@ -518,7 +534,12 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
   }
   function run(c, m) {
     switch (m.t) {
-      case "comp_hello": hello(c); return true;
+      case "comp_hello":
+        sensors.preview(c,worldOf(c),m.preview === true);
+        hello(c); return true;
+      case "comp_preview":
+        sensors.preview(c,worldOf(c),m.preview === true);
+        return true;
       case "comp_set": set(c, m); return true;
       case "comp_tags": tags(c, m); return true;
       case "comp_claim": claim(c, worldOf(c), m); return true;
@@ -531,5 +552,5 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
     return true;
   }
 
-  return { handle, tick, checkSet, LIMITS };
+  return { handle, tick, checkSet, LIMITS, tickDoors:sensors.tickDoors, controlsDoor:sensors.controlsDoor };
 }

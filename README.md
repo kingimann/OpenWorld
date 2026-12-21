@@ -315,3 +315,13 @@ The game's emote wheel sends `{t:"emote", e:"dance", l:true}` when a player star
 ## Maps
 
 Every server has a map type: `city` (the Courtyard in the endless city, the default), `flat` (endless flat green ground) or `voxel` (diggable voxel land). The game picks its world from `map` in `welcome`; the server list rows carry it too. A player sets it when making a server (`{ t: "create", ..., map: "flat" }`); it doesn't change afterwards. Official servers take theirs from `OFFICIAL_MAPS` (`Courtyard=city,Green flats=flat`; list the server in `OFFICIAL_SERVERS` too), a player-hosted server from `HOST_MAP`. Unknown values fall back to `city`. Game side: `Assets/Studio/World/StudioMapType.cs`.
+
+## Shared door sensors and local testing
+
+A stationary Plate can keep a standard Door open while occupied. Connect Player enters to Hold door open and set an enabled Box Collider trigger. The server checks build and script rights, ownership, claims, trigger size and target behavior. It combines all active inputs to a door every 100 ms, releases absent players and sends the current result on join. There are at most 64 sensor sources per room. Updated clients use comp_live.sensors to discover support and comp_door to apply changes. Private drafts and local Create playtests are excluded.
+
+Run `node test-multiplayer-lab.js --players=8 --delay=180 --skip=35 --width=3.5 --depth=4.2` for a temporary local room. Two WebSocket players move and the rest observe. The script accepts 2–8 clients, 0–350 ms per outgoing message, 0–50% omitted intermediate movement samples and plate dimensions of 0.5–6 m. Every output line is a JSON record. A failed check exits nonzero. The server and stand-in account provider bind to loopback on OS-assigned ports. No game credentials or public endpoint are needed.
+
+## Optional purchase receipts
+
+This release keeps paid blueprint transactions disabled by default. The Unity project's Supabase/blueprint-purchases.sql is a separate migration for a single authoritative world host. Review it after gameplay.sql and placed.sql. Upgrade all player-state writers to preserve the _houseCommit marker first. Verify service permissions, replay, refusal, cancellation and recovery in a staging database. Only then set ATOMIC_BLUEPRINTS=1 with SUPABASE_URL and SUPABASE_SECRET on the main host. Dedicated hosts retain their existing storage path. A successful receipt covers both the inventory debit and the inserted pieces. If a result is uncertain, recovery checks the receipt before allowing another save. To disable new transactions, turn off the flag while keeping the marker guard and receipts in place.

@@ -40,6 +40,7 @@
 // distances, and decides who gets an item when two players grab it at once.
 
 import { createNpcs } from "./npc.js";
+import { createBlueprintStore } from "./blueprint-store.js";
 import { createShop } from "./shop.js";
 import { createGrenades } from "./grenades.js";
 import { CASH, CASH_STACK, isKit, isSupply } from "./weapon-table.js";
@@ -245,6 +246,8 @@ export function createPlay(ctx) {
   function bagDrop(client, m) {
     const [world, w] = here(client);
     if (!world || !Array.isArray(m.items)) return;
+    if (client.blueprintBusy)
+      return send(client.ws, { t: "bag", b: "", ref: int(m.ref, 0, 1e9, 0), refused: true });
     const pos = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
     if (client.state && !ac.reach(client, "dropping a death bag", dist(pos, client.state), 6)) return;
     const now = Date.now();
@@ -267,6 +270,7 @@ export function createPlay(ctx) {
     const bag = w.bags.get(String(m.b || ""));
     if (!bag) return send(client.ws, { t: "bag_gone", b: String(m.b || "") });
     const refuse = () => send(client.ws, { t: "bag", ...bagNote(bag), refused: true });
+    if (client.blueprintBusy) return refuse();
     if (int(m.rev, 0, 1e9, -1) !== bag.rev) return refuse();
     if (client.state && !ac.reach(client, "using a bag", dist(bag, client.state), 4)) return refuse();
     const items = m.items.slice(0, BAG_ITEMS).map((i) => cleanItem(i)).filter(Boolean);
@@ -440,6 +444,7 @@ export function createPlay(ctx) {
     if (!client.room) return notice(client.user, "Join a server first.");
     const target = sameServer(client, m.to);
     if (!target) return notice(client.user, "That player is not in this server.");
+    if (target.blueprintBusy) return notice(client.user, "That player is saving a house purchase. Please retry.");
     const now = Date.now();
     client.giveTokens = Math.min(5, (client.giveTokens ?? 5) + (now - (client.giveAt || now)) / 1000);
     client.giveAt = now;
@@ -524,6 +529,7 @@ export function createPlay(ctx) {
       }
       send(client.ws, result);
     };
+    if (client.blueprintBusy) return reply(false, "Wait for your house purchase to finish.");
     if (kit) return useKit(client, m, r, id, reply);
     return grenades.release(client, m, r, id, reply);
   }
@@ -564,6 +570,14 @@ export function createPlay(ctx) {
     const pos = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
     // Thrown items can land a little way off; starting items are spread around the arrival point.
     const seeding = m.seed === true && w.seedBy === client.user && Date.now() < w.seedUntil && w.seedLeft > 0 && starterLeft(w, item);
+    if (!seeding && client.blueprintBusy) {
+      // Drop was already applied locally by older clients. They have no
+      // drop-refused packet. Require a fresh authoritative pack rather than
+      // spawning a duplicate or accepting a later save that erases the item.
+      send(client.ws, { t:"notice", msg:"Your pack is being saved. Restoring your items." });
+      client.ws.close?.(1012, "Restoring your pack after a house purchase");
+      return;
+    }
     if (client.state && !ac.reach(client, "dropping an item", dist(pos, client.state), seeding ? 14 : 12)) return;
     // The starter pile never includes kits or grenades. A player cannot supply them as
     // initial contents, either loose or inside another item.
@@ -670,6 +684,7 @@ export function createPlay(ctx) {
   function take(client, m) {
     const [world, w] = here(client);
     if (!world) return;
+    if (client.blueprintBusy) return send(client.ws, { t: "take_denied", n: String(m.n || "") });
     const item = w.items.get(String(m.n || ""));
     if (!item || (client.state && !ac.reach(client, "grabbing an item", dist(item, client.state), 5))) return send(client.ws, { t: "take_denied", n: String(m.n || "") });
     const left = int(m.left, 0, item.id === CASH ? CASH_STACK - 1 : 98, 0);   // part of a stack can stay on the ground
@@ -695,7 +710,7 @@ export function createPlay(ctx) {
     const c = int(m.c, 0, 31, -1);
     if (c < 0 || !Array.isArray(m.items)) return;
     const current = w.chests.get(c) || { rev: 0, items: null, at: null };
-    if (int(m.rev, 0, 1e9, -1) !== current.rev) {
+    if (client.blueprintBusy || int(m.rev, 0, 1e9, -1) !== current.rev) {
       return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items, refused: true });
     }
     // The first change also says where the chest stands and what it held (every
@@ -895,6 +910,7 @@ export function createPlay(ctx) {
       const prior = playerWrites.get(user);
       if (prior && !await prior) return current() ? loadFailed(client) : false;
       if (!current()) return false;
+      if (blueprint?.pending(user)) return loadFailed(client);
       const reply = await playerRpc(client.token, "load_player_state", {});
       if (!current()) return false;
       saved = reply?.data;
@@ -909,6 +925,7 @@ export function createPlay(ctx) {
       }
     }
     if (!current()) return false;
+    if (ctx.blueprintRpc && !guest) client.blueprintBase = structuredClone(saved ?? {});
     client.save = saved ? { ...saved } : {}; // purse and supply changes may precede the first pack update
     client.saveDirty = false;
     shop.signedIn(client, saved);
@@ -995,6 +1012,7 @@ export function createPlay(ctx) {
   }
 
   function keep(client, m) {
+    if (client.blueprintBusy) return; // ignore intermediate pack snapshots during a paid placement
     if (!canSave(client) || (m.user != null && m.user !== client.user)) return;
     if (!validPlayerSave(m.data)) return ac.malformed(client, "invalid pack in a save");
     const raw = JSON.stringify(m.data);
@@ -1008,6 +1026,10 @@ export function createPlay(ctx) {
     stampSupplies(client, m.data);
     shop.stamp(client, m.data);   // the server's purse, whatever the game sent (shop.js)
     needs.stamp(client, m.data);   // hunger and thirst no higher than the server allows (needs.js)
+    // Only the database can advance this fence. Also preserve it on servers
+    // that have the migration but haven't enabled new purchases yet.
+    delete m.data._houseCommit;
+    if (client.save?._houseCommit) m.data._houseCommit = client.save._houseCommit;
     client.save = m.data;
     client.saveDirty = true;
   }
@@ -1055,12 +1077,14 @@ export function createPlay(ctx) {
     stampSupplies(client, client.save);
     needs.stamp(client, client.save);
     client.saveDirty = false;
-    const result = await playerRpc(client.token, "save_player_state", { state: structuredClone(client.save) });
+    const state = structuredClone(client.save);
+    const result = await playerRpc(client.token, "save_player_state", { state });
     // A newer pack may have arrived during the request. Never clear its dirty flag.
     if (!result || result.error || !("data" in result)) {
       client.saveDirty = true;
       return false;
     }
+    if (ctx.blueprintRpc) client.blueprintBase = state;
     return true;
   }
 
@@ -1100,7 +1124,7 @@ export function createPlay(ctx) {
     if (!ok) console.warn("[players] One or more player saves failed during flush.");
     // A failed final write can finish between removal from byUser and shutdown.
     // Surface it once even if there are no more pending writes to await.
-    const complete = ok && failedDisconnects === 0;
+    const complete = ok && failedDisconnects === 0 && !blueprint?.unsettled();
     failedDisconnects = 0;
     return complete;
   }
@@ -1171,7 +1195,43 @@ export function createPlay(ctx) {
     send(client.ws, { t: "waypoint", from: w.from, name: w.name, x: w.x, z: w.z, clear: false });
   }
 
+  // Only the buyer's inventory is frozen while the paid blueprint owns the
+  // saved pack. Keep movement, health, UI refreshes and receipt queries live.
+  // External handlers (quests, apartments) use this before dispatch as well.
+  function purchaseConflict(client, m) {
+    if (!client.blueprintBusy) return false;
+    const why = "Wait for your house purchase to finish.";
+    const r = int(m.r, 0, 1e9, 0);
+    const reject = note => { send(client.ws, note); return true; };
+    switch (m.t) {
+      case "quest_claim":
+        return reject({ t:"quest_reward", q:String(m.q || "").slice(0,64), ok:false, why });
+      case "apt_box":
+        // Re-read the real locker through the normal permission checks.
+        send(client.ws,{ t:"notice", msg:why });
+        m.t = "apt_open";
+        return false;
+      case "apt_rent":
+        return reject({ t:"apt_result", r, ok:false, why, coins:client.coins ?? -1 });
+      case "shop_trade":
+        return reject({ t:"shop_result", r, ok:false, why, coins:client.coins ?? 0 });
+      case "fish_cast": case "fish_reel":
+        return reject({ t:"fish_lost", n:Number.isInteger(m.n) ? m.n : 0, why });
+      case "fire_build":
+        return reject({ t:"fire_denied", ref:int(m.ref,0,1e9,0), why });
+      case "cook": case "cooked":
+        return reject({ t:"cook_denied", fire:String(m.fire || "").slice(0,32), why });
+      case "eat":
+        return reject({ t:"needs_fix", ...needs.values(client) });
+      case "shot":
+        client.shot = null;
+        return reject({ t:"notice", msg:why });
+      default: return false;
+    }
+  }
+
   function handle(client, m) {
+    if (purchaseConflict(client,m)) return;
     if (npcs.handle(client, m)) return;   // npc_* messages (npc.js)
     if (shop.handle(client, m)) return;   // shop_trade (shop.js)
     if (weapons.handle(client, m)) return;   // arm, shot (weapons.js)
@@ -1223,7 +1283,11 @@ export function createPlay(ctx) {
     return bag.b;
   }
 
-  return { handle, entered, left, closed, craft, npcImpact: npcs.vehicleImpact, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
+  const blueprint = ctx.blueprintRpc ? createBlueprintStore({
+    rpc: ctx.blueprintRpc, canSave, craft, ac, playerWrites,
+    stamp(c, pack) { stampSupplies(c, pack); shop.stamp(c, pack); needs.stamp(c, pack); }
+  }) : null;
+  return { handle, entered, left, closed, craft, blueprint, purchaseConflict, npcImpact: npcs.vehicleImpact, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
            weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what),   // build.js and npc.js weapon hits
            charge: (c, coins) => shop.charge(c, coins) };   // the coin purse for other modules (apartments.js)
 }
