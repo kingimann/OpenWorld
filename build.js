@@ -53,6 +53,17 @@ export const KINDS = {
   "Storage box": { slot: "free", hp: 150, cost: [FIREWOOD, 4], box: 6 * 4 },
   "Large box": { slot: "free", hp: 220, cost: [FIREWOOD, 6, TWINE, 1], box: 8 * 6 },
   "Claim post": { slot: "free", hp: 300, cost: [FIREWOOD, 2, STONE, 2] },
+  "Cardboard box": { slot: "free", hp: 65, cost: [FIREWOOD, 1], box: 4 * 3 },
+  "Toolbox": { slot: "free", hp: 120, cost: [FIREWOOD, 2, STONE, 1], box: 4 * 2 },
+  "Shipping crate": { slot: "free", hp: 210, cost: [FIREWOOD, 6, TWINE, 1], box: 8 * 5 },
+  "Footlocker": { slot: "free", hp: 180, cost: [FIREWOOD, 4, TWINE, 1], box: 6 * 4 },
+  "Treasure chest": { slot: "free", hp: 200, cost: [FIREWOOD, 4, STONE, 2, TWINE, 1], box: 7 * 4 },
+  "Ice chest": { slot: "free", hp: 125, cost: [FIREWOOD, 3, TWINE, 1], box: 5 * 3 },
+  "Dumpster": { slot: "free", hp: 260, cost: [FIREWOOD, 6, STONE, 2, TWINE, 1], box: 8 * 6 },
+  "Wheeled garbage bin": { slot: "free", hp: 135, cost: [FIREWOOD, 3, TWINE, 1], box: 5 * 5 },
+  "Metal trash can": { slot: "free", hp: 125, cost: [FIREWOOD, 2, STONE, 1], box: 4 * 4 },
+  "Recycling bin": { slot: "free", hp: 130, cost: [FIREWOOD, 3], box: 5 * 4 },
+  "Equipment case": { slot: "free", hp: 165, cost: [FIREWOOD, 3, STONE, 1, TWINE, 1], box: 6 * 3 },
 };
 // Timber, stone, sheet metal, reinforced. Each step adds to the earlier steps.
 const GRADE_STEPS = [[], [STONE, 3], [FIREWOOD, 2, TWINE, 1], [STONE, 4, TWINE, 2]];
@@ -91,13 +102,20 @@ function cleanItem(raw, depth = 0) {
   if (!id) return null;
   const h = odhash.wireOf(id);
   const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, id === CASH ? CASH_STACK : 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  // Optional on legacy clients. Non-stackable tools and weapons retain condition
+  // through the same item format as nested bag contents and chests.
   if (id === 51 || id === 52) item.a = 1;
+  if (id === 7 || id === 8 || id === 10 || id === 40 || (id >= 21 && id <= 27) || (id >= 53 && id <= 64)) {
+    item.a = 1;
+    if (Number.isInteger(raw.wear) && raw.wear > 0) item.wear = Math.min(raw.wear, 10_000);
+  }
   if (depth === 0 && Array.isArray(raw.inner) && raw.inner.length) item.inner = raw.inner.slice(0, 40).map((i) => cleanItem(i, 1)).filter(Boolean);
   return item;
 }
 
 import { K_MELEE, K_SHOT, weaponById, plainMelee, CASH, CASH_STACK } from "./weapon-table.js";
 import * as odhash from "./odhash.js";
+import { isShelf, validShelfGrid } from "./shelf-storage.js";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
 export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag, weaponHit }) {
@@ -188,7 +206,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   }
 
   function hello(c, world) {
-    send(c.ws, { t: "build_rules", free: free(world), officialAll: OFFICIAL_BUILD === "all" });
+    send(c.ws, { t: "build_rules", shelfStorage: true, free: free(world), officialAll: OFFICIAL_BUILD === "all" });
   }
 
   function place(c, world, m) {
@@ -367,13 +385,20 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   // Taking from or putting into a box works like a death bag (rev, item ledger).
   function box(c, world, m) {
     const r = placed.get(world, String(m.id || ""));
-    if (!r || !KINDS[r.kind]?.box || !Array.isArray(m.items)) return;
-    const s = stateOf(r);
+    const shelf = isShelf(r);
+    if (!r || (!shelf && (r.cat !== "build" || !KINDS[r.kind]?.box))) return;
+    const s = shelf ? parse(r.state, { shelfStorage: true, rev: 0, items: [] }) : stateOf(r);
     const refuse = () => send(c.ws, { t: "build_state", id: r.id, state: JSON.stringify(s), refused: true });
     if (int(m.rev, 0, 1e9, -1) !== (s.rev || 0)) return refuse();
     if (!mayUse(c, world, r)) return refuse();
     if (c.state && dist(centre(r), c.state) > LIMITS.useReach) return refuse();
-    const items = m.items.slice(0, KINDS[r.kind].box).map((i) => cleanItem(i)).filter(Boolean);
+    if (!Array.isArray(m.items)) return refuse();
+    if (shelf && (!c.state || m.items.length > 32 || placed.lockedFor?.(world, r.id, c))) return refuse();
+    const items = m.items.slice(0, shelf ? 32 : KINDS[r.kind].box).map((i) => cleanItem(i)).filter(Boolean);
+    if (shelf && !validShelfGrid(m.items, items)) return refuse();
+    const next = { ...s, items, rev: (s.rev || 0) + 1 };
+    // Validate the wire budget before spending from or crediting the ledger.
+    if (JSON.stringify(next).length > LIMITS.stateMax) return refuse();
     const delta = new Map();
     const count = (list, sign) => { for (const i of list) { delta.set(i.id, (delta.get(i.id) || 0) + sign * i.a); for (const j of i.inner || []) delta.set(j.id, (delta.get(j.id) || 0) + sign * j.a); } };
     count(items, 1); count(s.items || [], -1);
@@ -385,14 +410,13 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       }
       for (const [id, n] of delta) if (n < 0) ac.gained(c, id, -n);
     }
-    const next = { ...s, items, rev: (s.rev || 0) + 1 };
     if (!setState(world, r, next)) return refuse();
   }
 
   function setFree(c, world, m) {
     if (world.official ? rank(c) < 2 : world.owner !== c.user && rank(c) < 2) return error(c, "Only the server owner can change building costs.");
     placed.meta(world, "build.free", m.free === true);
-    broadcast(world, { t: "build_rules", free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
+    broadcast(world, { t: "build_rules", shelfStorage: true, free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
   }
 
   function run(c, world, m) {

@@ -304,12 +304,54 @@ await ann.next((m) => m.t === "placed_locked" && m.id === wall.id && !m.user);
 mo.say({ t: "build_remove", id: wall.id });
 assert((await ann.next((m) => m.t === "build_gone" && m.id === wall.id)).id === wall.id, "staff can remove any piece");
 
+// Move one apple through the last cell of every F2 Storage grid.
+// Keep the final case and its contents across a server restart.
+const storage = [
+  ["Cardboard box", 4, 3],
+  ["Toolbox", 4, 2],
+  ["Shipping crate", 8, 5],
+  ["Footlocker", 6, 4],
+  ["Treasure chest", 7, 4],
+  ["Ice chest", 5, 3],
+  ["Dumpster", 8, 6],
+  ["Wheeled garbage bin", 5, 5],
+  ["Metal trash can", 4, 4],
+  ["Recycling bin", 5, 4],
+  ["Equipment case", 6, 3],
+];
+let caseId;
+for (const [i, [kind, width, height]] of storage.entries()) {
+  if (i === 8) await pause(1000);   // refill the placement burst
+  assert(KINDS[kind]?.slot === "free" && KINDS[kind].box === width * height, kind + " has the expected capacity");
+  sam.say({ t: "build_place", kind, x: -1, y: 0, z: -1, ry: 45 });
+  const { id, state } = (await piece(sam, kind)).piece;
+  assert(JSON.parse(state).hp === KINDS[kind].hp && !JSON.parse(state).items?.length, kind + " starts empty at full health");
+  const x = width - 1, y = height - 1;
+  sam.say({ t: "build_box", id, rev: 0, items: [{ id: 2, a: 1, x, y }] });
+  const kept = JSON.parse((await sam.next((m) => m.t === "build_state" && m.id === id)).state);
+  const item = kept.items?.[0];
+  assert(kept.rev === 1 && item?.id === 2 && item.x === x && item.y === y, kind + " keeps the item and its position");
+  if (kind === "Equipment case") {
+    caseId = id;
+    ann.say({ t: "build_box", id, rev: 1, items: [] });
+    await ann.next((m) => m.t === "build_state" && m.id === id && m.refused);
+    sam.say({ t: "build_remove", id });
+    assert(/Empty/.test((await err(sam)).msg), "claims protect contents and a full case cannot be removed");
+    continue;
+  }
+  sam.say({ t: "build_box", id, rev: 1, items: [] });
+  const cleared = JSON.parse((await sam.next((m) => m.t === "build_state" && m.id === id)).state);
+  assert(cleared.rev === 2 && !cleared.items.length, kind + " can be emptied");
+  sam.say({ t: "build_remove", id });
+  await sam.next((m) => m.t === "build_gone" && m.id === id);
+}
+
 // The snapshot carries pieces; after a restart they come back with the server.
 const late = await join("tok-mo", made.server.id).catch(() => null);
 await pause(700);
 const key = [...saved.keys()].find((k) => k.startsWith("p:"));
 const rows = key ? [...saved.get(key).values()].filter((r) => r.cat === "build") : [];
-assert(rows.length === 4, "pieces are written to Supabase (foundation, claim post, Ann's wall, box)");
+assert(rows.length === 5, "pieces are written to Supabase (foundation, claim post, Ann's wall, box, equipment case)");
 first.kill("SIGKILL");
 await start();
 const sam2 = client({ t: "hello", token: "tok-sam", v: 2 });
@@ -320,7 +362,10 @@ sam2.say({ t: "placed_hello" });
 const back = (await sam2.next((m) => m.t === "placed_world")).items.filter((r) => r.cat === "build");
 assert(back.some((r) => r.id === mine.piece.id && JSON.parse(r.data).grade === 3 && JSON.parse(r.state).hp === 2000),
        "grade and scaled health survive a server restart");
-assert(back.length === 4 && back.some((r) => r.kind === "Claim post" && JSON.parse(r.data).auth.length === 1), "after a restart the base comes back with its claim");
+assert(back.length === 5 && back.some((r) => r.kind === "Claim post" && JSON.parse(r.data).auth.length === 1), "after a restart the base comes back with its claim");
+const restored = back.find((r) => r.id === caseId && r.kind === "Equipment case");
+const caseState = restored && JSON.parse(restored.state);
+assert(restored?.ry === 45 && caseState.rev === 1 && caseState.items[0]?.id === 2, "the case retains its orientation, revision and item after restart");
 sam2.say({ t: "build_hello" });
 assert((await sam2.next((m) => m.t === "build_rules")).free === true, "and so does the free building setting");
 

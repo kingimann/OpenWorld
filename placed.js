@@ -31,6 +31,8 @@
 // player who has been in the server longest) and only for cats that allow it
 // (scripts: every game runs the same script, one of them reports the result).
 
+import { isShelf, savedShelfState } from "./shelf-storage.js";
+
 const FLUSH_MS = Number(process.env.PLACED_FLUSH_MS) || 5000;
 const STATE_MAX = 4096;
 const META = "meta";
@@ -68,7 +70,7 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     return { id: text(rec.id, 40), cat: text(rec.cat, 16), kind: text(rec.kind, 40), owner: rec.owner ? text(rec.owner, 64) : null,
              ownerName: text(rec.ownerName, 40), label: text(rec.label, 60), x: num(rec.x), y: num(rec.y), z: num(rec.z),
              rx: num(rec.rx), ry: num(rec.ry), rz: num(rec.rz), sx: num(rec.sx) || 1, sy: num(rec.sy) || 1, sz: num(rec.sz) || 1,
-             data: text(rec.data, 65536), state: text(rec.state, STATE_MAX) };
+             data: text(rec.data, 65536), state: isShelf(rec) ? savedShelfState(text(rec.state, STATE_MAX)) : text(rec.state, STATE_MAX) };
   }
 
   async function ready(world) {
@@ -220,7 +222,7 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
   function report(c, world, m) {
     if (keeperOf(world) !== c) return;
     const r = get(world, m.id);
-    if (!r || !gameState.includes(r.cat) || typeof m.state !== "string" || m.state.length > STATE_MAX) return;
+    if (!r || isShelf(r) || !gameState.includes(r.cat) || typeof m.state !== "string" || m.state.length > STATE_MAX) return;
     try { if (typeof JSON.parse(m.state) !== "object") return; } catch { return; }
     if (r.state === m.state) return;
     const b = (c.placedRate ||= { tokens: 20, at: Date.now() });

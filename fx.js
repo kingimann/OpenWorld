@@ -254,7 +254,7 @@ export function createFX({ servers, send, broadcast, rank, placed }) {
           return error(c, "Only the server owner or staff can enable fire damage.");
         n.data = checked.data;
         n.label = checked.parsed.name;
-        n.state = "";   // edited: scripts start fresh
+        if (r.kind !== "Shelving") n.state = "";   // Shelf inventory survives changes of style.
       }
       const x = num(it.x, -5000, 5000, r.x), y = num(it.y, -5000, 5000, r.y), z = num(it.z, -5000, 5000, r.z);
       if (Math.hypot(x - r.x, y - r.y, z - r.z) > 0.001 && !near(c, x, y, z)) { error(c, "Move it close to you."); continue; }
@@ -287,6 +287,10 @@ export function createFX({ servers, send, broadcast, rank, placed }) {
       if (!r || r.cat !== CAT) continue;
       if (!canEdit(c, world, r)) { error(c, "Only the owner, the server owner or staff can remove this."); continue; }
       if (busy(c, world, r)) continue;
+      if (r.kind === "Shelving" && r.state) {
+        const contents = JSON.parse(r.state);
+        if (contents.items?.length) { error(c, "Empty this shelf before removing it."); continue; }
+      }
       placed.drop(world, id);
       gone.push(id);
     }
