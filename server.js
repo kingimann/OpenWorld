@@ -62,7 +62,7 @@ import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
 import { createUpdates, outdatedMessage } from "./updates.js";
 import { createAdmin } from "./admin.js";
 import * as odhash from "./odhash.js";
-import { cleanDrops, defaultDrops } from "./drops.js";   // what happens to dropped items, per server
+import { cleanDrops, defaultDrops, DROP_MODES, MIN_MINUTES, MAX_MINUTES } from "./drops.js";   // what happens to dropped items, per server
 import { createBank, supabaseStore, memoryStore } from "./bank.js";
 
 const PORT = Number(process.env.PORT) || 10000;
@@ -147,7 +147,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, ...community.health() }));
+                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -492,7 +492,27 @@ for (const name of OFFICIAL) {
   if (!title) continue;
   if (!HOSTING) {
     const world = newServer({ name: title, max: ROOM_LIMIT, official: true, map: cleanMap(OFFICIAL_MAPS.get(title) ?? OFFICIAL_MAPS.get(name)) });
-    placed.ready(world).then(() => { settleSeed(world, null); play.restoreDrops(world); });   // the seed, then saved dropped items (DROP_MODE=save, drops.js)
+    // Separate private storage key, never registered as a playable world.
+    // No draft, template, backup of placed objects or client can rewrite it.
+    world.options = { name: title + " settings", placedKey: "settings:" + placed.keyOf(world) };
+    world.settingsPending = true;
+    world.waiting = new Set();
+    Promise.all([placed.ready(world), placed.ready(world.options)]).then(() => {
+      if (stopping) return;
+      restoreOfficial(world);
+      settleSeed(world, null);
+      if (!world.invalidSettings) play.restoreDrops(world);
+      world.settingsPending = false;
+      for (const client of world.waiting) {
+        const pending = client.pendingEntry;
+        cancelEntry(client);
+        if (!pending || pending.world !== world || client.room !== pending.from ||
+            client.ws.readyState !== 1 || byUser.get(client.user) !== client) continue;
+        const problem = enter(client, world, pending.m, { password: pending.m.password });
+        if (problem) send(client.ws, { t: "join_failed", server: world.id, msg: problem });
+      }
+      listChanged();
+    });
     continue;
   }
   // A player-hosted server's one world keeps the id it got on its first start
@@ -525,8 +545,9 @@ const admin = HOSTING || process.env.ADMIN_TOKEN ? createAdmin({
 // open, or they own it, run it or are staff. Password and invite-only servers
 // stay closed to everyone else.
 function mayFollow(c, world) {
+  if (world.settingsPending) return false;
   if (world.banned.has(c.user) || (perms.banned(world, c.user) && world.owner !== c.user && rank(c) < 1)) return false;
-  if (rank(c) >= 1 || world.owner === c.user || perms.isOwner(c, world)) return true;
+  if ((world.options ? managesOfficial(c, world) : rank(c) >= 1) || world.owner === c.user || perms.isOwner(c, world)) return true;
   return world.access !== "invite" && !world.secret;
 }
 
@@ -535,7 +556,8 @@ function info(world, viewer) {
   let friends = 0;
   const friendNames = [];
   if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
-  return { id: world.id, name: world.name, players: world.players.size, reserved: world.ghosts.size, rejoin: !!viewer && world.ghosts.has(viewer.user), max: world.max, official: world.official,
+  return { id: world.id, name: world.name, manageOfficial: managesOfficial(viewer, world),
+           settingsRev: world.settingsRev || 0, players: world.players.size, reserved: world.ghosts.size, rejoin: !!viewer && world.ghosts.has(viewer.user), max: world.max, official: world.official,
            owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, map: world.map || "city", seed: world.seed || DEFAULT_SEED, friends, friendNames,
            drops: (world.drops || defaultDrops()).mode, dropMinutes: (world.drops || defaultDrops()).minutes,   // dropped items (drops.js)
            template: world.template || "", templateName: world.templateName || "",
@@ -551,7 +573,8 @@ function hasFriendIn(world, client) {
 // hosted: community.list(), passed in when sending to many clients at once.
 function sendList(client, hosted = community.list()) {
   const list = [...servers.values()]
-    .filter((w) => w.listed || w.id === client.room || hasFriendIn(w, client))
+    .filter((w) => !w.settingsPending && (w.listed || w.id === client.room || managesOfficial(client, w) ||
+      (!w.options && hasFriendIn(w, client)) || w.ghosts.has(client.user)))
     .map((w) => info(w, client))
     .sort((a, b) => (b.official - a.official) || (b.friends - a.friends) || (b.players - a.players) || a.name.localeCompare(b.name));
   list.push(...hosted);   // player-hosted servers, after this server's own
@@ -646,10 +669,31 @@ function respawn(client, m = {}) {
   play.respawned(client);
 }
 
+// A client may join immediately after the lobby handshake on a cold start.
+// Hold one intent per connection until the real access policy has loaded.
+function cancelEntry(client) {
+  const pending = client.pendingEntry;
+  if (!pending) return;
+  pending.world.waiting.delete(client);
+  clearTimeout(pending.timer);
+  client.pendingEntry = null;
+}
+
 // Puts a signed-in player into a world. Returns an error message, or null.
 function enter(client, world, m, { password, skipChecks = false, preloaded = false } = {}) {
+  cancelEntry(client);
   if (!world) return "That server is no longer running.";
   if (client.room === world.id) return null;
+  if (world.settingsPending) {
+    client.contentPending = null;
+    world.waiting.add(client);
+    const timer = setTimeout(() => {
+      cancelEntry(client);
+      send(client.ws, { t: "join_failed", server: world.id, msg: "Server settings are still loading. Try again shortly." });
+    }, 12000);
+    client.pendingEntry = { world, from: client.room, m: { ...m }, timer };
+    return null;
+  }
   if (world.placedRetrying) return "This world's saved objects are still loading. Try again shortly.";
   if (!skipChecks) {
     if (world.banned.has(client.user)) return "You were removed from that server.";
@@ -657,7 +701,7 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
     if (fullFor(world, client.user)) return "That server is full.";
     const until = world.invited.get(client.user);
     const invited = world.ghosts.has(client.user) || client.pass === world.id || (until && until > Date.now());   // following the party leader, or invited
-    const free = invited || world.owner === client.user || rank(client) >= 1;   // staff can look in on any server
+    const free = invited || world.owner === client.user || (world.options ? managesOfficial(client, world) : rank(client) >= 1);
     if (world.access === "invite" && !free) return "That server is invite only. Ask someone inside to invite you.";
     if (!invited && world.owner !== client.user && !sameSecret(world, password)) return world.secret && password ? "Wrong password." : "That server needs a password.";
   }
@@ -719,7 +763,7 @@ function finishJoin(client, world, m) {
   let problem = !servers.has(world.id) ? "That server is no longer running."
     : world.banned.has(client.user) || (perms.banned(world, client.user) && world.owner !== client.user && rank(client) < 1) ? "You were removed from that server."
     : fullFor(world, client.user) && client.room !== world.id ? "That server is full." : null;
-  if (!problem) problem = enter(client, world, m, { skipChecks: true, preloaded: true });
+  if (!problem) problem = enter(client, world, m, { skipChecks: !world.options, preloaded: true });
   if (!problem) return;
   if (community.hosting) return fail(client.ws, problem);
   send(client.ws, { t: "join_failed", server: world.id, msg: problem });
@@ -731,6 +775,7 @@ function finishJoin(client, world, m) {
 // disconnected or timeout. A drop (disconnected, timeout) keeps the body for
 // REJOIN_GRACE_MS so a reconnect comes back as the same entity.
 function leaveServer(client, why, reason = why === null ? "disconnected" : "left") {
+  cancelEntry(client);
   client.upload = null;
   drafts.detach(client);   // a private draft waits for them (drafts.js)
   const world = servers.get(client.room);
@@ -756,7 +801,7 @@ function leaveServer(client, why, reason = why === null ? "disconnected" : "left
       const next = world.players.values().next().value;
       world.owner = next.user;
       world.ownerName = next.name;
-      broadcast(world, { t: "server", server: info(world) });
+      refreshRoom(world);
       notice(next.user, "You now own this server.");
     }
     listChanged();
@@ -792,10 +837,11 @@ function settleSeed(world, chosen, force = false) {
   if (world.seed === seed) return;
   world.seed = seed;
   broadcast(world, { t: "world_seed", seed });   // anyone who got in before the saves loaded
-  broadcast(world, { t: "server", server: info(world) });
+  refreshRoom(world);
 }
 
 function createServer(client, m) {
+  cancelEntry(client);
   if (!client.authed) return;
   if (client.guest) return notice(client.user, GUEST_TEXT.host);
   const now = Date.now();
@@ -855,7 +901,7 @@ function matchGroup(client) {
 function matchFor(client) {
   const group = matchGroup(client);
   const users = new Set(group.map((c) => c.user));
-  const open = [...servers.values()].filter((w) => w.access === "public" && !w.secret && occupancy(w) + group.filter((c) => c.room !== w.id && !w.ghosts.has(c.user)).length <= w.max
+  const open = [...servers.values()].filter((w) => !w.settingsPending && w.access === "public" && !w.secret && occupancy(w) + group.filter((c) => c.room !== w.id && !w.ghosts.has(c.user)).length <= w.max
                                                   && !group.some((c) => w.banned.has(c.user)));
   const score = (w) => {
     let friends = 0;
@@ -869,6 +915,7 @@ function matchFor(client) {
 }
 
 function findMatch(client, m) {
+  cancelEntry(client);
   if (!client.authed) return;
   const party = parties.get(partyOf.get(client.user));
   if (party && party.leader !== client.user) return notice(client.user, "Only your party leader can search for a match.");
@@ -918,10 +965,93 @@ function serverInvite(client, to) {
   notice(client.user, `Invited ${target.name} to ${world.name}.`);
 }
 
+// Only configured official worlds opt in. A player-hosted dedicated server
+// continues to use its own dashboard. Never grant rights based on a display name.
+function managesOfficial(client, world) {
+  return !!(world.options && client?.authed && !client.guest && rank(client) >= 2);
+}
+
+function refreshRoom(world) {
+  for (const peer of world.players.values()) send(peer.ws, { t: "server", server: info(world, peer) });
+}
+
+function validSettings(s) {
+  return s && typeof s.name === "string" && cleanTitle(s.name) === s.name &&
+    Number.isInteger(s.max) && s.max >= 2 && s.max <= 10000 &&
+    ACCESS.includes(s.access) && typeof s.pvp === "boolean" &&
+    DROP_MODES.includes(s.drops) && Number.isInteger(s.dropMinutes) &&
+    s.dropMinutes >= MIN_MINUTES && s.dropMinutes <= MAX_MINUTES &&
+    Number.isInteger(s.rev) && s.rev >= 0 && s.rev < 2147483647;
+}
+
+function applyOfficial(w, s, live) {
+  w.name = s.name;
+  w.max = Math.min(s.max, ROOM_LIMIT);
+  w.access = s.access;
+  w.listed = s.access === "public";
+  w.settingsRev = s.rev;
+  const changed = s.pvp !== w.pvp;
+  w.pvp = s.pvp;
+  if (!live) { w.drops = cleanDrops(s); return; }
+  if (changed) broadcast(w, { t: "pvp", pvp: s.pvp });
+  const was = play.drops(w);
+  if (was.mode !== s.drops || was.minutes !== s.dropMinutes) play.setDrops(w, cleanDrops(s));
+}
+
+function restoreOfficial(w) {
+  w.settingsRev = 0;
+  const row = placed.get(w.options, "m:official.settings");
+  if (!row) return;
+  let s;
+  try { s = JSON.parse(row.data); } catch {}
+  if (row.cat === "roomconfig" && row.kind === "official" && validSettings(s)) return applyOfficial(w, s, false);
+  // Never make a previously private world public on a damaged read.
+  w.access = "invite"; w.listed = false; w.invalidSettings = true;
+  console.error("Invalid official settings for " + w.id + ". Restricted access pending review.");
+}
+
+async function editOfficial(c, w, m) {
+  const reject = msg => {
+    notice(c.user, msg);
+    send(c.ws, { t: "server", server: info(w, c) });
+  };
+  if (!managesOfficial(c, w)) return reject("Only the game owner or an admin can change official server settings.");
+  if (w.settingsPending || m.server !== w.id || m.rev !== w.settingsRev)
+    return reject("The settings have changed. Reopen Server settings and try again.");
+  if (m.password !== undefined) return reject("Use invite-only access for an official server.");
+  const s = { name: m.name, max: m.max, access: m.access, pvp: m.pvp, drops: m.drops, dropMinutes: m.dropMinutes, rev: m.rev + 1 };
+  if (!validSettings(s) || s.max > ROOM_LIMIT) return reject("Check the name, player limit and drop settings.");
+  if (s.max < occupancy(w)) return reject("Allow at least " + occupancy(w) + " slots for players and reconnects.");
+  if (w.access !== s.access) {
+    w.invited.clear();
+    for (const peer of byUser.values()) {
+      if (peer.pass === w.id) peer.pass = null;
+      if (peer.contentPending?.target === w) {
+        peer.contentPending = null;
+        send(peer.ws, { t: "join_failed", server: w.id, msg: "Server access changed. Please join again." });
+      }
+    }
+  }
+  applyOfficial(w, s, true);
+  const repair = w.invalidSettings;
+  w.invalidSettings = false;
+  if (repair) play.restoreDrops(w);
+  placed.put(w.options, { id: "m:official.settings", cat: "roomconfig", kind: "official", data: JSON.stringify(s) });
+  refreshRoom(w);
+  listChanged();
+  if (!SUPABASE_URL || !SUPABASE_SECRET) return notice(c.user, "Settings applied for this session. Persistent storage is offline.");
+  const saved = await placed.flushWorld(w.options, 2);
+  if (byUser.get(c.user) !== c || c.room !== w.id || w.settingsRev !== s.rev) return;
+  notice(c.user, saved ? "Server settings saved." : "Settings applied. Storage is retrying the save.");
+}
+
 // The owner changes who can join, the password, the size, the name, PvP or what happens to dropped items.
 function serverSettings(client, m) {
   const world = servers.get(client.room);
-  if (!world || (world.owner !== client.user && world.creator !== client.user && rank(client) < 2) || world.official) return;
+  if (!world) return;
+  if (world.options) return editOfficial(client, world, m);
+  if (m.server !== undefined && m.server !== world.id) return;
+  if ((world.owner !== client.user && world.creator !== client.user && rank(client) < 2) || world.official) return;
   if (ACCESS.includes(m.access)) { world.access = m.access; world.listed = m.access === "public"; }
   if (typeof m.password === "string") world.secret = m.password ? hash(m.password.slice(0, 64)) : null;
   if (Number.isInteger(m.max)) world.max = Math.max(occupancy(world), 2, Math.min(ROOM_LIMIT, m.max));
@@ -929,7 +1059,7 @@ function serverSettings(client, m) {
   if (title) world.name = title;
   if (typeof m.pvp === "boolean" && m.pvp !== world.pvp) { world.pvp = m.pvp; broadcast(world, { t: "pvp", pvp: world.pvp }); }   // combat (play.js)
   if (m.drops !== undefined || m.dropMinutes !== undefined) play.setDrops(world, cleanDrops(m, play.drops(world)));   // dropped items (drops.js)
-  broadcast(world, { t: "server", server: info(world) });
+  refreshRoom(world);
   listChanged();
 }
 
@@ -1052,6 +1182,9 @@ async function staffRole(client, m) {
   const target = byUser.get(row.user_id);
   if (target) {
     target.role = row.role;
+    const world = servers.get(target.room);
+    if (world?.options) send(target.ws, { t: "server", server: info(world, target) });
+    listChanged();
     notice(target.user, `${client.name} made you ${row.role === "player" ? "a player" : "a " + ROLE_NAME[row.role].toLowerCase()}.`);
   }
   sendAll(byUser.values(), { t: "role", user: row.user_id, role: row.role }, (c) => c.authed);
@@ -1078,6 +1211,7 @@ function bringParty(client, world) {
   for (const user of party.members.keys()) {
     const c = byUser.get(user);
     if (!c || c === client || !c.authed || c.room === world.id) continue;
+    if (world.options && world.access === "invite" && !managesOfficial(client, world)) continue;
     c.pass = world.id;
     send(c.ws, { t: "follow", server: world.id, name: world.name, leader: client.name });
   }

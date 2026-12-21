@@ -96,7 +96,8 @@ export function createNeeds({ send, ac, here, serverDamage, fire }) {
   function reset(client) {
     if (!ENABLED) return;
     client.needs = { hu: MAX, th: MAX, at: client.room ? Date.now() : 0, dmg: 0 };
-    if (client.room) tell(client);
+    // Send the reset value before clock time advances and drains it again.
+    if (client.room) send(client.ws, { t: "needs", ...view(client.needs) });
   }
 
   // Every save carries no more than the ceiling.
