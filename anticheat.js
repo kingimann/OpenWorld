@@ -247,16 +247,17 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   }
   // Only confirmed inventory funds a conversion. The ordinary starting
   // tolerance and staff score exemptions must never create ingredients.
-  // Costs and products come exclusively from the station recipe table.
+  // Server recipes only. House construction consumes ingredients but adds
+  // the finished pieces to the world instead of granting a carried product.
   function craft(c, cost, product, quantity) {
     const have = ledger(c);
     const required = new Map();
     for (let i = 0; i < cost.length; i += 2)
       required.set(cost[i], (required.get(cost[i]) || 0) + cost[i + 1]);
     for (const [id, n] of required) if ((have.get(id) || 0) < n) return false;
-    if ((have.get(product) || 0) + quantity > 16384) return false;
+    if (product !== null && (have.get(product) || 0) + quantity > 16384) return false;
     for (const [id, n] of required) gained(c, id, -n);
-    gained(c, product, quantity);
+    if (product !== null) gained(c, product, quantity);
     return true;
   }
 

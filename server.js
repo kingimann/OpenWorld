@@ -147,7 +147,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, ...community.health() }));
+                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 9, houseBlueprints: 3, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -1364,8 +1364,9 @@ wss.on("connection", (ws) => {
       case "match_cancel": return cancelMatch(client);
       case "server_invite": return serverInvite(client, m.to);
       case "server_settings": return serverSettings(client, m);
-      // Station use always replies to the reserving pack, including in the
+      // Paid building always replies to the reserving pack, including in the
       // lobby and during draft transitions. It never runs on a draft view.
+      case "build_house":
       case "build_craft": return build.handle(client, m);
       case "community_hide": return community.hide(client, m.id);
       case "leave_server": return leaveServer(client, "");

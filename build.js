@@ -29,9 +29,9 @@
 // they are saved to Supabase and sent with every placed_world snapshot.
 //
 // Messages (game -> server): build_hello, build_place, build_remove,
-// build_repair, build_grade, build_door, build_door_style, build_auth, build_hit, build_box, build_free, build_craft.
+// build_repair, build_grade, build_door, build_door_style, build_auth, build_hit, build_box, build_free, build_craft, build_house.
 // (server -> game): build_rules, build_piece, build_gone, build_state,
-// build_refund, build_repaired, build_graded, build_error, build_crafted.
+// build_refund, build_repaired, build_graded, build_error, build_crafted, build_house_result.
 
 const FIREWOOD = 4, STONE = 5, TWINE = 9;
 // Keep in step with StudioBase.Kinds in Assets/Studio/Base/StudioBase.cs.
@@ -50,6 +50,7 @@ export const KINDS = {
   "Floor": { slot: "cell", hp: 300, cost: [FIREWOOD, 3] },
   "Stairs": { slot: "stairs", hp: 300, cost: [FIREWOOD, 4] },
   "Roof": { slot: "cell", hp: 300, cost: [FIREWOOD, 3] },
+  "Gable roof": { slot: "cell", hp: 320, cost: [FIREWOOD, 3] },
   "Storage box": { slot: "free", hp: 150, cost: [FIREWOOD, 4], box: 6 * 4 },
   "Large box": { slot: "free", hp: 220, cost: [FIREWOOD, 6, TWINE, 1], box: 8 * 6 },
   "Claim post": { slot: "free", hp: 300, cost: [FIREWOOD, 2, STONE, 2] },
@@ -133,6 +134,7 @@ function cleanItem(raw, depth = 0) {
 
 import { K_MELEE, K_SHOT, weaponById, plainMelee, CASH, CASH_STACK } from "./weapon-table.js";
 import * as odhash from "./odhash.js";
+import { HOUSES } from "./house-plans.js";
 import { isShelf, validShelfGrid } from "./shelf-storage.js";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
@@ -229,7 +231,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   }
 
   function hello(c, world) {
-    send(c.ws, { t: "build_rules", stations: true, shelfStorage: true, buildModes: true, canCreate: creative(c, world), free: free(world), officialAll: OFFICIAL_BUILD === "all" });
+    send(c.ws, { t: "build_rules", houses: true, stations: true, shelfStorage: true, buildModes: true, canCreate: creative(c, world), free: free(world), officialAll: OFFICIAL_BUILD === "all" });
   }
 
   function place(c, world, m) {
@@ -441,7 +443,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   function setFree(c, world, m) {
     if (world.official ? rank(c) < 2 : world.owner !== c.user && rank(c) < 2) return error(c, "Only the server owner can change building costs.");
     placed.meta(world, "build.free", m.free === true);
-    broadcast(world, { t: "build_rules", stations: true, shelfStorage: true, free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
+    broadcast(world, { t: "build_rules", houses: true, stations: true, shelfStorage: true, free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
   }
 
   // A lost reply may be retried. Bind each operation to the account and
@@ -487,6 +489,108 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     reply(true, "");
   }
 
+  // Only server blueprints define parts, styles and quantities. The player
+  // chooses a plan, its centre on the floor, and one of four quarter turns.
+  const houseReceipts = new Map();
+  function house(c, world, m) {
+    const op = typeof m.op === "string" && m.op.length <= 64 ? m.op : "";
+    const deny = why => send(c.ws, { t: "build_house_result", op, ok: false, why });
+    if (!c.user || !/^[0-9a-f]{32}$/.test(op)) return deny("Invalid house request.");
+    if (!world || world.players?.get(c.id) !== c || c.replaced) return deny("Join a server to build.");
+    if (c.draft || c.draftJoining || world.draft) return deny("Return to the live world to build a house.");
+    if (!world.placedLoaded) return deny("Wait for placed buildings to load.");
+    if (m.mode !== "survival" && m.mode !== "create") return deny("Unknown building mode.");
+    const plan = HOUSES.find(p => p.key === m.plan);
+    if (!plan) return deny("Unknown house plan.");
+    const validPoint = p => p && [p.x,p.y,p.z].every(n => Number.isFinite(n) && Math.abs(n) <= 5000);
+    if (!validPoint(m) || !Number.isSafeInteger(m.ry) || m.ry % 90 !== 0) return deny("Use a valid position and quarter turn.");
+    const now = Date.now();
+    while (houseReceipts.size) {
+      const first = houseReceipts.keys().next().value;
+      if (houseReceipts.get(first).expires > now) break;
+      houseReceipts.delete(first);
+    }
+    const key = c.user + ":" + op;
+    const request = JSON.stringify([c.room, m.plan, m.mode, m.x, m.y, m.z, m.ry]);
+    const known = houseReceipts.get(key);
+    if (known) return known.request === request ? send(c.ws, known.result) : deny("House request changed.");
+    if (!allowed(c, "house", .5, 2)) return deny("Wait a moment before placing another house.");
+    const reply = (ok, why) => {
+      const result = { t: "build_house_result", op, ok, why };
+      if (houseReceipts.size >= 16384) houseReceipts.delete(houseReceipts.keys().next().value);
+      houseReceipts.set(key, { request, result, expires: now + 300000 });
+      send(c.ws, result);
+    };
+    const freePlacement = m.mode === "create";
+    if (String(c.token).startsWith("guest:") || !canBuild(c, world) || (freePlacement && !creative(c, world)))
+      return reply(false, "You don't have permission to build here.");
+    if (!Number.isFinite(c.hp) || c.hp <= 0 || !validPoint(c.state)) return reply(false, "You must be alive to build.");
+    const all = placed.list(world);
+    const existing = all.filter(r => r.cat === "build");
+    if (existing.length + plan.parts.length > LIMITS.perServer ||
+        (rank(c) < 1 && existing.filter(r => r.owner === c.user).length + plan.parts.length > LIMITS.perPlayer))
+      return reply(false, "Not enough building slots for this whole house.");
+
+    const yaw = ((m.ry % 360) + 360) % 360, turn = yaw / 90;
+    const cos = [1,0,-1,0][turn], sin = [0,1,0,-1][turn];
+    const x = round(m.x), y = round(m.y), z = round(m.z);
+    const w = (sin ? plan.depth : plan.width) / 2, d = (sin ? plan.width : plan.depth) / 2;
+    const rows = [], bill = new Map();
+    for (const p of plan.parts) {
+      const def = KINDS[p.kind], cost = def.cost;
+      const pos = { x: round(x+p.x*cos+p.z*sin), y: round(y+p.y), z: round(z-p.x*sin+p.z*cos) };
+      if (!validPoint(pos) || dist(c.state, pos) > 28) return reply(false, "Move closer to the whole house.");
+      for (let i = 0; i < cost.length; i += 2) bill.set(cost[i], (bill.get(cost[i]) || 0) + cost[i+1]);
+      const data = {};
+      if (p.kind === "Door" && validDoorStyle(p.style)) data.doorStyle = p.style;
+      if (freePlacement) data.freePlacement = true;
+      const id = "b" + now.toString(36) + (seq++ % 1296).toString(36).padStart(2, "0");
+      rows.push({ id, cat: "build", kind: p.kind, label: p.kind, owner: c.user, ownerName: c.name || "",
+        ...pos, ry: (yaw+p.yaw+360)%360, data: Object.keys(data).length ? JSON.stringify(data) : "",
+        state: JSON.stringify({ hp: def.hp }) });
+    }
+
+    // Claims cover the nearest point on the footprint, including the corners
+    // between wall centres. Allow a separate storey overhead or below.
+    const intersects = (r, rx, rz, h) => r && r.y+h > y-.35 && r.y < y+4.12 &&
+      Math.abs(r.x-x) < w+rx && Math.abs(r.z-z) < d+rz;
+    for (const r of existing) {
+      if (r.kind === "Claim post" && !authorizedOn(r,c.user) &&
+          Math.hypot(Math.max(0,Math.abs(r.x-x)-w), Math.max(0,Math.abs(r.z-z)-d)) <= CLAIM_RADIUS)
+        return reply(false, "This house crosses another player's claim.");
+      const slot = KINDS[r.kind]?.slot;
+      let rx = 1.5, rz = 1.5, h = 3;
+      if (slot === "edge" || slot === "door") {
+        const a = (r.ry || 0)*Math.PI/180;
+        rx = 1.5*Math.abs(Math.cos(a)) + .1;
+        rz = 1.5*Math.abs(Math.sin(a)) + .1;
+      } else if (slot === "free") {
+        rx = rz = .65;
+      } else if (slot === "cell") {
+        h = r.kind === "Gable roof" ? 1.12 : .3;
+      }
+      if (intersects(r,rx,rz,h)) return reply(false, "A building piece is in the way.");
+    }
+    for (const p of world.players.values())
+      if (intersects(p.state,.45,.45,1.9)) return reply(false, "A player is inside this footprint.");
+    for (const vehicle of world.vehicles?.values() || [])
+      if (intersects(vehicle,1,1,2)) return reply(false, "A vehicle is in the way.");
+    // Check physical placed objects, not document or asset records stored at (0,0,0).
+    for (const r of all) {
+      if (r.cat === "vehicle" && !world.vehicles?.has(r.id) && intersects(r,1,1,2))
+        return reply(false, "A vehicle is in the way.");
+      if (r.cat === "script" || r.cat === "model" || (r.cat === "wedit" && r.kind !== "del") ||
+          (r.cat === "fx" && ["Workshop","Shelving","Range","Roadside","Nature"].includes(r.kind))) {
+        if (intersects(r,.4,.4,2)) return reply(false, "A placed object is in the way.");
+      }
+    }
+
+    const saved = placed.insertBatch(world, rows, () => freePlacement || exchange?.(c, [...bill].flat(), null, 0));
+    if (!saved) return reply(false, "Could not place this house. Check your saved materials and try again.");
+    for (const r of saved) broadcast(world, { t: "build_piece", piece: wire(r), by: c.id, ref: 0, freePlacement });
+    reply(true, "");
+  }
+
   function run(c, world, m) {
     if (m.mode !== undefined && m.mode !== "survival" && m.mode !== "create") {
       error(c, "Unknown building mode."); return true;
@@ -514,6 +618,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (typeof m.t !== "string" || !m.t.startsWith("build_")) return false;
     const world = worldOf(c);
     if (m.t === "build_craft") { craft(c, world, m); return true; }
+    if (m.t === "build_house") { house(c, world, m); return true; }
     if (!world) return true;
     if (!world.placedLoaded) { placed.ready(world).then(() => { if (c.room === world.id) run(c, world, m); }); return true; }
     return run(c, world, m);

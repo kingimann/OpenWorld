@@ -974,9 +974,11 @@ export function createPlay(ctx) {
       // A pickup may have reached the ledger before the player's latest pack.
       // Require both to fund the entire exchange before changing either.
       for (const remaining of left.values()) if (remaining !== 0) return false;
-      next.ids.push(product);
-      next.amounts.push(quantity);
-      if (hashed) next.hi.push(odhash.wireOf(product));
+      if (product !== null) {   // houses place pieces directly in the world
+        next.ids.push(product);
+        next.amounts.push(quantity);
+        if (hashed) next.hi.push(odhash.wireOf(product));
+      }
       if (!validPlayerSave(next)) return false;
     }
     if (!ac.craft(client, cost, product, quantity)) return false;
