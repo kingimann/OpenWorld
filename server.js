@@ -45,6 +45,7 @@ import { createContent } from "./content.js";
 import { createLoading, LOADING_CATS } from "./loading.js";
 import { createBuild } from "./build.js";
 import { createApartments } from "./apartments.js";
+import { createLockpicks } from "./lockpicks.js";
 import { createVehicles } from "./vehicles.js";
 import { createModels } from "./models.js";
 import { createFX } from "./fx.js";
@@ -472,6 +473,7 @@ const apartments = createApartments({ servers, placed, send, ac, partyOf, notice
 const bank = createBank({ servers, byUser, send, ac, notice: (u, msg) => notice(u, msg),
                           store: SUPABASE_URL && SUPABASE_SECRET ? supabaseStore(secretCall) : memoryStore(HOSTING ? path.join(DATA_DIR, "bank.json") : null) });
 const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, npcImpact: play.npcImpact, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
+const lockpicks = createLockpicks({ servers, send, ac, build, vehicles });
 const prefabs = createPrefabs({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // prefab instances (prefabs.js)
 // Custom content (models, pictures, sounds): downloaded before joining, and who may import it (content.js).
 // Each server's own loading screen: layout, text, colours, pictures, music (loading.js).
@@ -674,6 +676,7 @@ function respawn(client, m = {}) {
   const now = Date.now();
   if (now - (client.respawnAt || 0) < RESPAWN_MS) return;
   client.respawnAt = now;
+  lockpicks.left(client);
   vehicles.left(client, world);   // out of any seat (vehicles.js)
   play.teleported(client);
   placeAt(client, play.respawnSpot(client, world, m) || pickSpawn(world, client, { nearParty: false }), { o: client.state?.o });
@@ -787,6 +790,7 @@ function finishJoin(client, world, m) {
 // disconnected or timeout. A drop (disconnected, timeout) keeps the body for
 // REJOIN_GRACE_MS so a reconnect comes back as the same entity.
 function leaveServer(client, why, reason = why === null ? "disconnected" : "left") {
+  lockpicks.left(client);
   cancelEntry(client);
   client.upload = null;
   drafts.detach(client);   // a private draft waits for them (drafts.js)
@@ -1357,6 +1361,7 @@ wss.on("connection", (ws) => {
     if (client.playerRestore && !(await client.playerRestore)) return;
     if (ws.readyState !== ws.OPEN || !client.authed || byUser.get(client.user) !== client || stopping) return;
     switch (m.t) {
+      case "lockpick": return lockpicks.handle(client, m);
       case "face": return faceChanged(client, m.look);
       case "emote": return emoted(client, m);
       case "s": {

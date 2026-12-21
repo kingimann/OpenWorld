@@ -43,7 +43,7 @@ import { createNpcs } from "./npc.js";
 import { createBlueprintStore } from "./blueprint-store.js";
 import { createShop } from "./shop.js";
 import { createGrenades } from "./grenades.js";
-import { CASH, CASH_STACK, isKit, isSupply } from "./weapon-table.js";
+import { CASH, CASH_STACK, isKit, isSupply, isPocketItem, isItem, isTracked, TRACKED_ITEMS } from "./weapon-table.js";
 import { fireDamage, fireSnapshot, resetFire } from "./fire.js";
 import { sendFirePatches } from "./fx.js";
 import { createNeeds } from "./needs.js";
@@ -88,7 +88,7 @@ function filtered(msg) {
   return msg.replace(/[A-Za-z']+/g, (word) => (FILTER.includes(word.toLowerCase()) ? "*".repeat(word.length) : word));
 }
 
-// Item shapes the game understands: kits 51/52 and ids 1-45 except 16 (the hatchet is per player),
+// Shared inventory IDs from weapon-table.js. The hatchet and field tools stay local.
 // amounts 1-99 (cash, id 45, up to CASH_STACK dollars a stack), bags may carry one level of contents. Games with ODHash name
 // items by hash ("h"); odhash.js refuses unknown or client-forbidden ids, and
 // every item sent back out carries both the hash and the old id.
@@ -98,6 +98,7 @@ function cleanItem(raw, depth = 0) {
   if (!id) return null;
   const h = odhash.wireOf(id);
   const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, id === CASH ? CASH_STACK : 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  if (isPocketItem(id)) { item.a = 1; return item; }
   if (isKit(id)) item.a = 1;
   // Match InventoryModel.HasCondition for online items, including bag contents.
   // Older games omit wear. Conditioned tools and weapons never stack.
@@ -488,7 +489,7 @@ export function createPlay(ctx) {
     return world ? [world, stateOf(world)] : [null, null];
   }
 
-  const containsSupply = (i) => isSupply(i.id) || i.inner?.some((child) => isSupply(child.id));
+  const containsTracked = (i) => isTracked(i.id) || i.inner?.some((child) => isTracked(child.id));
 
   // Modern clients send a socket id and a fresh Guid for each use. Keep a
   // bounded receipt cache per server so a query can recover a lost reply, even
@@ -579,9 +580,9 @@ export function createPlay(ctx) {
       return;
     }
     if (client.state && !ac.reach(client, "dropping an item", dist(pos, client.state), seeding ? 14 : 12)) return;
-    // The starter pile never includes kits or grenades. A player cannot supply them as
+    // The starter pile never includes kits, grenades or phones. A player cannot supply them as
     // initial contents, either loose or inside another item.
-    if (seeding && containsSupply(item)) return;
+    if (seeding && containsTracked(item)) return;
     if (seeding) { w.seedLeft--; w.seedItems.set(item.id, w.seedItems.get(item.id) - item.a); }
     else if (!ac.spend(client, item.id, item.a, "drop") || !(item.inner || []).every((i) => ac.spend(client, i.id, i.a, "drop in a bag"))) return;
     // The owner chose to destroy dropped items: it left the pack (ledger charged above) and is gone.
@@ -720,7 +721,7 @@ export function createPlay(ctx) {
       return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items, refused: true });
     }
     const before = current.items || (Array.isArray(m.before) ? m.before.slice(0, 40).map((i) => cleanItem(i)).filter(Boolean) : []);
-    if (!current.items && before.some(containsSupply))
+    if (!current.items && before.some(containsTracked))
       return send(client.ws, { t: "chest", c, rev: current.rev, items: [], refused: true });
     const items = m.items.slice(0, 40).map((i) => cleanItem(i)).filter(Boolean);
     // Items that left the chest went to this player; items that arrived must be theirs to give.
@@ -942,17 +943,17 @@ export function createPlay(ctx) {
 
   // A disconnect can race the client acknowledgement. Keep server-owned
   // quantities in both save formats, even if an older game omits these supplies.
-  // Neither kits nor grenades have wear. Preserve all other itemWear positions.
+  // These tracked items have no wear. Preserve all other itemWear positions.
   function stampSupplies(client, data) {
     if (!data || typeof data !== "object" || Array.isArray(data)) return;
     const hashed = !!odhash.current() && Array.isArray(data.hi) && data.hi.length > 0;
     const ids = hashed ? data.hi.map(odhash.savedItem) : Array.isArray(data.ids) ? data.ids : [];
-    const supplies = [48, 49, 51, 52];
+    const supplies = TRACKED_ITEMS;
     const counts = supplies.map((id) => ac.supplyCount(client, id));
-    if (!counts.some(Boolean) && !ids.some(isSupply)) return;
+    if (!counts.some(Boolean) && !ids.some(isTracked)) return;
     const next = [], amounts = [], hashes = [];
     ids.forEach((id, i) => {
-      if (isSupply(id)) return;
+      if (isTracked(id)) return;
       next.push(id);
       amounts.push(data.amounts?.[i] ?? 0);
       if (hashed) hashes.push(data.hi[i]);
@@ -1037,7 +1038,7 @@ export function createPlay(ctx) {
   // Item totals in a saved pack: { id: count }. Worn clothes count once each.
   function packCounts(data) {
     const counts = {};
-    const add = (id, n) => { if (Number.isInteger(id) && id > 0 && id <= 64 && Number.isInteger(n) && n > 0) counts[id] = (counts[id] || 0) + n; };
+    const add = (id, n) => { if (isItem(id) && Number.isInteger(n) && n > 0) counts[id] = (counts[id] || 0) + n; };
     const hashed = (list, max) => (odhash.current() && Array.isArray(list) && list.length ? list.slice(0, max).map(odhash.savedItem) : null);
     const ids = hashed(data?.hi, 200) ?? (Array.isArray(data?.ids) ? data.ids.slice(0, 200) : []);
     const amounts = Array.isArray(data?.amounts) ? data.amounts : [];
@@ -1066,7 +1067,7 @@ export function createPlay(ctx) {
     for (const [key, n] of Object.entries(packCounts(data))) {
       const id = +key;
       if (n > 16384) return false;
-      if ([7, 8, 10, 40].includes(id) || (id >= 21 && id <= 27) || id >= 53) conditioned += n;
+      if ([7, 8, 10, 40].includes(id) || (id >= 21 && id <= 27) || (id >= 53 && id <= 64)) conditioned += n;
     }
     if (conditioned > 199) return false;
     return true;

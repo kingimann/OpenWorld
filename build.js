@@ -123,6 +123,7 @@ function cleanItem(raw, depth = 0) {
   if (!id) return null;
   const h = odhash.wireOf(id);
   const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, id === CASH ? CASH_STACK : 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  if (isPocketItem(id)) { item.a = 1; return item; }
   // Optional on legacy clients. Non-stackable tools and weapons retain condition
   // through the same item format as nested bag contents and chests.
   if (id === 51 || id === 52) item.a = 1;
@@ -134,7 +135,7 @@ function cleanItem(raw, depth = 0) {
   return item;
 }
 
-import { K_MELEE, K_SHOT, weaponById, plainMelee, CASH, CASH_STACK } from "./weapon-table.js";
+import { K_MELEE, K_SHOT, weaponById, plainMelee, CASH, CASH_STACK, isPocketItem } from "./weapon-table.js";
 import * as odhash from "./odhash.js";
 import { HOUSES } from "./house-plans.js";
 import { isShelf, validShelfGrid } from "./shelf-storage.js";
@@ -366,6 +367,10 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (!c.state || !(dist(centre(r), c.state) <= reach)) return;
     if (!allowed(c, "door", 4, 6)) return;
     if (!mayUse(c, world, r)) return error(c, "Locked.");
+    toggleDoor(c, world, r);
+  }
+
+  function toggleDoor(c, world, r) {
     const s = stateOf(r);
     s.open = !s.open;
     if (s.open) {
@@ -373,7 +378,23 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       const p = c.state;
       s.swing = (p.x - r.x) * Math.sin(yaw) + (p.z - r.z) * Math.cos(yaw) > 0 ? -1 : 1;
     }
-    setState(world, r, s);
+    return setState(world, r, s);
+  }
+
+  // A pick operates one closed fitted door. It never changes claim access.
+  function pickDoor(c, world, m) {
+    if (!world.pvp) return { error: "Picking a claimed door requires a PvP world." };
+    const r = placed.get(world, m.id);
+    if (!r || r.cat !== "build" || !isDoor(r.kind) || !r.owner || placed.lockedFor?.(world, r.id, null))
+      return { error: "This door cannot be picked." };
+    if (!(dist(centre(r), c.state) <= 5)) return { error: "Move closer to the door." };
+    if (stateOf(r).open || mayUse(c, world, r)) return { error: "This door is already unlocked." };
+    return { target: r, resolve(success) {
+      if (success) return toggleDoor(c, world, r);
+      for (const p of world.players.values()) if (p.state && dist(centre(r), p.state) <= 30)
+        send(p.ws, { t: "notice", msg: "A nearby door alarm went off!" });
+      return true;
+    }};
   }
 
   function auth(c, world, m) {
@@ -707,5 +728,5 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     return run(c, world, m);
   }
 
-  return { handle, isReserved: reserved, KINDS, LIMITS };
+  return { handle, pickDoor, isReserved: reserved, KINDS, LIMITS };
 }
