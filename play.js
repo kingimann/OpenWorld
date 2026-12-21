@@ -932,11 +932,7 @@ export function createPlay(ctx) {
         }
         ctx.loaded?.(client, saved);
       }
-      // The first real pack uses InventoryModel.Starter, including worn
-      // clothing. Credit that fixed kit once, never a client-provided list.
-      if (saved?.ids == null && saved?.hi == null) {
-        ac.loadedPack?.(client,{1:2,2:3,3:4,4:4,5:2,7:1,8:1,9:3,11:1,12:1,14:1,28:1,31:1});
-      }
+      client.initialKitPending = saved?.ids == null && saved?.hi == null;
     }
     if (!current()) return false;
     if (ctx.blueprintRpc && !guest) client.blueprintBase = structuredClone(saved ?? {});
@@ -1115,7 +1111,16 @@ export function createPlay(ctx) {
       for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded", "v"]) delete m.data[key];
       m.data = { ...client.save, ...m.data };
     }
-    if (!ac.allowsPack(client, packCounts(m.data))) return;
+    const totals = packCounts(m.data);
+    if (!ac.allowsPack(client, totals)) return;
+    // Only credit a fresh kit once Unity has actually initialized and saved
+    // the pack. Login alone must never grant spendable building materials.
+    if (client.initialKitPending && (Array.isArray(m.data.ids) || Array.isArray(m.data.hi))) {
+      client.initialKitPending = false;
+      const kit = {1:2,2:3,3:4,4:4,5:2,7:1,8:1,9:3,11:1,12:1,14:1,28:1,31:1};
+      for (const key of Object.keys(kit)) kit[key] = Math.min(kit[key],totals[key] || 0);
+      ac.loadedPack?.(client,kit);
+    }
     stampSupplies(client, m.data);
     shop.stamp(client, m.data);   // the server's purse, whatever the game sent (shop.js)
     needs.stamp(client, m.data);   // hunger and thirst no higher than the server allows (needs.js)
