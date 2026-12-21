@@ -231,12 +231,16 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   }
 
   function hello(c, world) {
-    send(c.ws, { t: "build_rules", houses: true, stations: true, shelfStorage: true, buildModes: true, canCreate: creative(c, world), free: free(world), officialAll: OFFICIAL_BUILD === "all" });
+    send(c.ws, { t: "build_rules", doorMotions: 9, houses: true, stations: true, shelfStorage: true, buildModes: true, canCreate: creative(c, world), free: free(world), officialAll: OFFICIAL_BUILD === "all" });
   }
 
   function place(c, world, m) {
     const kind = Object.hasOwn(KINDS, m.kind) ? m.kind : null;
     if (!kind) return error(c, "Unknown piece.");
+    // Unity serializes default ints even on other pieces. Only a fitted door
+    // can have a non-standard motion. Validate before charging any materials.
+    if (m.doorMotion !== undefined && (!validDoorMotion(m.doorMotion) || (kind !== "Door" && m.doorMotion !== 0)))
+      return error(c, "Unknown door motion.");
     const def = KINDS[kind];
     if (!canBuild(c, world)) return error(c, c.guest ? "Guests can't build. Create an account to build." : world.official ? "Only staff can build on this server." : "Only the server owner can build here.");
     if (!allowed(c, "place", 4, 8)) return error(c, "Slow down a little.");
@@ -260,6 +264,8 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     let data = kind === "Claim post" ? JSON.stringify({ auth: [c.user], names: [c.name || ""] })
       : kind === "Door" && validDoorStyle(m.doorStyle) ? JSON.stringify({ doorStyle: m.doorStyle })
       : grade ? JSON.stringify({ grade }) : "";
+    if (kind === "Door" && m.doorMotion !== undefined)
+      data = JSON.stringify({ ...parse(data, {}), doorMotion: m.doorMotion });
     if (freePlacement) data = JSON.stringify({ ...parse(data, {}), freePlacement });
     const r = placed.put(world, { id, cat: "build", kind, owner: c.user, ownerName: c.name || "", label: kind, ...at,
                                   ry: round(((num(m.ry, 1e6) % 360) + 360) % 360), data, state: JSON.stringify({ hp: maxHp(def, grade) }) });
@@ -325,15 +331,18 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
 
   // Zero or absent on legacy records keeps the original barn style.
   const validDoorStyle = (style) => Number.isInteger(style) && style >= 1 && style <= 8;
+  const validDoorMotion = motion => Number.isInteger(motion) && motion >= 0 && motion <= 8;
   function doorStyle(c, world, m) {
     const r = placed.get(world, String(m.id || ""));
     if (!r || r.cat !== "build" || r.kind !== "Door") return error(c, "Select a fitted door.");
     if (!validDoorStyle(m.style)) return error(c, "Unknown door style.");
+    if (m.doorMotion !== undefined && !validDoorMotion(m.doorMotion)) return error(c, "Unknown door motion.");
     if (!mayEdit(c, world, r)) return error(c, "Only authorized builders can change this door.");
     if (busy(c, world, r)) return;
     if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
     if (!allowed(c, "doorStyle", 4, 8)) return error(c, "Slow down a little.");
     const data = { ...dataOf(r), doorStyle: m.style };
+    if (m.doorMotion !== undefined) data.doorMotion = m.doorMotion;
     const next = placed.put(world, { ...r, data: JSON.stringify(data) });
     broadcast(world, { t: "build_piece", piece: wire(next), by: c.id, ref: 0 });
   }
@@ -444,7 +453,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   function setFree(c, world, m) {
     if (world.official ? rank(c) < 2 : world.owner !== c.user && rank(c) < 2) return error(c, "Only the server owner can change building costs.");
     placed.meta(world, "build.free", m.free === true);
-    broadcast(world, { t: "build_rules", houses: true, stations: true, shelfStorage: true, free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
+    broadcast(world, { t: "build_rules", doorMotions: 9, houses: true, stations: true, shelfStorage: true, free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
   }
 
   // A lost reply may be retried. Bind each operation to the account and

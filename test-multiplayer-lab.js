@@ -19,6 +19,7 @@ const skip = Math.trunc(option("skip", 0, 0, 50));
 const width = option("width", 2, .5, 6);
 const depth = option("depth", 2, .5, 6);
 const pause = process.argv.includes("--view") ? 440 : 5;
+const split = process.argv.includes("--split-door");
 const names = ["Avery","Blake","Cleo","Dev","Ellis","Finn","Gia","Harper"];
 const peers = [];
 const start = Date.now();
@@ -108,10 +109,12 @@ async function join(index,url) {
   room=entry.server.id;
   p.online=true;p.id=entry.id;p.netId=entry.yourNetId;p.snapshot=entry.snapshot;
   await p.send({t:"script_hello"});
-  await p.next("placed_world");
+  const world = await p.next("placed_world");
+  if(split && door) assert.equal(JSON.parse(world.items.find(r=>r.id==="c:"+door).data).c[0].v[0],"Split slide");
   await p.send({t:"comp_hello"});
   const state=await p.next("comp_live");
   assert.equal(state.sensors,true,"Room is missing the shared door update");
+  if(split) assert.equal(state.doorMotions,9);
   return p;
 }
 async function place(kind,x) {
@@ -125,6 +128,13 @@ async function link() {
   const source=await place("Plate",plateX);
   door=await place("Door",plateX+1.65);
   const entry=(t,o)=>({t,on:true,k:Object.keys(o),v:Object.values(o)});
+  if(split) {
+    const component=entry("DoorMotion",{opening:"Split slide"});
+    await peers[0].send({t:"comp_set",id:door,data:JSON.stringify({v:1,c:[component]})});
+    for (const peer of peers)
+      assert.deepEqual(JSON.parse((await peer.next("comp_set",m=>m.id===door)).data).c[0],component);
+    trace("check","All players see the same split sliding door");
+  }
   const data=JSON.stringify({v:1,c:[
     entry("BoxCollider",{trigger:"true",center:"0,0.8,0",size:[number(width),"2",number(depth)].join(",")}),
     entry("Connection",{event:"Player enters",target:door,action:"Hold door open"})]});

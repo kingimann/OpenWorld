@@ -179,6 +179,11 @@
         { "key": "action", "label": "Action", "kind": "choice", "def": "Script event", "options": ["Script event", "Play sound", "Toggle light", "Toggle particles", "Toggle mover", "Push"] },
         { "key": "sound", "label": "Sound", "kind": "choice", "def": "ui_confirm", "show": "action=Play sound", "options": ["ui_confirm", "ui_click", "box_open", "box_close", "pickup", "drop", "hit_wood", "hit_stone", "use_light", "veh_horn"] }
       ] },
+    { "type": "DoorMotion", "title": "Door Motion", "group": "Gameplay", "only": "script", "max": 1,
+      "help": "Choose how this scripted door opens when used by a player, button or sensor.",
+      "fields": [
+        { "key": "opening", "label": "Opening", "kind": "choice", "def": "Standard swing", "options": ["Standard swing", "Swing out", "Right hinge", "Double swing", "Slide left", "Slide right", "Split slide", "Bi-fold", "Overhead"] }
+      ] },
     { "type": "Connection", "title": "Connection", "group": "Gameplay", "max": 8,
       "help": "Runs an action on a target object when an event happens here.",
       "fields": [
