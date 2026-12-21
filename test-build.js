@@ -76,6 +76,36 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   free = false;
   assert(request({ t: "build_remove", id }).t === "build_refund" && funds() === "15,13,0",
     "removal refunds half the base wood only, never upgrade materials");
+
+  c.buildRate = {};
+  const garage = { t: "build_place", kind: "Garage door", doorStyle: 4 };
+  check.deepEqual(KINDS[garage.kind], { slot: "edge", hp: 500, cost: [4,6,5,2,9,2] });
+  assert(/materials/.test(request(garage).msg) && funds() === "15,13,0" && !store.size,
+    "a garage door with insufficient twine rolls back the wood and stone");
+  wallet[9] = 2;
+  for (const doorMotion of [0,1,2,4,5,7,9,3.5,null,"8"]) {
+    check.match(request({ ...garage, doorMotion }).msg, /Unknown door motion/);
+  }
+  assert(/structural/.test(request({ ...garage, grade: 1 }).msg) && funds() === "15,13,2" && !store.size,
+    "unsupported garage openings and grades cannot spend materials");
+  request(garage);
+  const gate = events[0].piece;
+  check.deepEqual(JSON.parse(gate.data), { doorStyle: 4, doorMotion: 8 });
+  assert(funds() === "9,11,0" && JSON.parse(gate.state).hp === 500 && store.size === 1,
+    "a single paid garage door includes its frame and opens overhead by default");
+  assert(/structural/.test(request({ t: "build_grade", id: gate.id, grade: 1 }).msg),
+    "installed garage doors cannot be graded");
+  for (const kind of ["Wall", "Doorway", "Door", "Garage door"]) {
+    check.match(request({ t: "build_place", kind }).msg, /already there/);
+  }
+  c.state = { x: 6.01, y: 1.4, z: 0 };
+  request({ t: "build_door", id: gate.id });
+  check.equal(events.length, 0);
+  c.state.x = 6;
+  request({ t: "build_door", id: gate.id });
+  assert(JSON.parse(events[0].state).open, "garage door reach includes 6 m and stops beyond it");
+  request({ t: "build_remove", id: gate.id });
+  assert(!store.size && funds() === "12,12,1", "garage removal refunds half of each material once");
 }
 
 // An authorized F2 build has no bill and cannot be cashed out on foot.
@@ -344,6 +374,8 @@ async function start() {
   return proc;
 }
 const first = await start();
+const health = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json();
+assert(health.garageDoors === 1, "public health reports garage doors");
 
 function client(hello) {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
@@ -379,6 +411,7 @@ const mo = await join("tok-mo", made.server.id);
 
 sam.say({ t: "build_hello" });
 const rules = await sam.next((m) => m.t === "build_rules");
+assert(rules.garageDoors === 1 && rules.doorMotions === 9, "build rules advertise garages and all fitted door motions");
 assert(rules.free === false && rules.officialAll === true, "pieces cost materials by default and official servers allow building");
 
 sam.say({ t: "build_place", kind: "Foundation", x: 2, y: 0.3, z: 2, ry: 0, r: 1 });
@@ -394,7 +427,8 @@ assert(back1.kind === "Wall" && back1.share === 0.5, "removing a piece gives hal
 ann.say({ t: "build_free", free: true });
 assert(/server owner/.test((await err(ann)).msg), "only the server owner changes building costs");
 sam.say({ t: "build_free", free: true });
-assert((await ann.next((m) => m.t === "build_rules")).free === true, "the owner can switch to free building and everyone hears it");
+const changedRules = await ann.next((m) => m.t === "build_rules");
+assert(changedRules.free === true && changedRules.garageDoors === 1, "free building broadcasts retain garage support");
 
 
 // A visitor uses both live stations. Free construction never supplies the recipe.
@@ -471,6 +505,40 @@ assert(door.x === 2 && door.z === 3.5, "a door goes into an empty doorway");
 sam.say({ t: "build_place", kind: "Wall", x: 0.5, y: 0.3, z: 2, ry: 90 });
 const wall = (await piece(sam, "Wall")).piece;
 
+// The garage is one wall-edge piece. Its moving panel uses the same live
+// state and claim checks as a fitted door even without a separate doorway.
+const garagePlace = { t: "build_place", kind: "Garage door", x: -1, y: .3, z: 2, ry: 90, doorStyle: 1 };
+for (const occupied of [wall, door]) {
+  sam.say({ ...garagePlace, x: occupied.x, z: occupied.z });
+  assert(/already there/.test((await err(sam)).msg), "garage placement cannot replace " + occupied.kind);
+}
+sam.say(garagePlace);
+const garage = (await piece(sam, "Garage door")).piece;
+check.deepEqual((await piece(ann, "Garage door")).piece, garage);
+const editGarage = { t: "build_door_style", id: garage.id, style: 8, doorMotion: 3 };
+ann.say(editGarage);
+assert(/authorized/.test((await err(ann)).msg), "a visitor cannot restyle another player's garage");
+sam.say({ ...editGarage, doorMotion: 7 });
+assert(/Unknown door motion/.test((await err(sam)).msg), "a fitted-door-only motion cannot replace a garage opening");
+ann.say({ t: "build_door", id: garage.id });
+const garageState = (await sam.next(m => m.t === "build_state" && m.id === garage.id)).state;
+assert(JSON.parse(garageState).open, "a visitor can open an unclaimed garage");
+sam.say(editGarage);
+for (const peer of [sam, ann]) {
+  const changed = (await piece(peer, "Garage door")).piece;
+  check.deepEqual(JSON.parse(changed.data), { doorStyle: 8, doorMotion: 3, freePlacement: true });
+  assert(changed.id === garage.id && changed.state === garageState, "both players see double swing without resetting the open garage");
+}
+sam.say({ ...editGarage, doorMotion: 6 });
+const sliding = (await piece(sam, "Garage door")).piece;
+check.deepEqual((await piece(ann, "Garage door")).piece, sliding);
+sam.say({ ...garagePlace, x: -4, ...JSON.parse(sliding.data) });
+const copied = (await piece(ann, "Garage door")).piece;
+assert(copied.id !== garage.id && JSON.parse(copied.data).doorMotion === 6 && JSON.parse(copied.data).doorStyle === 8 &&
+  !JSON.parse(copied.state).open, "a copy keeps the finish and split slide with its own closed state");
+sam.say({ t: "build_remove", id: copied.id });
+await ann.next(m => m.t === "build_gone" && m.id === copied.id);
+
 // Without a claim anyone may open the door; Sam's pieces don't take Ann's blows without PvP.
 ann.say({ t: "build_door", id: door.id });
 const opened = JSON.parse((await sam.next((m) => m.t === "build_state" && m.id === door.id)).state);
@@ -520,6 +588,8 @@ ann.say({ t: "build_place", kind: "Wall", x: 3.5, y: 0.3, z: 2, ry: 90 });
 assert(/claim/.test((await err(ann)).msg), "others can't build inside a claim");
 ann.say({ t: "build_door", id: door.id });
 assert(/Locked/.test((await err(ann)).msg), "doors inside a claim are locked to others");
+ann.say({ t: "build_door", id: garage.id });
+assert(/Locked/.test((await err(ann)).msg), "claimed garage doors reject unauthorized toggles");
 ann.say({ t: "build_remove", id: wall.id });
 assert(/authorized/.test((await err(ann)).msg), "others can't remove pieces inside a claim");
 ann.say({ t: "build_auth", id: claim.id, on: true });
@@ -620,7 +690,7 @@ const late = await join("tok-mo", made.server.id).catch(() => null);
 await pause(700);
 const key = [...saved.keys()].find((k) => k.startsWith("p:"));
 const rows = key ? [...saved.get(key).values()].filter((r) => r.cat === "build") : [];
-assert(rows.length === 5, "pieces are written to Supabase (foundation, claim post, Ann's wall, box, equipment case)");
+assert(rows.length === 6, "pieces are written to Supabase (foundation, garage door, claim post, Ann's wall, box, equipment case)");
 first.kill("SIGKILL");
 housePack = true;
 await start();
@@ -632,7 +702,9 @@ sam2.say({ t: "placed_hello" });
 const back = (await sam2.next((m) => m.t === "placed_world")).items.filter((r) => r.cat === "build");
 assert(back.some((r) => r.id === mine.piece.id && JSON.parse(r.data).grade === 3 && JSON.parse(r.state).hp === 2000),
        "grade and scaled health survive a server restart");
-assert(back.length === 5 && back.some((r) => r.kind === "Claim post" && JSON.parse(r.data).auth.length === 1), "after a restart the base comes back with its claim");
+assert(back.length === 6 && back.some((r) => r.kind === "Claim post" && JSON.parse(r.data).auth.length === 1), "after a restart the base comes back with its claim");
+assert(back.some(r => r.id === garage.id && r.kind === "Garage door" && r.data === sliding.data && r.state === garageState),
+  "the open garage, its finish and split slide survive a restart");
 const restored = back.find((r) => r.id === caseId && r.kind === "Equipment case");
 const caseState = restored && JSON.parse(restored.state);
 assert(restored?.ry === 45 && caseState.rev === 1 && caseState.items[0]?.id === 2, "the case retains its orientation, revision and item after restart");

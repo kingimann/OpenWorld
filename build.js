@@ -11,7 +11,7 @@
 //     that post may build, remove, repair, open doors and use boxes; claim
 //     posts keep 1.26 radii apart; anyone at a post can authorize themselves;
 //   - reach, rate, per-player and per-server piece limits, overlapping pieces,
-//     doors only in empty doorways;
+//     fitted doors only in empty doorways, garage doors on a free edge;
 //   - costs: unless the server is set to free building, each piece costs
 //     materials, taken through the anti-cheat item ledger (the game takes
 //     them from the pack when the piece appears). A grade charges the steps
@@ -47,6 +47,7 @@ export const KINDS = {
   "Railing": { slot: "edge", hp: 175, cost: [FIREWOOD, 2] },
   "Ramp": { slot: "stairs", hp: 300, cost: [FIREWOOD, 4] },
   "Door": { slot: "door", hp: 250, cost: [FIREWOOD, 2, TWINE, 1] },
+  "Garage door": { slot: "edge", hp: 500, cost: [FIREWOOD, 6, STONE, 2, TWINE, 2] },
   "Floor": { slot: "cell", hp: 300, cost: [FIREWOOD, 3] },
   "Stairs": { slot: "stairs", hp: 300, cost: [FIREWOOD, 4] },
   "Roof": { slot: "cell", hp: 300, cost: [FIREWOOD, 3] },
@@ -86,7 +87,8 @@ const RECIPES = new Map([
 
 // Timber, stone, sheet metal, reinforced. Each step adds to the earlier steps.
 const GRADE_STEPS = [[], [STONE, 3], [FIREWOOD, 2, TWINE, 1], [STONE, 4, TWINE, 2]];
-const structural = (def) => def?.slot === "cell" || def?.slot === "edge" || def?.slot === "stairs";
+// Garage doors occupy an edge but use door finishes instead of structural grades.
+const structural = kind => kind !== "Garage door" && ["cell", "edge", "stairs"].includes(KINDS[kind]?.slot);
 const validGrade = (grade) => Number.isInteger(grade) && grade >= 0 && grade < GRADE_STEPS.length;
 const maxHp = (def, grade) => (def?.hp ?? 100) * (1 + grade);
 
@@ -104,7 +106,7 @@ export const CLAIM_RADIUS = 25;
 const LIMITS = {
   perPlayer: Number(process.env.BUILD_PIECES_PER_PLAYER) || 400,
   perServer: Number(process.env.BUILD_PIECES_PER_SERVER) || 4000,
-  reach: 32, useReach: 5.5, hitReach: 5, auth: 16, stateMax: 4000, repairWaitMs: 30_000,
+  reach: 32, useReach: 5.5, garageReach: 6, hitReach: 5, auth: 16, stateMax: 4000, repairWaitMs: 30_000,
 };
 const OFFICIAL_BUILD = (process.env.BUILD_OFFICIAL || "all").toLowerCase();   // "all" or "staff"
 const FREE_DEFAULT = process.env.BUILD_FREE === "1";
@@ -146,7 +148,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   const free = (world) => { const v = placed.meta(world, "build.free"); return v === undefined ? FREE_DEFAULT : v === true; };
   const everyone = (world) => placed.meta(world, "scripts.everyone") !== false;   // the scripts switch (scripts.js)
   const dataOf = (r) => parse(r.data, {});
-  const gradeOf = (r) => structural(KINDS[r.kind]) ? int(dataOf(r).grade, 0, GRADE_STEPS.length - 1, 0) : 0;
+  const gradeOf = (r) => structural(r.kind) ? int(dataOf(r).grade, 0, GRADE_STEPS.length - 1, 0) : 0;
   const stateOf = (r) => {
     const s = parse(r.state, {});
     if (!Number.isInteger(s.hp)) s.hp = maxHp(KINDS[r.kind], gradeOf(r));
@@ -231,22 +233,22 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   }
 
   function hello(c, world) {
-    send(c.ws, { t: "build_rules", doorMotions: 9, houses: true, stations: true, shelfStorage: true, buildModes: true, canCreate: creative(c, world), free: free(world), officialAll: OFFICIAL_BUILD === "all" });
+    send(c.ws, { t: "build_rules", doorMotions: 9, garageDoors: 1, houses: true, stations: true, shelfStorage: true, buildModes: true, canCreate: creative(c, world), free: free(world), officialAll: OFFICIAL_BUILD === "all" });
   }
 
   function place(c, world, m) {
-    const kind = Object.hasOwn(KINDS, m.kind) ? m.kind : null;
+    const kind = typeof m.kind === "string" && Object.hasOwn(KINDS, m.kind) ? m.kind : null;
     if (!kind) return error(c, "Unknown piece.");
-    // Unity serializes default ints even on other pieces. Only a fitted door
-    // can have a non-standard motion. Validate before charging any materials.
-    if (m.doorMotion !== undefined && (!validDoorMotion(m.doorMotion) || (kind !== "Door" && m.doorMotion !== 0)))
+    // Unity serializes default ints even on other pieces. Validate before charging.
+    const motion = kind === "Garage door" && m.doorMotion === undefined ? 8 : m.doorMotion;
+    if (motion !== undefined && !validDoorMotion(kind, motion))
       return error(c, "Unknown door motion.");
     const def = KINDS[kind];
     if (!canBuild(c, world)) return error(c, c.guest ? "Guests can't build. Create an account to build." : world.official ? "Only staff can build on this server." : "Only the server owner can build here.");
     if (!allowed(c, "place", 4, 8)) return error(c, "Slow down a little.");
     const grade = m.grade === undefined ? 0 : m.grade;
     if (!validGrade(grade)) return error(c, "Unknown building grade.");
-    if (grade && !structural(def)) return error(c, "Only structural pieces have grades.");
+    if (grade && !structural(kind)) return error(c, "Only structural pieces have grades.");
     const at = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
     if (c.state && dist(at, c.state) > LIMITS.reach) return error(c, "Too far away.");
     const all = pieces(world);
@@ -255,20 +257,25 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (!authorized(world, at, c.user)) return error(c, "That's inside someone else's claim.");
     if (kind === "Claim post" && all.some((r) => r.kind === "Claim post" && flat(r, at) < CLAIM_RADIUS * 1.26)) return error(c, "Too close to another claim.");
     // One piece per spot of each kind of slot.
-    const sameSpot = (r) => KINDS[r.kind]?.slot === def.slot && dist(r, at) < 0.3;
+    // A garage door includes its frame, so it also excludes a fitted leaf.
+    const sameSpot = (r) => (KINDS[r.kind]?.slot === def.slot ||
+      (kind === "Garage door" && r.kind === "Door") ||
+      (kind === "Door" && r.kind === "Garage door")) && dist(r, at) < 0.3;
     if (def.slot !== "free" && all.some(sameSpot)) return error(c, "Something is already there.");
     if (def.slot === "door" && !all.some((r) => r.kind === "Doorway" && dist(r, at) < 0.3)) return error(c, "Doors go in a doorway.");
     const freePlacement = noCost(world, m);
     if (!freePlacement && !pay(c, world, grade ? gradeCost(0, grade, def.cost) : def.cost)) return error(c, "You don't have the materials for that.");
     const id = "b" + Date.now().toString(36) + (seq++ % 1296).toString(36).padStart(2, "0");
-    let data = kind === "Claim post" ? JSON.stringify({ auth: [c.user], names: [c.name || ""] })
-      : kind === "Door" && validDoorStyle(m.doorStyle) ? JSON.stringify({ doorStyle: m.doorStyle })
-      : grade ? JSON.stringify({ grade }) : "";
-    if (kind === "Door" && m.doorMotion !== undefined)
-      data = JSON.stringify({ ...parse(data, {}), doorMotion: m.doorMotion });
-    if (freePlacement) data = JSON.stringify({ ...parse(data, {}), freePlacement });
+    const data = kind === "Claim post" ? { auth: [c.user], names: [c.name || ""] } : {};
+    if (grade) data.grade = grade;
+    if (isDoor(kind)) {
+      if (validDoorStyle(m.doorStyle)) data.doorStyle = m.doorStyle;
+      if (motion !== undefined) data.doorMotion = motion;
+    }
+    if (freePlacement) data.freePlacement = true;
     const r = placed.put(world, { id, cat: "build", kind, owner: c.user, ownerName: c.name || "", label: kind, ...at,
-                                  ry: round(((num(m.ry, 1e6) % 360) + 360) % 360), data, state: JSON.stringify({ hp: maxHp(def, grade) }) });
+                                  ry: round(((num(m.ry, 1e6) % 360) + 360) % 360), data: Object.keys(data).length ? JSON.stringify(data) : "",
+                                  state: JSON.stringify({ hp: maxHp(def, grade) }) });
     broadcast(world, { t: "build_piece", piece: wire(r), by: c.id, ref: int(m.r, 0, 1e9, 0), freePlacement });
     if (grade && !freePlacement) send(c.ws, { t: "build_graded", fromGrade: 0, grade });
   }
@@ -307,7 +314,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (!allowed(c, "grade", 4, 8)) return error(c, "Slow down a little.");
     if (!canBuild(c, world)) return error(c, "You can't build here.");
     const r = placed.get(world, String(m.id || ""));
-    if (!r || r.cat !== "build" || !structural(KINDS[r.kind])) return error(c, "Only structural pieces have grades.");
+    if (!r || r.cat !== "build" || !structural(r.kind)) return error(c, "Only structural pieces have grades.");
     const grade = m.grade;
     if (!validGrade(grade)) return error(c, "Unknown building grade.");
     if (!mayEdit(c, world, r)) return error(c, "Only authorized builders can change this piece.");
@@ -331,12 +338,17 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
 
   // Zero or absent on legacy records keeps the original barn style.
   const validDoorStyle = (style) => Number.isInteger(style) && style >= 1 && style <= 8;
-  const validDoorMotion = motion => Number.isInteger(motion) && motion >= 0 && motion <= 8;
+  const isDoor = kind => kind === "Door" || kind === "Garage door";
+  function validDoorMotion(kind, motion) {
+    if (kind === "Garage door") return motion === 8 || motion === 3 || motion === 6; // overhead, double swing, split slide
+    if (kind === "Door") return Number.isInteger(motion) && motion >= 0 && motion <= 8;
+    return motion === 0;
+  }
   function doorStyle(c, world, m) {
     const r = placed.get(world, String(m.id || ""));
-    if (!r || r.cat !== "build" || r.kind !== "Door") return error(c, "Select a fitted door.");
+    if (!r || r.cat !== "build" || !isDoor(r.kind)) return error(c, "Select a fitted door or garage door.");
     if (!validDoorStyle(m.style)) return error(c, "Unknown door style.");
-    if (m.doorMotion !== undefined && !validDoorMotion(m.doorMotion)) return error(c, "Unknown door motion.");
+    if (m.doorMotion !== undefined && !validDoorMotion(r.kind, m.doorMotion)) return error(c, "Unknown door motion.");
     if (!mayEdit(c, world, r)) return error(c, "Only authorized builders can change this door.");
     if (busy(c, world, r)) return;
     if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
@@ -349,15 +361,16 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
 
   function door(c, world, m) {
     const r = placed.get(world, String(m.id || ""));
-    if (!r || r.cat !== "build" || r.kind !== "Door") return;
-    if (c.state && dist(centre(r), c.state) > LIMITS.useReach) return;
+    if (!r || r.cat !== "build" || !isDoor(r.kind)) return;
+    const reach = r.kind === "Garage door" ? LIMITS.garageReach : LIMITS.useReach;
+    if (!c.state || !(dist(centre(r), c.state) <= reach)) return;
     if (!allowed(c, "door", 4, 6)) return;
     if (!mayUse(c, world, r)) return error(c, "Locked.");
     const s = stateOf(r);
     s.open = !s.open;
     if (s.open) {
       const yaw = (r.ry || 0) * Math.PI / 180;
-      const p = c.state || r;
+      const p = c.state;
       s.swing = (p.x - r.x) * Math.sin(yaw) + (p.z - r.z) * Math.cos(yaw) > 0 ? -1 : 1;
     }
     setState(world, r, s);
@@ -453,7 +466,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   function setFree(c, world, m) {
     if (world.official ? rank(c) < 2 : world.owner !== c.user && rank(c) < 2) return error(c, "Only the server owner can change building costs.");
     placed.meta(world, "build.free", m.free === true);
-    broadcast(world, { t: "build_rules", doorMotions: 9, houses: true, stations: true, shelfStorage: true, free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
+    broadcast(world, { t: "build_rules", doorMotions: 9, garageDoors: 1, houses: true, stations: true, shelfStorage: true, free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
   }
 
   // A lost reply may be retried. Bind each operation to the account and
