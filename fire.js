@@ -36,9 +36,10 @@ const tree = { delay:3.2, life:24, width:1.5, height:2.7, intensity:1.15, radius
 const wood = { delay:3, life:18, width:1.6, height:1.9, intensity:1, radius:.55 };
 const structural = { ...wood, radius:1.5 };
 const wooden = new Set(["Storage box","Large box","Workbench","Claim post"]);
-const decks = new Set(["Floor","Ramp","Stairs"]);
+const decks = new Set(["Floor","Ramp","Stairs","Wide stairs","Grate floor","Hip roof","Skylight roof"]);
 const walls = new Map([["Wall",3],["Half wall",1.5],["Low wall",.75],["Window",3],
-  ["Wide window",3],["Railing",1.1],["Doorway",3],["Archway",3]]);
+  ["Wide window",3],["Railing",1.1],["Doorway",3],["Archway",3],["Post and beam",3],
+  ["Shopfront",3],["Slit wall",3],["Cross brace",3],["Balustrade",1.1]]);
 
 // Slab intersection in object-local coordinates. Testing the entire line
 // prevents narrow, rotated pools and wall panels from being skipped.
@@ -106,7 +107,8 @@ function step(world, placed, now, old) {
     if (!high && !wooden.has(r.kind) && !decks.has(r.kind)) continue;
     const d = r.data == null || r.data === "" ? {} : dataOf(r);
     if (!d) continue;
-    if (d.grade != null && d.grade !== 0) {
+    // Timber (0) and cedar siding (4) are combustible at any strength.
+    if (d.grade != null && d.grade !== 0 && d.grade !== 4) {
       if (high) barriers.push({x:r.x,z:r.z,...volume(r,1.5,-.05,high,.11)});
       continue;
     }
