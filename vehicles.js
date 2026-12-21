@@ -35,8 +35,25 @@ const CLIMB = 12;                // m/s upwards
 const SLACK = 3;                 // metres allowed on top of speed * time
 const MIN_GAP_MS = 40;           // reports closer than this are ignored (the game sends up to 20/s)
 const VEHICLE_GRACE_MS = 4000;   // the raised movement limit lasts this long after leaving a seat
-const SEATS = [4, 2, 2, 3, 4, 1];         // car, pickup, motorbike, van, police, bicycle
-const HIT_MULT = [1, 1, 0.6, 1.15, 1, 0.3];   // run-over damage per kind
+// Keep indices in sync with VehicleKind. Never renumber a saved vehicle.
+const VEHICLES = [
+  { name: "Car", seats: 4, impact: 1 },
+  { name: "Pickup", seats: 2, impact: 1 },
+  { name: "Motorbike", seats: 2, impact: .6 },
+  { name: "Van", seats: 3, impact: 1.15 },
+  { name: "Police", seats: 4, impact: 1 },
+  { name: "Bicycle", seats: 1, impact: .3 },
+  null, // 6 is reserved for the offline skid-steer loader.
+  { name: "BoxTruck", seats: 2, impact: 1.15 },
+  { name: "Flatbed", seats: 2, impact: 1.15 },
+  { name: "ServiceTruck", seats: 2, impact: 1.15 },
+  { name: "RefrigeratedTruck", seats: 2, impact: 1.15 },
+  { name: "SUV", seats: 4, impact: 1 },
+  { name: "TrailSUV", seats: 4, impact: 1 },
+  { name: "Minivan", seats: 3, impact: 1.15 },
+  { name: "CamperVan", seats: 3, impact: 1.15 },
+];
+const vehicleKind = k => Number.isInteger(k) && VEHICLES[k] ? k : -1;
 const BICYCLE = 5;               // takes no fuel
 const HORN_MS = 400;             // one horn per this long per driver
 const HIT_COOLDOWN_MS = 800;     // the same driver hurts the same player at most this often
@@ -56,7 +73,6 @@ const REPAIR_MS = 3000;          // one repair per this long per player
 const PLACE_RANGE = 60;          // metres from the player to a vehicle they place in Create mode
 const PLACE_LIMIT = Math.max(1, Number(process.env.VEH_PLACED_PER_PLAYER) || 8);    // placed vehicles per player in a server
 const PLACE_SERVER = Math.max(1, Number(process.env.VEH_PLACED_PER_SERVER) || 60);  // ... and in all
-const KIND_NAMES = ["Car", "Pickup", "Motorbike", "Van", "Police", "Bicycle"];
 const CAT = "vehicle";           // placed-store cat (placed.js) for vehicles placed in Create mode
 const OFFICIAL_BUILD = (process.env.SCRIPTS_OFFICIAL || "staff").toLowerCase();
 const PLACE_ID = /^b[0-9a-f]{8}$/;
@@ -89,11 +105,11 @@ export function createVehicles(ctx) {
   function fromRecord(r) {
     let d = {};
     try { d = JSON.parse(r.data || "{}"); } catch { /* keep defaults */ }
-    const k = int(d.k, 0, SEATS.length - 1, -1);
+    const k = vehicleKind(d?.k);
     if (k < 0) return null;
     const half = ((Number(r.ry) || 0) * Math.PI) / 360;
     return { id: r.id, k, x: r.x, y: r.y, z: r.z, qx: 0, qy: r4(Math.sin(half)), qz: 0, qw: r4(Math.cos(half)), vx: 0, vy: 0, vz: 0,
-             hp: 100, fu: 100, e: 0, l: 0, sr: 0, seats: Array(SEATS[k]).fill(""), at: Date.now(), movedAt: 0, pusher: null, pushAt: 0,
+             hp: 100, fu: 100, e: 0, l: 0, sr: 0, seats: Array(VEHICLES[k].seats).fill(""), at: Date.now(), movedAt: 0, pusher: null, pushAt: 0,
              placedBy: r.owner, placedAt: 0, paint: int(d.paint, 0, 99999, 0), lk: d.lk ? 1 : 0 };
   }
 
@@ -231,7 +247,7 @@ export function createVehicles(ctx) {
     if (!makeRoom(world, list)) return null;
     const half = (pick(ry, -100000, 100000, 0) * Math.PI) / 360;
     const v = { id, k, x: r3(at.x), y: r3(at.y), z: r3(at.z), qx: 0, qy: r4(Math.sin(half)), qz: 0, qw: r4(Math.cos(half)),
-          vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0, seats: Array(SEATS[k]).fill(""), at: Date.now(), movedAt: 0, pusher: null, pushAt: 0 };
+          vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0, seats: Array(VEHICLES[k].seats).fill(""), at: Date.now(), movedAt: 0, pusher: null, pushAt: 0 };
     list.set(id, v);
     return v;
   }
@@ -241,7 +257,7 @@ export function createVehicles(ctx) {
     let v = list.get(id);
     if (!id || placed?.lockedFor?.(world, id, null)) return { error: "Vehicle unavailable." };
     if (!v) {
-      if (m.phase !== "start" || PLACE_ID.test(id) || !Number.isInteger(m.k) || m.k < 0 || m.k >= BICYCLE ||
+      if (m.phase !== "start" || PLACE_ID.test(id) || vehicleKind(m.k) < 0 || m.k === BICYCLE ||
           ![m.x, m.y, m.z].every(n => Number.isFinite(n) && Math.abs(n) <= 5000) || !near(c.state, m, 5))
         return { error: "Unknown or distant vehicle." };
       v = streetVehicle(world, list, id, m.k, m, m.ry);
@@ -272,9 +288,9 @@ export function createVehicles(ctx) {
     if (!id) return reject("Unknown vehicle.");
     const list = stateOf(world);
     const known = list.get(id);
-    const k = int(m.k, 0, SEATS.length - 1, -1);
+    const k = vehicleKind(m.k);
     if (k < 0 || (known && known.k !== k)) return reject("Unknown vehicle.");
-    const seat = key ? 0 : int(m.seat, 0, SEATS[k] - 1, -1);
+    const seat = key ? 0 : int(m.seat, 0, VEHICLES[k].seats - 1, -1);
     if (seat < 0) return reject("No such seat.");
     if (client.vehicle) return reject("You are already in a vehicle.");
     const at = known || (Number.isFinite(m.x) && Number.isFinite(m.y) && Number.isFinite(m.z)
@@ -347,13 +363,13 @@ export function createVehicles(ctx) {
     let v = list.get(id);
     const now = Date.now();
     if (!v) {
-      const k = int(m.k, 0, SEATS.length - 1, -1);
+      const k = vehicleKind(m.k);
       if (k < 0 || !Number.isFinite(m.x) || !Number.isFinite(m.y) || !Number.isFinite(m.z)) return;
       const x = clamp(m.x, -5000, 5000), y = clamp(m.y, -5000, 5000), z = clamp(m.z, -5000, 5000);
       if (Math.hypot(me.x - x, me.y - y, me.z - z) > PUSH_RANGE || !makeRoom(world, list)) return;
       const q = quat(m, { qx: 0, qy: 0, qz: 0, qw: 1 });
       v = { id, k, x: r3(x), y: r3(y), z: r3(z), ...q, vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0,
-            seats: Array(SEATS[k]).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0 };
+            seats: Array(VEHICLES[k].seats).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0 };
       list.set(id, v);
     } else {
       if (v.seats[0]) return;
@@ -417,7 +433,7 @@ export function createVehicles(ctx) {
 
   function impactDamage(v, speed) {
     const base = clamp(Math.round((speed - 3) * 2.2), 6, 40);
-    return Math.round(base * HIT_MULT[v.k]);   // lighter for bikes, heavier for a van
+    return Math.round(base * VEHICLES[v.k].impact);
   }
 
   function hitNpc(client, m) {
@@ -507,7 +523,7 @@ export function createVehicles(ctx) {
   function place(client, m) {
     const world = servers.get(client.room);
     const id = typeof m.id === "string" && PLACE_ID.test(m.id) ? m.id : "";
-    const k = int(m.k, 0, SEATS.length - 1, -1);
+    const k = vehicleKind(m.k);
     if (!world || !id || k < 0 || !client.state) return;
     if (![m.x, m.y, m.z].every(Number.isFinite)) return;
     if (!canBuild(client, world)) return deny(client, id, client.guest ? "Guests can't build. Create an account to build." : "You can't build here.");
@@ -522,7 +538,7 @@ export function createVehicles(ctx) {
     const now = Date.now();
     const paint = int(m.paint, 0, 99999, 0);
     const v = { id, k, ...at, ...quat(m, { qx: 0, qy: 0, qz: 0, qw: 1 }), vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0,
-                seats: Array(SEATS[k]).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0, placedBy: ownerOf(client), placedAt: now, paint };
+                seats: Array(VEHICLES[k].seats).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0, placedBy: ownerOf(client), placedAt: now, paint };
     list.set(id, v);
     keep(client, world, v);
     broadcast(world, { t: "veh_place", id, k, paint, ...pose(v), owner: v.placedBy, pid: client.id }, client);
@@ -533,8 +549,8 @@ export function createVehicles(ctx) {
     if (!placed) return;
     const yaw = (Math.atan2(2 * (v.qw * v.qy + v.qx * v.qz), 1 - 2 * (v.qy * v.qy + v.qx * v.qx)) * 180) / Math.PI;
     const old = placed.get(world, v.id);
-    placed.put(world, { id: v.id, cat: CAT, kind: KIND_NAMES[v.k], owner: old?.owner ?? v.placedBy, ownerName: old?.ownerName ?? (client.name || ""),
-                        label: KIND_NAMES[v.k], x: v.x, y: v.y, z: v.z, rx: 0, ry: r3(((yaw % 360) + 360) % 360), rz: 0, sx: 1, sy: 1, sz: 1,
+    placed.put(world, { id: v.id, cat: CAT, kind: VEHICLES[v.k].name, owner: old?.owner ?? v.placedBy, ownerName: old?.ownerName ?? (client.name || ""),
+                        label: VEHICLES[v.k].name, x: v.x, y: v.y, z: v.z, rx: 0, ry: r3(((yaw % 360) + 360) % 360), rz: 0, sx: 1, sy: 1, sz: 1,
                         data: JSON.stringify({ k: v.k, paint: v.paint || 0, ...(v.lk && { lk: 1 }) }), state: "" });
   }
 

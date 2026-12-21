@@ -149,7 +149,8 @@ console.log("ok   server snapshot matches damage, delayed chain ignition, ramp, 
     {...plant("rack",1,8),kind:"Workshop"}, {...plant("metal",1,7),kind:"Workshop"},
     {...plant("high",1),y:2.6}, {...plant("low",1),y:-.7}, {...plant("off",1),data:'{"variant":9,"on":false}'}];
   const timbers = ["Storage box","Large box","Workbench","Claim post","Wall","Half wall","Low wall",
-    "Window","Wide window","Railing","Floor","Doorway","Archway","Ramp","Stairs"];
+    "Window","Wide window","Railing","Floor","Doorway","Archway","Ramp","Stairs",
+    "Post and beam","Shopfront","Slit wall","Cross brace","Balustrade","Wide stairs","Grate floor","Hip roof","Skylight roof"];
   const builds = timbers.map(kind=>piece(kind,1.2,kind));
   builds.push(piece("stone",1,"Foundation"),piece("steel",1,"Furnace"),piece("upgraded",1,"Floor",2));
   const {view}=scene(fx,builds);
@@ -159,6 +160,16 @@ console.log("ok   server snapshot matches damage, delayed chain ignition, ramp, 
   assert.deepEqual(view(1000).map(f=>f.id),["east","shrub"]);
   assert.deepEqual(view(1500).map(f=>f.id),["east","shrub","rack",...timbers].sort());
   assert.deepEqual(view(2000).map(f=>f.id),["east","tree","shrub","rack",...timbers].sort());
+}
+{
+  const builds = [piece("cedar",1,"Shopfront",4),piece("cedar-floor",1,"Floor",4),
+    piece("steel",1,"Grate floor",6),piece("concrete",1,"Skylight roof",7)];
+  const {view}=scene([blaze({spreadRate:2})],builds);
+  view(0); view(1000);
+  assert.deepEqual(view(2000).map(f=>f.id),["cedar","cedar-floor"],"cedar and timber burn, steel and concrete do not");
+  const blocked=scene([blaze(),plant("grass",1.4)], [{...piece("brick",.7,"Slit wall",5),ry:90}]);
+  blocked.view(0);
+  assert.equal(blocked.view(1000).length,0,"brick panels block spread");
 }
 {
   const {view}=scene([{...blaze(),sx:1,sz:100,sy:100},plant("inside",6.5),plant("outside",8),

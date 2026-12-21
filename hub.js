@@ -22,6 +22,7 @@
 // with the verified player token and a server-only gate. Limits apply here and in SQL.
 import crypto from "node:crypto";
 import { checkModel } from "./models.js";
+import { structural, validGrade } from "./build.js";
 
 export const HUB_KINDS = ["prefab", "model", "ui", "script", "area", "template"];
 export const HUB_LIMITS = {
@@ -68,6 +69,10 @@ function checkItems(items, max, reach) {
     if (!["sx", "sy", "sz"].every((k) => it[k] === undefined || finite(it[k], 1000))) return "An object has a broken size.";
     if (typeof (it.data ?? "") !== "string" || typeof (it.kind ?? "") !== "string" || typeof (it.label ?? "") !== "string") return "An object is broken.";
     if (String(it.kind ?? "").length > 40 || String(it.label ?? "").length > 80) return "An object is broken.";
+    // CommunityArea stores the decimal grade in data. Empty means timber.
+    // Doors and scenery also use the build category but carry other settings.
+    if (it.cat === "build" && structural(it.kind) && it.data &&
+        (!validGrade(Number(it.data)) || String(Number(it.data)) !== it.data)) return "Unknown building grade.";
     if (it.cat === "model") { const m = checkModel(it.data); if (m.error) return "A model in it: " + m.error; }
   }
   return null;

@@ -77,6 +77,29 @@ for (const mode of ["normal","lost-reply"]) {
   assert.equal(db.rows.length,count);
   assert.deepEqual(db.pack.amounts,[59,18,9]);
 }
+// A graded purchase stores the finish, scaled health and entire bill together.
+{
+  const db=database();
+  db.pack.amounts=[70,80,12];
+  const first=await boot(db);
+  first.ask({plan:"fort",grade:0,parts:[]});
+  await tick();
+  assert.equal(first.replies[0]?.ok,true);
+  assert.deepEqual(db.pack.amounts,[8,9,3]);
+  assert.equal(db.rows.length,17);
+  const restarted=await boot(db);
+  const walls=restarted.placed.list(restarted.w,"build").filter(r=>r.kind==="Slit wall");
+  assert.equal(walls.length,3);
+  for (const wall of walls) {
+    assert.equal(JSON.parse(wall.data).grade,7);
+    assert.equal(JSON.parse(wall.state).hp,1500);
+  }
+  restarted.ask({plan:"fort"});
+  await tick();
+  assert.equal(restarted.replies[0]?.ok,true);
+  assert.deepEqual(db.pack.amounts,[8,9,3]);
+  assert.equal(db.rows.length,17);
+}
 for (const mode of ["no-rpc","lost-request"]) {
   const db=database(), check=await boot(db,mode);
   check.ask();await tick();

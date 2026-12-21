@@ -14,8 +14,8 @@
 //     fitted doors only in empty doorways, garage doors on a free edge;
 //   - costs: unless the server is set to free building, each piece costs
 //     materials, taken through the anti-cheat item ledger (the game takes
-//     them from the pack when the piece appears). A grade charges the steps
-//     above the current tier. Removing returns half the base materials only;
+//     them from the pack when the piece appears). A finish charges its own
+//     step plus skipped tiers. Removing returns half the base materials only;
 //   - damage: blows (punch/kick/hatchet, the same HIT_DAMAGE as players) on
 //     your own pieces, or anyone's when the server has PvP on. Melee weapons
 //     (k 10 with w, weapon-table.js) deal their damage times the weapon's
@@ -45,7 +45,16 @@ export const KINDS = {
   "Wide window": { slot: "edge", hp: 275, cost: [FIREWOOD, 3] },
   "Archway": { slot: "edge", hp: 325, cost: [FIREWOOD, 3] },
   "Railing": { slot: "edge", hp: 175, cost: [FIREWOOD, 2] },
+  "Post and beam": { slot: "edge", hp: 260, cost: [FIREWOOD, 2] },
+  "Shopfront": { slot: "edge", hp: 300, cost: [FIREWOOD, 4, TWINE, 1] },
+  "Slit wall": { slot: "edge", hp: 375, cost: [FIREWOOD, 3, STONE, 1] },
+  "Cross brace": { slot: "edge", hp: 310, cost: [FIREWOOD, 3, TWINE, 1] },
+  "Balustrade": { slot: "edge", hp: 200, cost: [FIREWOOD, 2, TWINE, 1] },
   "Ramp": { slot: "stairs", hp: 300, cost: [FIREWOOD, 4] },
+  "Wide stairs": { slot: "stairs", hp: 350, cost: [FIREWOOD, 5, STONE, 1] },
+  "Grate floor": { slot: "cell", hp: 330, cost: [FIREWOOD, 2, STONE, 2] },
+  "Hip roof": { slot: "cell", hp: 335, cost: [FIREWOOD, 4, TWINE, 1] },
+  "Skylight roof": { slot: "cell", hp: 285, cost: [FIREWOOD, 3, STONE, 1, TWINE, 1] },
   "Door": { slot: "door", hp: 250, cost: [FIREWOOD, 2, TWINE, 1] },
   "Garage door": { slot: "edge", hp: 500, cost: [FIREWOOD, 6, STONE, 2, TWINE, 2] },
   "Floor": { slot: "cell", hp: 300, cost: [FIREWOOD, 3] },
@@ -85,19 +94,33 @@ const RECIPES = new Map([
   ["lantern", ["Furnace",    7, 1, 5, 3, 4, 2, 9, 1]],
 ]);
 
-// Timber, stone, sheet metal, reinforced. Each step adds to the earlier steps.
-const GRADE_STEPS = [[], [STONE, 3], [FIREWOOD, 2, TWINE, 1], [STONE, 4, TWINE, 2]];
+// Indices are persistent material IDs. The first four double as the default
+// step for each strength tier. Parallel finishes only cost their own step.
+const GRADES = [
+  { tier: 0, cost: [] },                           // Timber
+  { tier: 1, cost: [STONE, 3] },                   // Stone
+  { tier: 2, cost: [FIREWOOD, 2, TWINE, 1] },      // Sheet metal
+  { tier: 3, cost: [STONE, 4, TWINE, 2] },         // Reinforced
+  { tier: 1, cost: [FIREWOOD, 3, TWINE, 1] },      // Cedar siding
+  { tier: 1, cost: [STONE, 4] },                   // Red brick
+  { tier: 2, cost: [FIREWOOD, 1, STONE, 2, TWINE, 1] }, // Galvanized
+  { tier: 3, cost: [STONE, 6, TWINE, 1] },         // Cast concrete
+];
+export const BUILD_FEATURES = { buildingGrades: GRADES.length, constructionKit: 1 };
 // Garage doors occupy an edge but use door finishes instead of structural grades.
-const structural = kind => kind !== "Garage door" && ["cell", "edge", "stairs"].includes(KINDS[kind]?.slot);
-const validGrade = (grade) => Number.isInteger(grade) && grade >= 0 && grade < GRADE_STEPS.length;
-const maxHp = (def, grade) => (def?.hp ?? 100) * (1 + grade);
+export const structural = kind => kind !== "Garage door" && ["cell", "edge", "stairs"].includes(KINDS[kind]?.slot);
+export const validGrade = (grade) => Number.isInteger(grade) && grade >= 0 && grade < GRADES.length;
+const maxHp = (def, grade) => (def?.hp ?? 100) * (1 + GRADES[grade].tier);
 
 // Merge all charges, including placement if applicable, for one rollback-safe pay().
 function gradeCost(fromGrade, grade, base = []) {
   const totals = new Map();
-  for (const cost of [base, ...GRADE_STEPS.slice(fromGrade + 1, grade + 1)]) {
+  function add(cost) {
     for (let i = 0; i < cost.length; i += 2) totals.set(cost[i], (totals.get(cost[i]) || 0) + cost[i + 1]);
   }
+  add(base);
+  for (let tier = GRADES[fromGrade].tier + 1; tier < GRADES[grade].tier; tier++) add(GRADES[tier].cost);
+  if (fromGrade !== grade) add(GRADES[grade].cost);
   return [...totals].flat();
 }
 
@@ -149,7 +172,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   const free = (world) => { const v = placed.meta(world, "build.free"); return v === undefined ? FREE_DEFAULT : v === true; };
   const everyone = (world) => placed.meta(world, "scripts.everyone") !== false;   // the scripts switch (scripts.js)
   const dataOf = (r) => parse(r.data, {});
-  const gradeOf = (r) => structural(r.kind) ? int(dataOf(r).grade, 0, GRADE_STEPS.length - 1, 0) : 0;
+  const gradeOf = (r) => structural(r.kind) ? int(dataOf(r).grade, 0, GRADES.length - 1, 0) : 0;
   const stateOf = (r) => {
     const s = parse(r.state, {});
     if (!Number.isInteger(s.hp)) s.hp = maxHp(KINDS[r.kind], gradeOf(r));
@@ -234,7 +257,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   }
 
   function hello(c, world) {
-    send(c.ws, { t: "build_rules", doorMotions: 9, garageDoors: 1, houses: true, stations: true, shelfStorage: true, buildModes: true, canCreate: creative(c, world), free: free(world), officialAll: OFFICIAL_BUILD === "all" });
+    send(c.ws, { t: "build_rules", ...BUILD_FEATURES, doorMotions: 9, garageDoors: 1, houses: true, stations: true, shelfStorage: true, buildModes: true, canCreate: creative(c, world), free: free(world), officialAll: OFFICIAL_BUILD === "all" });
   }
 
   function place(c, world, m) {
@@ -323,7 +346,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
     const fromGrade = gradeOf(r), paid = !noCost(world, m);
     if (grade === fromGrade) return;
-    if (paid && grade < fromGrade) return error(c, "Lower grades require free building.");
+    if (paid && GRADES[grade].tier < GRADES[fromGrade].tier) return error(c, "Lower grades require free building.");
     const s = stateOf(r), def = KINDS[r.kind];
     if (Date.now() - (s.hurtAt || 0) < LIMITS.repairWaitMs) return error(c, "It was damaged moments ago. Try again in a little while.");
     const oldMax = maxHp(def, fromGrade), newMax = maxHp(def, grade);
@@ -487,7 +510,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   function setFree(c, world, m) {
     if (world.official ? rank(c) < 2 : world.owner !== c.user && rank(c) < 2) return error(c, "Only the server owner can change building costs.");
     placed.meta(world, "build.free", m.free === true);
-    broadcast(world, { t: "build_rules", doorMotions: 9, garageDoors: 1, houses: true, stations: true, shelfStorage: true, free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
+    broadcast(world, { t: "build_rules", ...BUILD_FEATURES, doorMotions: 9, garageDoors: 1, houses: true, stations: true, shelfStorage: true, free: m.free === true, officialAll: OFFICIAL_BUILD === "all" });
   }
 
   // A lost reply may be retried. Bind each operation to the account and
@@ -612,17 +635,21 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const w = (sin ? plan.depth : plan.width) / 2, d = (sin ? plan.width : plan.depth) / 2;
     const rows = [], bill = new Map();
     for (const p of plan.parts) {
-      const def = KINDS[p.kind], cost = def.cost;
+      const def = KINDS[p.kind], grade = p.grade === undefined ? 0 : p.grade;
+      if (!Object.hasOwn(KINDS, p.kind) || !validGrade(grade) || (grade && !structural(p.kind)))
+        return reply(false, "Invalid house plan.");
+      const cost = gradeCost(0, grade, def.cost);
       const pos = { x: round(x+p.x*cos+p.z*sin), y: round(y+p.y), z: round(z-p.x*sin+p.z*cos) };
       if (!validPoint(pos) || dist(c.state, pos) > 28) return reply(false, "Move closer to the whole house.");
       for (let i = 0; i < cost.length; i += 2) bill.set(cost[i], (bill.get(cost[i]) || 0) + cost[i+1]);
       const data = {};
+      if (grade) data.grade = grade;
       if (p.kind === "Door" && validDoorStyle(p.style)) data.doorStyle = p.style;
       if (freePlacement) data.freePlacement = true;
       const id = "b" + now.toString(36) + (seq++ % 1296).toString(36).padStart(2, "0");
       rows.push({ id, cat: "build", kind: p.kind, label: p.kind, owner: c.user, ownerName: c.name || "",
         ...pos, ry: (yaw+p.yaw+360)%360, data: Object.keys(data).length ? JSON.stringify(data) : "",
-        state: JSON.stringify({ hp: def.hp }) });
+        state: JSON.stringify({ hp: maxHp(def, grade) }) });
     }
 
     // Claims cover the nearest point on the footprint, including the corners
@@ -642,7 +669,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       } else if (slot === "free") {
         rx = rz = .65;
       } else if (slot === "cell") {
-        h = r.kind === "Gable roof" ? 1.12 : .3;
+        h = ["Gable roof", "Hip roof", "Skylight roof"].includes(r.kind) ? 1.12 : .3;
       }
       if (intersects(r,rx,rz,h)) return reply(false, "A building piece is in the way.");
     }

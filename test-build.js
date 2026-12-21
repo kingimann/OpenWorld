@@ -42,7 +42,7 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   assert([["Half wall",225,2],["Low wall",150,1],["Wide window",275,3],["Archway",325,3],["Railing",175,2],["Ramp",300,4]]
     .every(([name,hp,n]) => KINDS[name].slot === (name === "Ramp" ? "stairs" : "edge") &&
       KINDS[name].hp === hp && KINDS[name].cost.join() === "4," + n), "all six modules have the expected slot, HP and cost");
-  assert(place(4).t === "build_error" && place(1, "Storage box").t === "build_error" && store.size === 0,
+  assert(place(8).t === "build_error" && place(1, "Storage box").t === "build_error" && store.size === 0,
     "unknown grades and non-structural grades do not place");
   assert(place(3).t === "build_error" && funds() === "20,20,0" && store.size === 0 && !events.length,
     "insufficient twine rolls back a graded placement including the base cost");
@@ -106,6 +106,64 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   assert(JSON.parse(events[0].state).open, "garage door reach includes 6 m and stops beyond it");
   request({ t: "build_remove", id: gate.id });
   assert(!store.size && funds() === "12,12,1", "garage removal refunds half of each material once");
+
+  const kit = [
+    ["Post and beam","edge",260,[4,2]], ["Shopfront","edge",300,[4,4,9,1]],
+    ["Slit wall","edge",375,[4,3,5,1]], ["Cross brace","edge",310,[4,3,9,1]],
+    ["Balustrade","edge",200,[4,2,9,1]], ["Wide stairs","stairs",350,[4,5,5,1]],
+    ["Grate floor","cell",330,[4,2,5,2]], ["Hip roof","cell",335,[4,4,9,1]],
+    ["Skylight roof","cell",285,[4,3,5,1,9,1]]
+  ];
+  for (const [kind,slot,hp,cost] of kit) {
+    check.deepEqual(KINDS[kind],{slot,hp,cost});
+    c.buildRate = {};
+    request({t:"build_place",kind,grade:7,mode:"create"});
+    const r = events[0].piece;
+    check.equal(JSON.parse(r.state).hp,hp*4);
+    check.deepEqual(JSON.parse(r.data),{grade:7,freePlacement:true});
+    check.match(place(0,{edge:"Wall",stairs:"Ramp",cell:"Floor"}[slot]).msg,/already there/);
+    request({t:"build_grade",id:r.id,grade:4,mode:"create"});
+    check.equal(JSON.parse(events[0].piece.state).hp,hp*2);
+    request({t:"build_remove",id:r.id,mode:"survival"});
+    check.ok(!store.size && !direct.length && funds()==="12,12,1");
+  }
+  // Exact added wood/stone/twine by current strength and target finish.
+  // A null price marks a downgrade, unavailable in paid mode.
+  const tier = [0,1,2,3,1,1,2,3];
+  const prices = [
+    [[0,0,0],[0,3,0],[2,3,1],[2,7,3],[3,0,1],[0,4,0],[1,5,1],[2,9,2]],
+    [null,[0,3,0],[2,0,1],[2,4,3],[3,0,1],[0,4,0],[1,2,1],[2,6,2]],
+    [null,null,[2,0,1],[0,4,2],null,null,[1,2,1],[0,6,1]],
+    [null,null,null,[0,4,2],null,null,null,[0,6,1]]
+  ];
+  for (const fromGrade of tier.keys()) {
+    c.buildRate = {};
+    Object.assign(wallet,{4:20,5:20,9:20});
+    const [wood,stone,twine] = prices[0][fromGrade];
+    place(fromGrade,"Slit wall");
+    const row = events[0].piece;
+    check.equal(JSON.parse(row.state).hp,375*(1+tier[fromGrade]));
+    check.equal(funds(),[17-wood,19-stone,20-twine].join());
+    for (const target of tier.keys()) {
+      Object.assign(wallet,{4:20,5:20,9:20});
+      const damaged = {...store.get(row.id), data:row.data, state:'{"hp":121}'};
+      store.set(row.id,damaged);
+      const receipt = request({t:"build_grade",id:row.id,grade:target,mode:"survival"});
+      const bill = prices[tier[fromGrade]][target];
+      if (!bill || fromGrade === target) {
+        check.equal(direct.length,bill ? 0 : 1);
+        if (!bill) check.match(receipt.msg,/Lower grades/);
+        check.ok(!events.length && funds()==="20,20,20" && store.get(row.id)===damaged);
+        continue;
+      }
+      check.deepEqual(receipt,{t:"build_graded",fromGrade,grade:target});
+      check.equal(funds(),bill.map(n=>20-n).join());
+      check.equal(JSON.parse(events[0].piece.state).hp,Math.floor(121*(1+tier[target])/(1+tier[fromGrade])));
+      check.equal(JSON.parse(store.get(row.id).data).grade,target);
+    }
+    store.clear();
+  }
+  console.log("ok   nine kit pieces, eight placement bills, all 64 paid grade transitions and free downgrades");
 }
 
 // An authorized F2 build has no bill and cannot be cashed out on foot.
@@ -272,7 +330,7 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
     return msg;
   }
   check.deepEqual(KINDS["Gable roof"],{slot:"cell",hp:320,cost:[4,3]});
-  check.deepEqual(HOUSES.map(p=>p.key),["pine","cott","lodge"]);
+  check.deepEqual(HOUSES.map(p=>p.key),["pine","cott","lodge","kiosk","hall","fort"]);
   stock(21,1,1);
   const short=refuse({});
   stock(21,2,1);
@@ -299,18 +357,28 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   }
   check.equal(placed.insertBatch(w,[{id:"a",cat:"build"},{id:"a",cat:"build"}],
     ()=>check.fail("charged for conflicting ids")),null);
-  for (const [key,n,wood,stone,style] of [["pine",7,21,2,1],["cott",11,34,4,3],["lodge",19,60,8,6]]) {
-    stock(wood,stone,1);
+  for (const [key,n,wood,stone,twine,style] of [
+    ["pine",7,21,2,1,1], ["cott",11,34,4,1,3], ["lodge",19,60,8,1,6],
+    ["kiosk",6,33,2,6], ["hall",22,92,40,14], ["fort",17,62,71,9,4]
+  ]) {
+    const plan = HOUSES.find(p=>p.key===key);
+    stock(wood,stone,twine-1);
+    refuse({plan:key,grade:0,parts:[],cost:[],freePlacement:true});
+    stock(wood,stone,twine);
     const opts={plan:key,ry:90,grade:3,freePlacement:true,cost:[],parts:[{kind:"Furnace"}]};
     const ok=ask(opts);
     check.equal(ok.ok,true,ok.why);
     check.equal(events.length,n);
     check.equal(placed.list(w,"build").length,n);
-    check.ok(events.every(m=>m.t==="build_piece" && m.by===c.id && m.ref===0 && !m.freePlacement &&
-      JSON.parse(m.piece.state).hp===KINDS[m.piece.kind].hp));
-    const door=events.find(m=>m.piece.kind==="Door").piece;
-    check.deepEqual(JSON.parse(door.data),{doorStyle:style});
-    check.deepEqual([door.x,door.z,door.ry],[key==="lodge"?6:7.5,key==="pine"?0:1.5,270]);
+    check.ok(events.every(m=>m.t==="build_piece" && m.by===c.id && m.ref===0 && !m.freePlacement));
+    for (const [i,{piece:r}] of events.entries()) {
+      const part = plan.parts[i], grade = part.grade ?? 0;
+      check.equal(r.kind,part.kind);
+      check.deepEqual([r.x,r.y,r.z,r.ry],[9+part.z,part.y,0-part.x,(part.yaw+90)%360]);
+      check.equal(JSON.parse(r.state).hp,KINDS[r.kind].hp*[1,2,3,4,2,2,3,4][grade]);
+      check.deepEqual(JSON.parse(r.data || "{}"),part.kind==="Door" ? {doorStyle:style} : grade ? {grade} : {});
+    }
+    check.equal(events.filter(m=>m.piece.kind==="Door").length,style ? 1 : 0);
     check.deepEqual(c.save,{hi:[],ids:[],amounts:[],worn:[11]});
     check.equal(c.saveDirty,true);
     check.deepEqual([...c.ac.ledger.values()],[0,0,0]);
@@ -319,11 +387,12 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
     refuse({...opts,x:15,op:ok.op});
     for(const row of placed.list(w)) placed.drop(w,row.id);
   }
-  check.equal(ask({mode:"create",ry:-90}).ok,true);
+  check.equal(ask({mode:"create",plan:"hall",ry:-90}).ok,true);
   check.ok(events.every(m=>m.freePlacement && JSON.parse(m.piece.data).freePlacement));
+  check.equal(JSON.parse(events.find(m=>m.piece.kind==="Skylight roof").piece.data).grade,6);
   check.equal(ask({mode:"create",x:-9},false).ok,true);
   check.match(ask({mode:"create",z:10},false).why,/Wait/);
-  console.log("ok   all three house plans, atomic cost, rotation, claims, occupancy, permissions, retries, rate and capacity");
+  console.log("ok   all six house plans, atomic cost, rotation, claims, occupancy, permissions, retries, rate and capacity");
 }
 
 // ---- Stand-in Supabase: Sam and Ann (players), Mo (moderator) ----
@@ -376,6 +445,8 @@ async function start() {
 const first = await start();
 const health = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json();
 assert(health.garageDoors === 1, "public health reports garage doors");
+const kitAdvertised = m => m.buildingGrades === 8 && m.constructionKit === 1;
+assert(kitAdvertised(health) && health.houseBlueprints === 6, "health reports all finishes, kit and six blueprints");
 
 function client(hello) {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
@@ -428,6 +499,7 @@ ann.say({ t: "build_free", free: true });
 assert(/server owner/.test((await err(ann)).msg), "only the server owner changes building costs");
 sam.say({ t: "build_free", free: true });
 const changedRules = await ann.next((m) => m.t === "build_rules");
+assert(kitAdvertised(rules) && kitAdvertised(changedRules), "joining and changing rules both advertise all kit grades");
 assert(changedRules.free === true && changedRules.garageDoors === 1, "free building broadcasts retain garage support");
 
 

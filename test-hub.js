@@ -30,6 +30,12 @@ assert(/within 256/.test(checkPayload("area", doc("area", { items: [item(900)] }
 assert(/objects/.test(checkPayload("area", doc("area", { items: Array(401).fill(item(0)) })).error), "areas with too many objects are refused");
 assert(checkPayload("area", doc("area", { items: [{ ...item(0), cat: "npc" }] })).error, "unknown object kinds are refused");
 assert(!checkPayload("area", doc("area", { items: [{ cat: "build", kind: "Wall", label: "Wall", data: "", x: 3, y: 0, z: 0, ry: 90 }] })).error, "base pieces travel in areas");
+const sharedBuild = (kind, data) => checkPayload("area", doc("area", { items: [{cat:"build",kind,data}] }));
+assert(!sharedBuild("Post and beam","4").error && !sharedBuild("Skylight roof","7").error &&
+       !sharedBuild("Garage door","8").error && !sharedBuild("Nature",'{"variant":2}').error,
+       "shared areas distinguish structural grades from door styles and scenery settings");
+assert(["8","-1","1.5","4e0","{}"].every(data => /grade/.test(sharedBuild("Slit wall",data).error)),
+       "invalid shared building grades are refused");
 const t = checkPayload("template", doc("template", { items: [item(900)], max: 500, pvp: true, mode: "Race" }));
 assert(!t.error && t.meta.max === 64 && t.meta.pvp && t.meta.mode === "Race", "templates keep their settings, clamped");
 assert(JSON.stringify(cleanTags(["Castle", "castle", "x", "Big Map!", "a1", "b2", "c3", "d4", "e5"])) === '["castle","bigmap","a1","b2","c3","d4"]', "tags are cleaned");

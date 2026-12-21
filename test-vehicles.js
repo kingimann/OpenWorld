@@ -63,6 +63,10 @@ const ben = await player("Ben");
 const cal = await player("Cal");
 assert(Array.isArray(ann.all.list) && ann.all.list.length === 0, "veh_all comes right after the welcome (empty at first)");
 
+const health = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json();
+assert(health.vehicleFleet === 1 && [ann, ben, cal].every(c => c.welcome.vehicleFleet === 1),
+       "health and all clients' welcome packets advertise the vehicle fleet");
+
 const V = "p1_2_0";
 const v0 = { x: ann.at.x + 2, y: ann.at.y, z: ann.at.z };
 ann.say({ t: "veh_key", op: "take", id: V, k: 0, ...v0, ry: 90 });
@@ -194,9 +198,9 @@ const srv2 = await start(PORT2, { AC_SPEED: "1000", AC_CLIMB: "1000" });
 async function joiner(name, server) {
   const c = client({ t: "hello", token: "guest:" + name }, PORT2);
   await c.next((m) => m.t === "lobby");
-  // All twelve named participants share one arena, including reservations
+  // All fourteen named participants share one arena, including reservations
   // for recent disconnects. The default eight slots can fill before Quin joins.
-  c.say(server ? { t: "join", server } : { t: "create", name: "Arena", access: "public", max: 12 });
+  c.say(server ? { t: "join", server } : { t: "create", name: "Arena", access: "public", max: 14 });
   c.welcome = await c.next((m) => m.t === "welcome" || m.t === "join_failed");
   if (c.welcome.t !== "welcome") throw new Error(name + " could not join the arena: " + c.welcome.msg);
   c.all = await c.next((m) => m.t === "veh_all");
@@ -575,7 +579,27 @@ const repaired = rex.all.list.find((v) => v.id === "b00000090");
 assert(repaired && repaired.dn.length === 0 && repaired.lk === 0, "after the repair and unlock: no dents, unlocked");
 for (const c of [pia, quin, rex]) c.ws.close();
 
+// A second client boards the last seat of a new fleet type. Later joins
+// must receive the correct kind and seat count in the vehicle snapshot.
+const driver = await joiner("Drew", arena);
+const rider = await joiner("Finn", arena);
+await place(driver, 50, 10);
+await place(rider, 50, 11);
+const suv = { id: "b000abcde", k: 12, x: 50, y: 0, z: 10, paint: 81 };
+driver.say({ t: "veh_place", ...suv });
+assert((await rider.next(isVeh("veh_place", suv.id))).k === 12, "a placed trail SUV reaches other clients");
+driver.say({ t: "veh_key", op: "take", ...suv });
+driver.say({ t: "veh_enter", ...suv, seat: 0 });
+await rider.next(isVeh("veh_enter", suv.id, driver.id));
+rider.say({ t: "veh_enter", ...suv, seat: 3 });
+assert((await driver.next(isVeh("veh_enter", suv.id, rider.id))).seat === 3, "the fourth seat is available");
+
 const oli = await joiner("Oli", arena);
+const trail = oli.all.list.find(v => v.id === suv.id);
+assert(trail?.k === 12 && trail.paint === 81 && trail.holder === driver.id && trail.seats.length === 4 &&
+       trail.seats[0] === driver.id && trail.seats[3] === rider.id, "a third client sees the fleet SUV, driver, rider and key");
+driver.ws.close();
+rider.ws.close();
 const pc1 = oli.all.list.find((v) => v.id === "pc1");
 const vn1 = oli.all.list.find((v) => v.id === "vn1");
 assert(pc1 && pc1.k === 4 && pc1.sr === 1 && pc1.seats.length === 4 && pc1.hp === 100 && pc1.fu > 50 && vn1 && vn1.seats.length === 3 && vn1.sr === 0,
