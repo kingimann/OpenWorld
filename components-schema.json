@@ -139,13 +139,16 @@
         { "key": "angle", "label": "Spot Angle", "kind": "num", "def": "45", "min": 10, "max": 160, "show": "mode=Spot" },
         { "key": "when", "label": "When", "kind": "choice", "def": "Always", "options": ["Always", "Night", "Day"] },
         { "key": "flicker", "label": "Flicker", "kind": "bool", "def": "false" },
+        { "key": "flickerMode", "label": "Flicker style", "kind": "choice", "def": "Classic", "options": ["Classic", "Torch", "Neon", "Campfire"], "show": "flicker=true" },
+        { "key": "flickerSpeed", "label": "Flicker speed", "kind": "num", "def": "1", "min": 0.1, "max": 2, "show": "flicker=true" },
+        { "key": "flickerAmount", "label": "Flicker depth", "kind": "num", "def": "1", "min": 0, "max": 1, "show": "flicker=true" },
         { "key": "offset", "label": "Offset", "kind": "vec", "def": "0,1,0", "min": -20, "max": 20 },
         { "key": "on", "label": "On", "kind": "bool", "def": "true" }
       ] },
     { "type": "Particles", "title": "Particle Emitter", "group": "Rendering", "max": 1, "budget": "particles",
-      "help": "Sparks, smoke, fire and other small effects.",
+      "help": "Weather, mist, water ripples, drifting lights, smoke and sparks.",
       "fields": [
-        { "key": "preset", "label": "Preset", "kind": "choice", "def": "Sparks", "options": ["Sparks", "Smoke", "Fire", "Embers", "Steam", "Exhaust", "Dust", "Leaves", "Fireflies", "Droplets", "Debris", "WoodChips"] },
+        { "key": "preset", "label": "Preset", "kind": "choice", "def": "Sparks", "options": ["Sparks", "Smoke", "Fire", "Embers", "Steam", "Exhaust", "Dust", "Leaves", "Fireflies", "Droplets", "Debris", "WoodChips", "Rain", "Snow", "FallingLeaves", "Mist", "Ripples", "DustMotes", "Orbs"] },
         { "key": "color", "label": "Color", "kind": "color", "def": "#FFC266" },
         { "key": "rate", "label": "Rate / Second", "kind": "num", "def": "20", "min": 0, "max": 200 },
         { "key": "size", "label": "Size", "kind": "num", "def": "0.15", "min": 0.02, "max": 1.5 },

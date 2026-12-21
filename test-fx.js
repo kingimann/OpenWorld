@@ -132,6 +132,29 @@ assert(said.some((m) => m.msg?.includes("Slow down")), "placing too fast is slow
 
 reset();
 const field = (id,kind,d) => ({id,kind,x:3,y:1,z:0,data:JSON.stringify(d)});
+store.clear();
+const ambient = ["Rain", "Snow", "FallingLeaves", "Embers", "Mist", "Ripples", "DustMotes", "Fireflies", "Orbs"];
+for (const [i,recipe] of ambient.entries()) {
+  const item=field("f9820000"+i, "Emitter", {recipe, shape:"Box", radius:4, collide:true, rate:105});
+  reset();
+  fx.handle(sam, {t:"fx_place",items:[item]});
+  const saved=store.get(item.id);
+  const shared=sent.at(-1)?.items?.[0];
+  assert(shared?.id===item.id && shared.data===saved?.data && JSON.parse(shared.data).recipe===recipe &&
+    checkSettings("Emitter", saved.data).data===saved.data, recipe+" saves and broadcasts without losing the recipe");
+}
+reset();
+const lamps = ["Torch","Neon","Campfire"].map((flickerMode,i)=>light("f9830000"+i,{flicker:true,flickerMode,flickerSpeed:1.3,flickerAmount:.4}));
+fx.handle(sam,{t:"fx_place",items:[...lamps,field("f98300004","Nature",{variant:11,sway:0})]});
+assert(sent.at(-1)?.items?.length===4 && lamps.every(l=>{
+  const d=JSON.parse(store.get(l.id).data);
+  return d.flicker && d.flickerMode===JSON.parse(l.data).flickerMode && d.flickerSpeed===1.3 && d.flickerAmount===.4;
+}) && JSON.parse(store.get("f98300004").data).sway===0,"light profiles and still vegetation survive shared placement");
+const badLamp=checkSettings("Light",'{"flickerMode":"Flash","flickerAmount":50,"flickerSpeed":0}').parsed;
+assert(badLamp.flickerMode==="Classic" && badLamp.flickerSpeed===.1 && badLamp.flickerAmount===1 &&
+  checkSettings("Nature","{}").parsed.sway===1 && checkSettings("Nature",'{"sway":42}').parsed.sway===2,"old maps and out-of-range wind and lighting");
+store.clear();
+reset();
 const p=[{x:0,y:0,z:0},{x:0,y:1,z:8},{x:5,y:1,z:20}];
 const env=[field("f98100001","Range",{variant:2}), field("f98100002","Road",{points:p,lanes:4,surface:1}),
   field("f98100003","Water",{width:5000,color:"#aadd77"}),field("f98100004","Blaze",{damage:false}),
