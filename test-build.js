@@ -72,6 +72,52 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
     "removal refunds half the base wood only, never upgrade materials");
 }
 
+// An authorized F2 build has no bill and cannot be cashed out on foot.
+// Ordinary on-foot costs still apply even on worlds saved as free builds.
+{
+  const c = { user: "builder", room: "test", id: 1, ws: {}, state: { x: 0, y: 0, z: 0 } };
+  const w = { owner: c.user, placedLoaded: true };
+  const entries = new Map(), bills = [], messages = [];
+  let legacy = false, stock = 0;
+  const placed = { list: () => [...entries.values()], get: (_, id) => entries.get(id),
+    put: (_, r) => { entries.set(r.id, r); return r; }, drop: (_, id) => entries.delete(id),
+    setState: (_, id, state) => { entries.get(id).state = state; }, meta: (_, k) => k === "build.free" ? legacy : undefined };
+  const build = createBuild({ servers: new Map([[c.room, w]]), placed, rank: () => 0,
+    ac: { spend: (_, id, n) => { bills.push([id, n]); if (stock < n) return false; stock -= n; return true; },
+      gained: (_, id, n) => { stock += n; } },
+    send: (_, m) => messages.push(m), broadcast: (_, m) => messages.push(m) });
+  function run(t, mode, args = {}) {
+    messages.length = 0;
+    build.handle(c, { t, mode, ...args });
+    return messages[0] || {};
+  }
+  const wall = { kind: "Wall", grade: 1, r: 5 };
+  assert(run("build_hello").buildModes, "capability is explicit");
+  c.guest = true;
+  assert(run("build_place", "create", wall).t === "build_error" && !entries.size, "guests cannot opt into free building");
+  c.guest = false; w.owner = "other"; w.official = true;
+  assert(run("build_place", "create", wall).t === "build_error", "public survival permission does not grant official world editing");
+  w.owner = c.user; w.official = false;
+  assert(run("build_place", "create", { ...wall, x: 200 }).t === "build_error", "free placement keeps reach checks");
+  const a = run("build_place", "create", wall);
+  assert(a.freePlacement && JSON.parse(a.piece.data).freePlacement && !bills.length, "free graded wall with an empty pack");
+  const id = a.piece.id;
+  entries.get(id).state = '{"hp":80}';
+  run("build_repair", "create", { id });
+  assert(JSON.parse(entries.get(id).state).hp === 800 && !bills.length, "edit repair is free");
+  run("build_grade", "create", { id, grade: 3 });
+  assert(JSON.parse(entries.get(id).data).grade === 3 && !bills.length, "edit upgrade is free");
+  run("build_remove", "survival", { id });
+  assert(!entries.size && !stock && !messages.some(m => m.t === "build_refund"), "editor builds do not mint supplies");
+  legacy = true;
+  assert(run("build_place", "survival", { kind: "Wall" }).t === "build_error", "on-foot plan requires wood even in an old free world");
+  stock = 3;
+  const b = run("build_place", "survival", { kind: "Wall" });
+  assert(b.freePlacement === false && stock === 0, "survival spends exactly three wood");
+  run("build_remove", "survival", { id: b.piece.id });
+  assert(stock === 1, "only a paid frame refunds half its recipe rounded down");
+}
+
 // ---- Stand-in Supabase: Sam and Ann (players), Mo (moderator) ----
 // (Guests are refused like in scripts.js; the test login "guest:x" is a plain player.)
 const USERS = {
