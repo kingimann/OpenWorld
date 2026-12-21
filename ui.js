@@ -74,7 +74,7 @@ function tex(v, images) {
   return r.tex;
 }
 const angle = (v) => round((((Number.isFinite(v) ? v : 0) % 360) + 360) % 360);
-const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(10, Math.max(0.1, v))) : 1);
+const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(1000, Math.max(0.1, v))) : 1);
 
 // Checks a design and returns { doc, parsed } with a cleaned copy, or { error }.
 export function checkDoc(raw) {

@@ -31,6 +31,8 @@ const outside = { ...client, state: { x: 2, y: 0, z: 0 } };
 assert.equal(tick(outside), 0);
 records = [{ ...flame, sx: 2 }];
 assert.equal(tick(outside), 12);
+records = [{ ...flame, sx: 100 }];
+assert.equal(tick({ ...client, state: { x: 24, y: 0, z: 0 } }), 12, "fire uses the placed object's full scale");
 records = ["{}", "oops", '{"damage":"true"}', '{"damage":false}'].map(data => ({ ...flame, data }));
 assert.equal(tick(), 0);
 console.log("ok   fire range, scaling, water, overlap, immunity and damage cooldown");

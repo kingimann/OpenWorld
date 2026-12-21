@@ -24,6 +24,8 @@ assert(!checkPayload("prefab", doc("prefab", { parts: [] })).error, "prefabs fro
 assert(!checkPayload("ui", doc("ui", JSON.stringify({ elements: [{ kind: "Text" }] }))).error, "a UI screen passes");
 const item = (x) => ({ cat: "script", kind: "Block", label: "", data: "{}", x, y: 0, z: 0, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 });
 assert(!checkPayload("area", doc("area", { items: [item(3)] })).error, "a small area passes");
+assert(!checkPayload("area", doc("area", { items: [{ ...item(3), sy: 1000 }] })).error, "large objects survive area sharing");
+assert(checkPayload("area", doc("area", { items: [{ ...item(3), sy: 1001 }] })).error, "area object scales above 1000 are refused");
 assert(/within 256/.test(checkPayload("area", doc("area", { items: [item(900)] })).error), "area objects far from the centre are refused");
 assert(/objects/.test(checkPayload("area", doc("area", { items: Array(401).fill(item(0)) })).error), "areas with too many objects are refused");
 assert(checkPayload("area", doc("area", { items: [{ ...item(0), cat: "npc" }] })).error, "unknown object kinds are refused");

@@ -124,14 +124,14 @@ assert(!placed.get(world, "w:0_0/b1"), "a player without world permission can't 
 const dan = player("7", "dan", "Dan");
 we(dan, { id: "w:0_0/b1", op: "move", x: 10, y: 0, z: 5 });
 assert(last("dan", "world_error") && !placed.get(world, "w:0_0/b1"), "and is told");
-we(own, { id: "w:0_0/b1", op: "move", x: 10, y: 0, z: 5, ry: 90, sx: 2, label: "Shop" });
+we(own, { id: "w:0_0/b1", op: "move", x: 10, y: 0, z: 5, ry: 90, sx: 2, sy: 1000, label: "Shop" });
 const r1 = placed.get(world, "w:0_0/b1");
-assert(r1?.cat === "wedit" && r1.kind === "move" && r1.x === 10 && r1.ry === 90 && r1.sx === 2, "the owner moves, turns and resizes a building");
+assert(r1?.cat === "wedit" && r1.kind === "move" && r1.x === 10 && r1.ry === 90 && r1.sx === 2 && r1.sy === 1000, "the owner moves, turns and resizes a building");
 assert(sent.at(-1)?.t === "world_edit" && sent.at(-1).edit.id === "w:0_0/b1", "everyone hears it");
 we(own, { id: "w:0_0/b1", op: "move", x: 500, y: 0, z: 5 });
 assert(placed.get(world, "w:0_0/b1").x === 10, "moving it far from its cell is refused");
-we(own, { id: "w:0_0/b1", op: "move", x: 10, y: 0, z: 5, sx: 100 });
-assert(placed.get(world, "w:0_0/b1").sx === 2, "silly sizes are refused");
+we(own, { id: "w:0_0/b1", op: "move", x: 10, y: 0, z: 5, sx: 1001 });
+assert(placed.get(world, "w:0_0/b1").sx === 2, "world edits above 1000 are refused");
 we(ann, { id: "w:1_0/t3", op: "del" });
 assert(placed.get(world, "w:1_0/t3")?.kind === "del", "an admin deletes a tree");
 we(ann, { id: "w:1_0/n00ff00ff", op: "add", x: 70, y: 0.1, z: 3, data: { kind: "Bench" } });

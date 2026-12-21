@@ -36,7 +36,7 @@ const NOT_MEMBERS = new Set([CAT, "meta", "mdef"]);
 const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
 const round = (v) => Math.round(v * 1000) / 1000;
 const angle = (v) => round((((Number.isFinite(v) ? v : 0) % 360) + 360) % 360);
-const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(10, Math.max(0.1, v))) : 1);
+const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(1000, Math.max(0.1, v))) : 1);
 const label = (raw, max) => String(raw ?? "").replace(/[^\x20-\x7e]|[<>"\\]/g, "").trim().slice(0, max);
 
 const NUM = /^-?\d{1,6}(\.\d{1,6})?(e-?\d{1,2})?$/i;
@@ -65,7 +65,8 @@ export function checkInstance(text) {
       const v = n.map(Number);
       if (v.slice(0, 3).some((x) => Math.abs(x) > L.spread)) return { error: "A prefab's objects must stay close together." };
       if (v.slice(3, 7).some((x) => Math.abs(x) > 1.001)) return { error: "That prefab instance is broken." };
-      if (v.slice(7, 10).some((x) => !(x >= 0.001 && x <= 1000))) return { error: "That prefab instance is broken." };
+      // Local scales are ratios of member and root world scales, each 0.1 to 1000.
+      if (v.slice(7, 10).some((x) => !(x >= 0.0001 && x <= 10000))) return { error: "That prefab instance is broken." };
       if (!HASH.test(f[13]) || !HASH.test(f[14])) return { error: "That prefab instance is broken." };
       keys.add(k); ids.add(cat + ":" + id);
       members.push({ k: Number(k), cat, id });

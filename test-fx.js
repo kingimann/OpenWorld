@@ -50,7 +50,9 @@ const parentOf = (id) => JSON.parse(store.get(id).data).parent;
 const lastError = () => said.at(-1)?.t === "fx_error" ? said.at(-1).msg : null;
 const reset = () => { said.length = 0; for (const c of [sam, ann, guest]) delete c.fxRate; };
 
-fx.handle(sam, { t: "fx_place", items: [light("f00000001")] });
+fx.handle(sam, { t: "fx_place", items: [{ ...light("f00000001"), sx: 1000, sy: 25.5, sz: 9999 }] });
+const large = store.get("f00000001");
+assert(large?.sx === 1000 && large.sy === 25.5 && large.sz === 1000, "effect sizes retain each axis up to 1000");
 assert(sent.at(-1)?.t === "fx_put" && store.get("f00000001")?.owner === "sam" && store.get("f00000001").cat === "fx", "a player places a light and everyone hears it");
 fx.handle(sam, { t: "fx_place", items: [light("f00000001")] });
 assert(lastError() && store.size === 1, "an id already in use is refused");

@@ -71,7 +71,8 @@ const sam = { room: "w1", user: "sam", name: "Sam", state: { x: 0, y: 0, z: 0 } 
 const ann = { room: "w1", user: "ann", name: "Ann", state: { x: 0, y: 0, z: 0 } };
 const guest = { room: "w1", user: "guest-1", guest: true, state: { x: 0, y: 0, z: 0 } };
 
-ui.handle(sam, { t: "ui_place", id: "u0000abcd", data: doc(), x: 1, y: 0, z: 1 });
+ui.handle(sam, { t: "ui_place", id: "u0000abcd", data: doc(), x: 1, y: 0, z: 1, sx: 35.5, sy: 1001 });
+assert(store.get("u0000abcd")?.sx === 35.5 && store.get("u0000abcd").sy === 1000, "UI object sizes are bounded per axis");
 assert(sent.at(-1)?.t === "ui_doc" && store.has("u0000abcd") && store.get("u0000abcd").owner === "sam", "a player places a screen and everyone hears it");
 ui.handle(sam, { t: "ui_place", id: "u0000abce", data: doc(), x: 1, y: 0, z: 1 });
 assert(said.at(-1)?.t === "ui_error" && !store.has("u0000abce"), "two interfaces of one player can't share a name");
