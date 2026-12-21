@@ -31,7 +31,7 @@ import { handleAuthRoutes } from "./auth.js";
 import { handleSteamRoutes } from "./steamauth.js";
 import { createPlay } from "./play.js";
 import { createQuests } from "./quests.js";
-import { createHub, supabaseRpc } from "./hub.js";
+import { createHub, supabaseRpc, delegatedRpc } from "./hub.js";
 import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
 import { createPerms, allows } from "./perms.js";
@@ -148,7 +148,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 9, houseBlueprints: 3, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 54, houseBlueprints: 3, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -495,7 +495,9 @@ const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => n
 const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, msg), rank });   // day, night and weather (sky.js)
 // Community creations: publish, browse, like, report, moderate (hub.js). A
 // player-hosted server has no list of its own, so it doesn't serve one either.
-const hub = createHub({ rpc: process.env.MASTER_URL ? null : supabaseRpc(SUPABASE_URL, SUPABASE_SECRET), verify: (t) => verify(t) });
+const hubRpc = process.env.MASTER_URL ? null :
+  supabaseRpc(SUPABASE_URL, SUPABASE_SECRET) ?? delegatedRpc(SUPABASE_URL, SUPABASE_KEY, process.env.COMMUNITY_GATE);
+const hub = createHub({ rpc: hubRpc, verify });
 
 for (const name of OFFICIAL) {
   const title = cleanTitle(name);

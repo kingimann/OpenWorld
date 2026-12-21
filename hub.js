@@ -18,9 +18,8 @@
 //   GET  /hub/reports           staff: creations with open reports
 //   POST /hub/moderate          staff: {id, action: hide|show|dismiss|remove, note}
 //
-// Everything is stored in Supabase (Supabase/community.sql) through hub_*
-// functions called with the secret key. The same limits are checked here
-// (quick, friendly errors) and again in SQL (so nothing slips past).
+// Supabase stores creations through hub_* with a service key, or community_*
+// with the verified player token and a server-only gate. Limits apply here and in SQL.
 import crypto from "node:crypto";
 import { checkModel } from "./models.js";
 
@@ -117,27 +116,47 @@ function thumbOk(thumb) {
   return typeof thumb === "string" && thumb.length <= HUB_LIMITS.thumb && thumb.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/=]+$/.test(thumb);
 }
 
-// Supabase RPC with the secret key. A failed call throws an Error whose
-// `friendly` is the message our SQL raised (shown to the player as is).
+// Never forward credentials to a redirect or include upstream headers in errors.
+async function postRpc(url, fn, body, { key, token, gate }) {
+  const headers = { apikey: key, "content-type": "application/json" };
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (gate) headers["x-openworld-community"] = gate;
+  const res = await fetch(`${url}/rest/v1/rpc/${fn}`, {
+    method: "POST", headers, redirect: "error",
+    body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+  if (res.ok) return res.status === 204 ? null : res.json();
+  const problem = await res.json().catch(() => ({}));
+  const err = new Error(`${fn}: ${res.status}`);
+  // Only SQL's own messages are intended for display.
+  if (problem?.code === "P0001" && typeof problem.message === "string" &&
+      ![key, token, gate].some(value => value && problem.message.includes(value)))
+    err.friendly = problem.message.slice(0, 200);
+  throw err;
+}
+
 export function supabaseRpc(url, secret) {
   if (!url || !secret) return null;
-  return async (fn, body) => {
-    const res = await fetch(`${url}/rest/v1/rpc/${fn}`, {
-      method: "POST", headers: { apikey: secret, authorization: `Bearer ${secret}`, "content-type": "application/json" },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
-    if (res.ok) return res.status === 204 ? null : res.json();
-    const problem = await res.json().catch(() => ({}));
-    const err = new Error(`${fn}: ${res.status}`);
-    // "raise exception" arrives as code P0001 with our own sentence.
-    if (problem?.code === "P0001" && typeof problem.message === "string") err.friendly = problem.message.slice(0, 200);
-    throw err;
+  return (fn, body) => postRpc(url, fn, body, { key: secret, token: secret });
+}
+
+// PostgREST authenticates the bearer again. community_* derives identity
+// and display name from auth.uid() and profiles, never from request JSON.
+export function delegatedRpc(url, key, gate) {
+  if (!url || !key || !gate?.trim()) return null;
+  return async (fn, body, token) => {
+    const { p_user, p_name, ...args } = body;
+    const publicRead = fn === "hub_get" || fn === "hub_thumb" || (fn === "hub_list" && args.p_scope === "live");
+    if (!p_user || !token || token.startsWith("guest:")) {
+      if (!publicRead) throw new Error("Account required");
+      token = null;
+    }
+    return postRpc(url, fn.replace(/^hub_/, "community_"), args, { key, token, gate });
   };
 }
 
-// rpc(fn, body): supabaseRpc(...) or a test double; null when Supabase isn't set up.
+// rpc(fn, body, verifiedBearer): a Supabase adapter or test double.
 // verify(token): the player behind a token ({id, name, role, guest}) or null.
 export function createHub({ rpc, verify }) {
-  const secretCall = rpc;
   const enabled = !!rpc;
   const seen = new Map();       // sha256(token) -> { user, until }
   const lastPublish = new Map();   // user id -> time
@@ -150,11 +169,15 @@ export function createHub({ rpc, verify }) {
     for (const [k, v] of lastPublish) if (now - v > HUB_LIMITS.publishGapMs) lastPublish.delete(k);
   }, 60_000).unref?.();
 
-  async function who(req) {
+  function bearer(req) {
     const auth = String(req.headers.authorization || "");
-    if (!auth.startsWith("Bearer ")) return null;
-    const token = auth.slice(7).trim();
-    if (!token || token.length > 4096) return null;
+    const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    return token && token.length <= 4096 && !token.startsWith("guest:") ? token : null;
+  }
+
+  async function who(req) {
+    const token = bearer(req);
+    if (!token) return null;
     const key = crypto.createHash("sha256").update(token).digest("hex");
     const hit = seen.get(key);
     if (hit && hit.until > Date.now()) return hit.user;
@@ -162,7 +185,7 @@ export function createHub({ rpc, verify }) {
     if (user) seen.set(key, { user, until: Date.now() + 60_000 });
     return user;
   }
-  const realUser = (u) => (u && !u.guest && !String(u.id).startsWith("guest-") ? u : null);
+  const realUser = (u) => (u?.id && !u.guest && !String(u.id).startsWith("guest-") ? u : null);
   const rankOf = (u) => ({ owner: 3, admin: 2, moderator: 1 })[u?.role] || 0;
 
   function reply(res, code, body) {
@@ -193,12 +216,15 @@ export function createHub({ rpc, verify }) {
   }
 
   // Supabase errors carry our own friendly message from "raise exception".
-  async function call(res, fn, body) {
+  // p_user is always set by these handlers from who(req). Never keep a
+  // bearer on the cached user or reuse it across concurrent requests.
+  const invoke = (req, fn, body) => rpc(fn, body, body.p_user ? bearer(req) : null);
+  async function call(req, res, fn, body) {
     try {
-      return { ok: true, data: await secretCall(fn, body) };
+      return { ok: true, data: await invoke(req, fn, body) };
     } catch (e) {
       if (e?.friendly) reply(res, 400, { error: e.friendly });
-      else { console.warn("Community:", e?.message); reply(res, 502, { error: "Community sharing isn't available right now. Try again in a moment." }); }
+      else { console.warn("Community RPC failed:", fn); reply(res, 502, { error: "Community sharing isn't available right now. Try again in a moment." }); }
       return { ok: false };
     }
   }
@@ -219,7 +245,7 @@ export function createHub({ rpc, verify }) {
     const kind = HUB_KINDS.includes(p.get("kind")) ? p.get("kind") : "";
     const sort = SORTS.includes(p.get("sort")) ? p.get("sort") : "new";
     const page = Math.max(0, Math.min(200, Number(p.get("page")) | 0));
-    const r = await call(res, "hub_list", { p_user: realUser(user)?.id ?? null, p_scope: scope, p_query: clean(p.get("q"), 40), p_kind: kind,
+    const r = await call(req, res, "hub_list", { p_user: realUser(user)?.id ?? null, p_scope: scope, p_query: clean(p.get("q"), 40), p_kind: kind,
                                             p_tag: cleanTags([p.get("tag")])[0] || "", p_sort: sort, p_offset: page * PAGE, p_limit: PAGE });
     if (!r.ok) return;
     const rows = Array.isArray(r.data) ? r.data : [];
@@ -228,7 +254,7 @@ export function createHub({ rpc, verify }) {
 
   async function get(req, res, id, user) {
     if (!idOk(id)) return reply(res, 404, { error: "That creation doesn't exist." });
-    const r = await call(res, "hub_get", { p_user: realUser(user)?.id ?? null, p_id: id });
+    const r = await call(req, res, "hub_get", { p_user: realUser(user)?.id ?? null, p_id: id });
     if (!r.ok) return;
     const c = Array.isArray(r.data) ? r.data[0] : null;
     if (!c) return reply(res, 404, { error: "That creation isn't available any more." });
@@ -239,9 +265,9 @@ export function createHub({ rpc, verify }) {
   async function thumb(req, res, id, user) {
     if (!idOk(id)) { res.writeHead(404); res.end(); return; }
     let data = null;
-    try { data = await secretCall("hub_thumb", { p_user: realUser(user)?.id ?? null, p_id: id }); } catch { /* fall through */ }
+    try { data = await invoke(req, "hub_thumb", { p_user: realUser(user)?.id ?? null, p_id: id }); } catch { /* fall through */ }
     if (typeof data !== "string" || !data) { res.writeHead(404); res.end(); return; }
-    res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=300" });
+    res.writeHead(200, { "content-type": "image/png", "cache-control": user ? "private, no-store" : "public, max-age=300" });
     res.end(Buffer.from(data, "base64"));
   }
 
@@ -261,7 +287,7 @@ export function createHub({ rpc, verify }) {
     if (!thumbOk(m.thumb)) return reply(res, 400, { error: "The picture must be a PNG under 72 KB." });
     if (m.replace !== undefined && m.replace !== null && m.replace !== "" && !idOk(m.replace)) return reply(res, 400, { error: "That creation doesn't exist." });
     lastPublish.set(me.id, Date.now());
-    const r = await call(res, "hub_publish", { p_user: me.id, p_name: clean(me.name, 40), p_kind: kind, p_title: title,
+    const r = await call(req, res, "hub_publish", { p_user: me.id, p_name: clean(me.name, 40), p_kind: kind, p_title: title,
                                                p_description: cleanLong(m.description, 600), p_tags: cleanTags(m.tags), p_payload: m.payload,
                                                p_thumb: m.thumb || "", p_meta: checked.meta, p_replace: m.replace || null });
     if (!r.ok) { lastPublish.delete(me.id); return; }
@@ -275,13 +301,13 @@ export function createHub({ rpc, verify }) {
     if (!m || m.tooBig || !idOk(m.id)) return reply(res, 400, { error: "That creation doesn't exist." });
     const body = build(me, m);
     if (typeof body === "string") return reply(res, 400, { error: body });
-    const r = await call(res, fn, body);
+    const r = await call(req, res, fn, body);
     if (r.ok) reply(res, 200, { ok: true, result: r.data });
   }
 
   async function reports(req, res, user) {
     if (rankOf(user) < 1) return reply(res, 403, { error: "Only staff can see reports." });
-    const r = await call(res, "hub_reports", { p_user: user.id });
+    const r = await call(req, res, "hub_reports", { p_user: user.id });
     if (!r.ok) return;
     reply(res, 200, { items: (Array.isArray(r.data) ? r.data : []).map((x) => ({ id: x.id, title: x.title, kind: x.kind, ownerName: x.owner_name,
       state: x.state, open: Number(x.open_reports) || 0, reasons: x.reasons || "", details: x.details || "", latest: Date.parse(x.latest) || 0 })) });
@@ -291,7 +317,7 @@ export function createHub({ rpc, verify }) {
     if (limited(req)) return reply(res, 429, { error: "Too many requests. Slow down a little." });
     if (!enabled) return reply(res, 503, { error: "Community sharing isn't set up on this server." });
     const path = url.pathname;
-    const user = await who(req);
+    const user = realUser(await who(req));
     const get_ = req.method === "GET", post = req.method === "POST";
     if (get_ && path === "/hub/list") return list(req, res, url, user);
     if (get_ && path.startsWith("/hub/get/")) return get(req, res, path.slice(9), user);
@@ -319,7 +345,7 @@ export function createHub({ rpc, verify }) {
     let url;
     try { url = new URL(req.url, "http://hub"); } catch { reply(res, 400, { error: "Bad request." }); return true; }
     serve(req, res, url).catch((e) => {
-      console.error("Community request failed:", e?.message);
+      console.error("Community request failed");
       try { reply(res, 500, { error: "Something went wrong. Try again." }); } catch { /* already answered */ }
     });
     return true;

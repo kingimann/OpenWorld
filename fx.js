@@ -92,7 +92,7 @@ export function checkSettings(kind, raw) {
     if (kind === "Roadside") Object.assign(s,{variant:index(d.variant,0,8),light:bool(d.light,true)});
     // Workshop scenery owns no inventory. Variant IDs follow WorkshopKit.Names.
     if (kind === "Workshop") Object.assign(s, {
-      variant: index(d.variant, 0, 8), finish: index(d.finish, 0, 5)
+      variant: index(d.variant, 0, 53), finish: index(d.finish, 0, 5)
     });
     if (kind === "Shelving") Object.assign(s, {
       variant: index(d.variant, 0, 9), finish: index(d.finish, 0, 5), stocked: bool(d.stocked, false)

@@ -278,6 +278,18 @@ assert(packet?.t==="fx_put" && packet.items.length===tools.length && tools.every
   const d=JSON.parse(data);
   return d.variant===i && d.finish===i%6 && d.stocked===undefined && d.inventory===undefined;
 }),"all nine workshop props replicate as scenery with saved finishes");
+for(let start=9;start<54;start+=9){
+  const group=Array.from({length:9},(_,j)=>field("fc0000"+String(start+j).padStart(3,"0"),"Workshop",
+    {variant:start+j,finish:j%6,owner:"other",notes:"private",messages:["secret"]}));
+  fx.handle(sam,{t:"fx_place",items:group});
+  const update=sent.at(-1);
+  assert(update?.t==="fx_put" && update.items.length===group.length && group.every(({id},j)=>{
+    const stored=store.get(id)?.data;
+    if(!stored || update.items.find(r=>r.id===id)?.data!==stored)return false;
+    const d=JSON.parse(stored);
+    return d.variant===start+j && d.finish===j%6 && !d.notes && !d.messages && !d.owner;
+  }),"replicated furniture and electronics "+start+" retain style only");
+}
 const tool=tools[0].id;
 const repaint={t:"fx_update",items:[field(tool,"Workshop",{variant:7,finish:5})]};
 fx.handle(ann,repaint);
@@ -287,7 +299,7 @@ const after=JSON.parse(store.get(tool).data);
 assert(after.variant===7 && after.finish===5 && sent.at(-1).items[0].data===store.get(tool).data,
   "workshop finish and model changes reach other players");
 const bounds=checkSettings("Workshop",JSON.stringify({variant:500,finish:-3})).parsed;
-assert(bounds.variant===8 && bounds.finish===0,"unknown workshop options stay in range");
+assert(bounds.variant===53 && bounds.finish===0,"unknown workshop options stay in range");
 // Simulate two live sockets plus an editor, a joining editor and a stale
 // membership. Fire patches are complete replacements, never map edits.
 {
