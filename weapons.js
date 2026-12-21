@@ -2,7 +2,7 @@
 // bars, the recurve bow and the firearms. The server decides every point of
 // damage; the game only says what it drew, when it fired and what it reached.
 //
-//   arm   {w, aim}          the weapon in hand (ODHash id, "" = none). Checked
+//   arm   {w, aim, mods, pose?}          the weapon in hand (ODHash id, "" = none). Checked
 //                           against the table below, remembered on the player
 //                           and relayed ({t:"arm", id, w, aim}). Joining
 //                           players get everyone's ({t:"arms", list}).
@@ -42,6 +42,37 @@ export function weapon(hex) {
   return typeof hex === "string" ? weaponById(hex) || weaponById(odhash.resolve(hex)?.id) : null;
 }
 
+// Cosmetic only. Rebuild a small fixed payload rather than reflecting client
+// data. Phases match StudioArsenal: ready, draw, stow, reload, unjam, swing.
+function motion(w, p) {
+  if (!w || !p || typeof p !== "object" || Array.isArray(p)) return;
+  const { phase, ms, duration, pitch, pull, arrow } = p;
+  if (![phase, ms, duration, pitch, pull].every(Number.isInteger) ||
+      phase < 1 || phase > 6 || Math.abs(pitch) > 85 || pull < 0 || pull > 100 ||
+      typeof arrow !== "boolean" || ms < 0 || ms > duration ||
+      (phase === 1 ? duration !== 0 : duration < 50 || duration > 4000)) return;
+  if ((phase === 4 && w.kind === "melee") ||
+      (phase === 5 && (w.kind === "melee" || w.kind === "bow")) ||
+      (phase === 6 && w.kind !== "melee") ||
+      (w.kind !== "bow" && (pull || arrow)) ||
+      (pull && (!arrow || phase !== 1))) return;
+  return { phase, ms, duration, pitch, pull, arrow };
+}
+
+// Advance a one-shot action for a late joiner. Never replay a finished stow.
+function snapshot(c, now) {
+  const { id: w, aim, mods, pose } = c.arm;
+  const note = { id: c.id, w, aim, mods: mods || 0 };
+  if (pose) {
+    const ms = pose.ms + Math.max(0, now - c.arm.at);
+    if (pose.phase === 1) note.pose = pose;
+    else if (ms < pose.duration) note.pose = { ...pose, ms };
+    else if (pose.phase === 3) return null;
+    else note.pose = { ...pose, phase: 1, ms: 0, duration: 0 };
+  }
+  return note;
+}
+
 export function createWeapons({ send, broadcast, ac, here, touch }) {
   const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
   const round = (v) => Math.round(v * 1000) / 1000;
@@ -57,10 +88,25 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     const mods = w && ["pistol", "rifle", "shotgun"].includes(w.kind) &&
       Number.isInteger(m.mods) && m.mods >= 0 && m.mods <= 255 ? m.mods : 0;
     const before = client.arm;
-    client.arm = w ? { id: w.id, aim, mods, at: Date.now() } : null;
+    const at = Date.now();
+    const pose = motion(w, m.pose);
+    if (before?.id === w?.id && (!w || (before.aim === aim && before.mods === mods))) {
+      if (!pose) return;
+      const prev = before.pose;
+      if (prev && Object.keys(pose).every(k => pose[k] === prev[k])) return;
+      // The Unity owner samples at 8 Hz. Permit short bursts from jitter,
+      // and never hold back a real change of weapon, sights or attachments.
+      if (at >= (client.nextPoseWindow || 0)) {
+        client.nextPoseWindow = at + 1000;
+        client.poseCount = 0;
+      }
+      if (++client.poseCount > 12) return;
+    }
+    client.arm = w ? { id: w.id, aim, mods, at, pose } : null;
     if (before?.id !== client.arm?.id) client.shot = null;
-    if (before?.id === client.arm?.id && before?.aim === client.arm?.aim && before?.mods === client.arm?.mods) return;
-    broadcast(world, { t: "arm", id: client.id, w: w ? w.id : "", aim, mods }, client);
+    const note = { t: "arm", id: client.id, w: w ? w.id : "", aim, mods };
+    if (pose) note.pose = pose;
+    broadcast(world, note, client);
   }
 
   // Fire rate: never sooner than RATE_SLACK of the interval after the last
@@ -124,12 +170,14 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
 
   // Everyone's drawn weapon for a player who just arrived.
   function entered(client, world) {
-    const list = [...world.players.values()].filter((c) => c !== client && c.arm).map((c) => ({ id: c.id, w: c.arm.id, aim: c.arm.aim, mods: c.arm.mods || 0 }));
+    const now = Date.now();
+    const list = [...world.players.values()].filter(c => c !== client && c.arm).map(c => snapshot(c, now)).filter(Boolean);
     if (list.length) send(client.ws, { t: "arms", list });
   }
 
   function left(client) {
     client.arm = null;
+    client.nextPoseWindow = client.poseCount = 0;
     client.shot = null;
     client.fire = null;
   }

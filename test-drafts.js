@@ -5,11 +5,34 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 import WebSocket from "ws";
 import { createDrafts } from "./drafts.js";
+import { sendText } from "./transfer.js";
 import { createPlaced } from "./placed.js";
+import { createBuild } from "./build.js";
+import { createVehicles } from "./vehicles.js";
+import { createPerms } from "./perms.js";
 
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); for (const p of procs) p.kill("SIGKILL"); process.exit(1); } console.log("ok  ", msg); };
 const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const procs = [];
+
+// A private editor triggers filtered delivery for everyone else. Preserve
+// negotiated transfer framing in this path, including legacy peers.
+{
+  function peer(bulk) {
+    const messages = [];
+    return { messages, ws: { client: { bulk }, readyState: 1, OPEN: 1, send: text => messages.push(text) } };
+  }
+  const editor = { ...peer(true), draft: {} }, modern = peer(true), old = peer(false), omitted = peer(true);
+  const room = { players: new Map([editor, modern, old, omitted].map((p, i) => [i, p])) };
+  const drafts = createDrafts({ sendText });
+  const obj = { t: "fx_put", items: [{ data: "large".repeat(15000) }] };
+  drafts.quiet(() => { throw Error("must filter live edits"); })(room, obj, omitted);
+  const text = JSON.stringify(obj);
+  const decoded = Buffer.concat(modern.messages.map(m => Buffer.from(m.split(":")[3], "base64"))).toString();
+  assert(modern.messages.length > 1 && decoded === text && old.messages.length === 1 && old.messages[0] === text,
+         "filtered broadcasts frame large updates only for peers who negotiated them");
+  assert(!editor.messages.length && !omitted.messages.length, "private and excluded recipients still hear no live edits");
+}
 
 // Both forms of storage can be filled live after an editor deletes an empty copy.
 {
@@ -33,6 +56,82 @@ const procs = [];
   for (const id of ["rack", "box"]) placed.setState(live, id, '{"items":[]}');
   drafts.handle(c, { t: "draft_publish" });
   assert(placed.list(live).length === 0, "the same removals can publish once the live storage is empty");
+  drafts.closed(live);
+}
+
+// Direct routing checks with the real permissions, building and vehicle modules.
+{
+  const live = { id: "home", name: "Home", owner: "owner", players: new Map(), placedLoaded: true };
+  const servers = new Map([[live.id, live]]);
+  const c = { user: "bob", id: "one", name: "Bob", room: live.id, ws: [], state: { x: 0, y: 0, z: 0 } };
+  const send = (ws, m) => ws.push(m);
+  const shared = [], broadcast = (w, m) => { if (w === live) shared.push(m); };
+  const placed = createPlaced({ send });
+  const rank = () => 0;
+  const ledger = [];
+  const ac = { spend: (...args) => { ledger.push(args); return true; }, gained: (...args) => ledger.push(args) };
+  const ctx = { servers, placed, send, rank, broadcast, ac };
+  createPerms(ctx);
+  const drafts = createDrafts(ctx);
+  const build = createBuild({ ...ctx, servers: drafts.view(servers), broadcast: drafts.quiet(broadcast) });
+  const vehicles = createVehicles(ctx);
+  function action(m) {
+    if (drafts.handle(c, m) || drafts.refuse(c, m)) return;
+    if (!drafts.run(c, () => build.handle(c, m))) vehicles.handle(c, m);
+  }
+  const grant = (...flags) => placed.meta(live, "perms", { everyone: [], users: { bob: { flags } } });
+  grant("build");
+  placed.meta(live, "build.free", false);
+  const car = { t: "veh_place", id: "b12345678", k: 0, x: 1, y: 0, z: 1 };
+  action(car);
+  const parked = JSON.stringify(placed.get(live, car.id));
+  assert(parked && shared.at(-1).t === "veh_place", "delegated builder can place a vehicle in Live");
+  shared.length = 0;
+  action({ t: "draft_on" });
+  action({ ...car, id: "b00000000" });
+  assert(c.ws.at(-1)?.t === "veh_deny" && !placed.get(live, "b00000000"), "vehicle placement cannot race draft entry");
+  await Promise.resolve();
+  for (const ask of [{ ...car, id: "b12345677" }, { ...car, t: "veh_move", x: 8 },
+                     { ...car, t: "veh_lock", on: 1 }, { ...car, t: "veh_remove" }]) {
+    c.ws.length = 0;
+    action(ask);
+    assert(c.ws.at(-1)?.t === "veh_deny" && c.ws.at(-1)?.id === ask.id && !shared.length &&
+      JSON.stringify(placed.get(live, car.id)) === parked && !placed.get(live, "b12345677"), ask.t + " does not alter or broadcast a private vehicle edit");
+  }
+  const wall = { t: "build_place", kind: "Wall", x: 1, y: 0, z: 3, mode: "create" };
+  action(wall);
+  const piece = placed.list(c.draft, "build")[0];
+  assert(piece && JSON.parse(piece.data).freePlacement && !ledger.length && !placed.get(live, piece.id),
+         "delegated Create placement stays private without charging");
+  action({ t: "build_grade", id: piece.id, grade: 1, mode: "create" });
+  assert(JSON.parse(placed.get(c.draft, piece.id).data).grade === 1 && !ledger.length, "Create upgrades use the same free path");
+  for (const t of ["build_place", "build_remove", "build_repair", "build_grade"]) {
+    action({ ...wall, id: piece.id, grade: 2, x: 2, mode: "survival", t });
+    assert(c.ws.at(-1)?.about === t && !ledger.length, t + " in a draft cannot debit or refund live supplies");
+  }
+  action({ t: "script_cash", r: 7, op: "take" });
+  assert(c.ws.at(-1)?.r === 7 && c.ws.at(-1)?.ok === false && !ledger.length, "draft cash requests cannot change a real wallet");
+  grant();
+  action({ ...wall, x: 4 });
+  assert(c.ws.at(-1)?.t === "build_error" && placed.list(c.draft, "build").length === 1, "revoked grants apply immediately to an open draft");
+  action({ t: "draft_publish" });
+  assert(c.ws.at(-1)?.error && !placed.get(live, piece.id), "publication rechecks room grants without losing the draft");
+  grant("build");
+  action({ t: "draft_publish" });
+  assert(placed.get(live, piece.id) && !ledger.length, "restoring permission allows publication");
+  placed.put(c.draft, { id: "custom", cat: "mdef", data: "custom", owner: c.user });
+  placed.put(c.draft, { id: "instance", cat: "model", kind: "custom", owner: c.user });
+  action({ t: "draft_publish" });
+  assert(c.ws.at(-1)?.error && !placed.get(live, "custom") && !placed.get(live, "instance"), "import rights are checked before publishing dependent instances");
+  action({ t: "draft_off", discard: true });
+  action({ ...wall, x: 4, mode: "survival" });
+  assert(ledger.length > 0, "survival in Live still charges supplies");
+  action({ ...car, t: "veh_move", x: 4 });
+  assert(placed.get(live, car.id).x === 4, "editing a live vehicle still works after leaving Private");
+  action({ t: "draft_on" });
+  action({ t: "draft_off" });
+  await Promise.resolve();
+  assert(!c.draft && !c.draftJoining, "a late draft entry cannot reopen a closed private session");
   drafts.closed(live);
 }
 

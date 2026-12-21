@@ -3,7 +3,7 @@
 // with cat "build"), kept across restarts in Supabase (Supabase/placed.sql)
 // when SUPABASE_SECRET is set, otherwise in memory only.
 //
-//   ready(world)          load the world's objects once (async; safe to call often)
+//   ready(world, client?) wait for a successful read, retrying temporary failures
 //   list(world, cat?)     records, optionally of one cat
 //   get(world, id)        one record
 //   put(world, rec)       add or replace a whole record (written within FLUSH_MS)
@@ -13,7 +13,7 @@
 //   virtual(prefix, cat)  ids with this prefix may be locked before they have a record
 //   snapshot(c, world)    send placed_world to one player (never the cats in
 //                         `hidden`, private records such as rented flats, cat "apt")
-//   flushAll()            write everything now (shutdown)
+//   flushAll({attempts})  wait for writes, false if any changes still need saving
 //
 // Record: { id, cat, kind, owner, ownerName, label, x, y, z, rx, ry, rz, sx, sy, sz, data, state }
 // data and state are JSON text that each module reads itself.
@@ -64,9 +64,13 @@ function loadedRecord(row) {
   return saved;
 }
 
-export function createPlaced({ secretCall, send, broadcast, gameState = ["script"], hidden = [] }) {
-  const dirty = new Map();     // world key -> { world, put: Set ids, gone: Set ids }
-  const loading = new Map();   // world key -> Promise
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export function createPlaced({ secretCall, send, broadcast, gameState = ["script"], hidden = [], wait = delay }) {
+  const dirty = new Map();     // key -> world, pending id revisions, one active save
+  const loading = new Map();   // one shared read and retry schedule per world key
+  const hellos = new WeakMap();
+  let revision = 0;
   const editors = new Map();   // cat -> (c, world, rec) => may edit
   const lockWorlds = new Set();   // worlds holding locks (swept for expired ones)
   const virtuals = [];            // [prefix, cat]: ids that may be locked before they have a record (worldedit.js "w:")
@@ -97,36 +101,92 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
              data: text(rec.data, 65536), state: isShelf(rec) ? savedShelfState(text(rec.state, STATE_MAX)) : text(rec.state, STATE_MAX) };
   }
 
-  async function ready(world) {
-    if (world.placedLoaded) return;
+  // Existing edit handlers await ready() before doing any work. Never resolve a
+  // failed read as an empty map. All waiters share the retry, including reopened
+  // rooms with the same owner and name. Announce the interruption only once.
+  function ready(world, client) {
+    if (world.placedLoaded) return Promise.resolve();
     const key = keyOf(world);
-    if (!loading.has(key)) {
-      loading.set(key, (async () => {
-        let rows = null;
-        try { rows = await secretCall?.("load_placed", { p_world: key }); }
-        catch (e) { console.error(`Placed objects for ${world.name} could not be loaded: ${e.message}`); }
-        const map = mapOf(world);
-        if (Array.isArray(rows)) {
-          for (const r of rows) {
-            if (map.has(r.id)) continue;   // placed while loading: the newer one wins
-            map.set(r.id, clean({ ...loadedRecord(r), ownerName: r.owner_name }));
-          }
-          if (rows.length) console.log(`Loaded ${rows.length} placed objects for ${world.name}`);
-        }
-        world.placedLoaded = true;
-        loading.delete(key);
-      })());
+    if (!secretCall) {
+      mapOf(world);
+      world.placedLoaded = true;
+      return Promise.resolve();
     }
-    await loading.get(key);
+    let entry = loading.get(key);
+    if (!entry) {
+      entry = { worlds: new Set(), clients: new Map(), retrying: false };
+      loading.set(key, entry);
+    }
+    entry.worlds.add(world);
+    if (client) entry.clients.set(client, { ws: client.ws, user: client.user, room: client.room });
+    if (entry.retrying) notifyRetry(entry);
+    return entry.promise ??= read(key, entry);
   }
 
-  function mark(world, id, gone) {
-    if (world.draft) return;   // a private draft (drafts.js) lives in memory only
+  function notifyRetry(entry) {
+    const note = { t: "notice", msg: "Saved objects could not be loaded. Editing is paused while the server retries." };
+    for (const w of entry.worlds) {
+      if (w.placedRetrying) continue;
+      w.placedRetrying = true;
+      for (const c of w.players?.values() ?? []) {
+        if (c.room === w.id) send?.(c.ws, note);
+        entry.clients.delete(c);
+      }
+    }
+    for (const [c, previous] of entry.clients) {
+      if (c.user === previous.user && c.ws === previous.ws && c.room === previous.room) send?.(c.ws, note);
+    }
+    entry.clients.clear();
+  }
+
+  async function read(key, entry) {
+    let backoff = 250;
+    // A room reopened while its last save is in flight must not read an old
+    // deletion back into the shared map. New writes wait until this read ends.
+    const saving = dirty.get(key)?.saving;
+    if (saving) await saving;
+    for (;;) {
+      let records;
+      try {
+        const rows = await secretCall("load_placed", { p_world: key });
+        if (!Array.isArray(rows)) throw new Error("Expected a list of saved objects");
+        records = rows.map(r => {
+          if (!r || typeof r.id !== "string" || !r.id || typeof r.cat !== "string" || !r.cat) throw new Error("Invalid saved object");
+          return clean({ ...loadedRecord(r), ownerName: r.owner_name });
+        });
+      } catch (e) {
+        if (!entry.retrying) {
+          console.error(`Placed objects for ${key} could not be loaded, retrying: ${e.message}`);
+          entry.retrying = true;
+          notifyRetry(entry);
+        }
+        await wait(backoff);
+        backoff = Math.min(10000, backoff * 2);
+        continue;
+      }
+      const pending = dirty.get(key)?.pending;
+      for (const world of entry.worlds) {
+        const map = mapOf(world);
+        for (const r of records) {
+          // Both a newer live value and a pending deletion take precedence.
+          if (!map.has(r.id) && !pending?.has(r.id)) map.set(r.id, r);
+        }
+        world.placedRetrying = false;
+        world.placedLoaded = true;
+      }
+      loading.delete(key);
+      if (records.length || entry.retrying) console.log(`Loaded ${records.length} placed objects for ${key}`);
+      return;
+    }
+  }
+
+  function mark(world, id) {
+    if (world.draft || !secretCall) return;  // private drafts and memory-only servers
     const key = keyOf(world);
-    const d = dirty.get(key) || { world, put: new Set(), gone: new Set() };
+    let d = dirty.get(key);
+    if (!d) dirty.set(key, d = { world, pending: new Map(), saving: null });
     d.world = world;
-    if (gone) { d.put.delete(id); d.gone.add(id); } else { d.gone.delete(id); d.put.add(id); }
-    dirty.set(key, d);
+    d.pending.set(id, ++revision);
   }
 
   const list = (world, cat) => [...mapOf(world).values()].filter((r) => (cat ? r.cat === cat : r.cat !== META));
@@ -136,14 +196,14 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     const r = clean(rec);
     if (!r.id || !r.cat) return null;
     mapOf(world).set(r.id, r);
-    mark(world, r.id, false);
+    mark(world, r.id);
     return r;
   }
   function setState(world, id, state) {
     const r = get(world, id);
     if (!r) return null;
     r.state = text(state, STATE_MAX);
-    mark(world, id, false);
+    mark(world, id);
     return r;
   }
   // Modules that keep data about other modules' objects (components.js) hear when one goes.
@@ -152,7 +212,7 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
   function drop(world, id) {
     if (!mapOf(world).delete(id)) return false;
     world.placedLocks?.delete(id);
-    mark(world, id, true);
+    mark(world, id);
     for (const fn of dropHooks) { try { fn(world, id); } catch (e) { console.error(`onDrop: ${e.message}`); } }
     return true;
   }
@@ -259,31 +319,80 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     broadcast(world, { t: "placed_state", id: r.id, state: r.state }, c);
   }
 
-  async function flush(key) {
-    const d = dirty.get(key);
-    if (!d) return;
-    dirty.delete(key);
-    if (!secretCall) return;
+  // A pending id always means "persist its current value, or remove it if
+  // absent". A response can acknowledge only the exact revision it sent.
+  // Failed and uncertain writes stay pending without replaying obsolete edits.
+  async function save(key, d) {
     const map = mapOf(d.world);
-    const items = [...d.put].map((id) => map.get(id)).filter(Boolean);
+    const puts = [], removes = [];
+    for (const change of d.pending) (map.has(change[0]) ? puts : removes).push(change);
     try {
-      for (let i = 0; i < items.length; i += 500) await secretCall("save_placed", { p_world: key, p_items: items.slice(i, i + 500).map(storedRecord) });
-      if (d.gone.size) await secretCall("remove_placed", { p_world: key, p_ids: [...d.gone] });
+      for (const group of [puts, removes]) {
+        for (let i = 0; i < group.length; i += 500) {
+          const batch = group.slice(i, i + 500).filter(([id, version]) => d.pending.get(id) === version);
+          if (!batch.length) continue;
+          if (group === puts) {
+            // The live state may be mutated in place while the RPC is running.
+            const items = batch.map(([id]) => storedRecord({ ...map.get(id) }));
+            const count = await secretCall("save_placed", { p_world: key, p_items: items });
+            if (typeof count === "number" && count !== items.length) throw new Error("Incomplete placed object save");
+          } else {
+            // Removing an already absent row succeeds after a lost response.
+            await secretCall("remove_placed", { p_world: key, p_ids: batch.map(([id]) => id) });
+          }
+          for (const [id, version] of batch) if (d.pending.get(id) === version) d.pending.delete(id);
+        }
+      }
     } catch (e) {
       console.error(`Placed objects for ${d.world.name} could not be saved: ${e.message}`);
-      for (const id of d.put) mark(d.world, id, false);   // try again next time
-      for (const id of d.gone) mark(d.world, id, true);
     }
   }
-  async function flushAll() { for (const key of [...dirty.keys()]) await flush(key); }
+
+  async function flush(key, attempts) {
+    // Join an earlier timer tick before deciding what still needs a write.
+    const active = dirty.get(key)?.saving;
+    if (active) await active;
+    for (let n = 0; n < attempts; n++) {
+      if (n) await wait(125 * n);
+      const d = dirty.get(key);
+      if (!d || loading.has(key)) return;
+      if (!d.saving) {
+        d.saving = save(key, d).finally(() => {
+          d.saving = null;
+          if (!d.pending.size) dirty.delete(key);
+        });
+      }
+      await d.saving;
+      if (!dirty.has(key)) return;
+    }
+  }
+
+  async function flushAll({ attempts = 1 } = {}) {
+    await Promise.all([...dirty.keys()].map(key => flush(key, attempts)));
+    return dirty.size === 0;
+  }
   const timer = setInterval(() => { flushAll(); }, FLUSH_MS);
   timer.unref?.();
 
   function handle(c, world, m) {
     switch (m.t) {
-      case "placed_hello": ready(world).then(() => { if (c.room === world.id) snapshot(c, world); }); return true;
-      case "placed_state": report(c, world, m); return true;
-      case "placed_lock": lock(c, world, m); return true;
+      case "placed_hello": {
+        // Coalesce repeated requests during an outage. A late completion must
+        // not send another session's snapshot after leaving or changing drafts.
+        const previous = hellos.get(c);
+        if (previous?.world === world && previous.ws === c.ws && previous.user === c.user) return true;
+        const hello = { world, ws: c.ws, user: c.user, draft: c.draft };
+        hellos.set(c, hello);
+        ready(world).then(() => {
+          if (hellos.get(c) !== hello) return;
+          hellos.delete(c);
+          if (c.ws === hello.ws && c.user === hello.user && c.draft === hello.draft &&
+              c.room === world.id && world.players.get(c.id) === c) snapshot(c, world);
+        });
+        return true;
+      }
+      case "placed_state": if (world.placedLoaded) report(c, world, m); return true;
+      case "placed_lock": if (world.placedLoaded) lock(c, world, m); return true;
     }
     return false;
   }

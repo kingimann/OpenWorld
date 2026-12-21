@@ -1,6 +1,5 @@
 // One validated release spends a single item. Clients predict visuals only.
 // No incoming target, endpoint, fuse or damage is ever used.
-import { itemId } from "./odhash.js";
 import { isGrenade } from "./weapon-table.js";
 
 const FRAG = 48, SMOKE = 49, CLOUD_MS = 10000;
@@ -85,16 +84,13 @@ export function createGrenades({ servers, send, broadcast, ac, here, damage, tou
     vehicleBlast?.(world, owner, falloff);
   }
 
-  function release(client, m) {
+  function release(client, m, r, id, reply) {
     const [world] = here(client);
-    const id = itemId(m);
-    const r = Number.isSafeInteger(m.r) && m.r > 0 && m.r <= 2147483647 ? m.r : 0;
-    const reply = (ok, why) => send(client.ws, { t:"grenade_result", r, id, ok, why });
     if (!world || world.players.get(client.id) !== client || !client.state || !r || !isGrenade(id))
       return reply(false, "Invalid throwable request");
     if (r <= (client.grenadeSerial || 0)) return reply(false, "Already processed");
     client.grenadeSerial = r;
-    if (client.draft || client.vehicle || (client.hp ?? 100) <= 0)
+    if (client.draft || client.draftJoining || client.vehicle || (client.hp ?? 100) <= 0)
       return reply(false, "Throw while on foot in the live world");
     const now = Date.now();
     if (now - (client.thrownAt || 0) < 550 || world.grenades?.size >= 96)

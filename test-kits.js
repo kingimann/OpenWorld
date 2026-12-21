@@ -80,7 +80,31 @@ c.vehicle = v.id;
 assert.equal(use(aid), false);
 assert.equal(use(repair), false);
 c.vehicle = null;
-assert.equal(use(aid, { hp: 100, amount: 200 }), true);
+const firstAidOp = c.id + ":" + "a".repeat(32);
+assert.equal(use(aid, { hp: 100, amount: 200, op: firstAidOp }), true);
+const firstAid = { t: "kit_use", r: serial, id: aid, h: wireOf(aid), op: firstAidOp };
+// Simulate a dropped result. Queries, duplicate delivery and a new connection
+// for the same player must retrieve the original receipt without a second heal.
+for (const client of [c, { ...c, id: "next", kitSerial: 0 }]) {
+  for (const t of ["supply_status", "kit_use"]) {
+    play.handle(client, { ...firstAid, t });
+    assert.deepEqual(replies.pop(), { t: "kit_result", ok: true, r: firstAid.r, id: aid,
+      op: firstAidOp, why: "Applied first aid", hp: 82 });
+  }
+}
+assert.equal(events.filter(m => m.t === "hp" && m.hp === 82).length, 1);
+for (const request of [
+  { ...firstAid, op: c.id + ":" + "b".repeat(32) },
+  { ...firstAid, id: repair, h: wireOf(repair) },
+  { ...firstAid, r: firstAid.r + 1 }
+]) {
+  play.handle(c, { ...request, t: "supply_status" });
+  assert.equal(replies.pop().t, "supply_unknown");
+}
+play.handle({ ...c, user: "someone-else" }, { ...firstAid, t: "supply_status" });
+assert.equal(replies.pop().t, "supply_unknown");
+play.handle({ ...c, id: "next", kitSerial: 0 }, { ...firstAid, op: c.id + ":" + "c".repeat(32) });
+assert.equal(replies.pop().t, "supply_unknown", "an expired action cannot execute on another socket");
 assert.equal(c.hp, 82);
 // Simulate a disconnect before the next save from Unity arrives.
 await play.saveAll();
@@ -90,7 +114,16 @@ assert.equal(persisted.hp, 82);
 assert.ok(events.some((m) => m.t === "hp" && m.hp === 82));
 assert.equal(ac.ownsKit(c, aid), false);
 ac.loadedPack(c, { 51: 1 });
-assert.equal(use(aid), false, "cooldown");
+const refused = c.id + ":" + "d".repeat(32);
+assert.equal(use(aid, { op: refused }), false, "cooldown");
+const denied = { t: "supply_status", id: aid, h: wireOf(aid), r: serial, op: refused };
+c.kitAt = 0;
+play.handle(c, denied);
+assert.equal(replies.pop().ok, false, "an interrupted denial is still a denial after the cooldown ends");
+assert.equal(ac.supplyCount(c, aid), 1);
+play.handle(c, firstAid);
+assert.equal(replies.pop().ok, true, "a prior success remains a success after another action");
+assert.equal(ac.supplyCount(c, aid), 1);
 c.kitAt = 0;
 assert.equal(use(aid, { r: serial - 1 }), false, "stale request");
 assert.equal(use(aid), true);
@@ -104,7 +137,11 @@ for (const change of [{ e: 1 }, { seats: ["other"] }, { x: 20 }, { vx: 4 }, { hp
   assert.equal(ac.ownsKit(c, repair), true);
   Object.assign(v, before);
 }
-assert.equal(use(repair), true);
+const repairOp = c.id + ":" + "e".repeat(32);
+assert.equal(use(repair, { op: repairOp }), true);
+play.handle(c, { t: "kit_use", r: serial, id: repair, h: wireOf(repair), vehicle: v.id, op: repairOp });
+assert.equal(replies.pop().ok, true);
+assert.equal(events.filter(m => m.t === "veh_state" && m.kit === 1).length, 1);
 assert.equal(v.hp, 100);
 assert.equal(v.fu, 10);
 assert.equal(v.dents.length, 0);

@@ -11,8 +11,8 @@ const set = (c, more = {}) => JSON.stringify({ v: 1, tag: "", layer: "", c, ...m
 const tags = cleanTags({ tags: ["Coin"], layers: [{ name: "Ghosts", players: false, mask: 1 }] });
 
 // ---- the schema is the game's ----
-const game = new URL("../Assets/Studio/Resources/CompSchema.json", import.meta.url);
-if (existsSync(game)) assert(JSON.stringify(JSON.parse(readFileSync(game, "utf8"))) === JSON.stringify(SCHEMA), "components-schema.json matches the game's CompSchema.json");
+const game = process.env.UNITY_COMP_SCHEMA || new URL("../Assets/Studio/Resources/CompSchema.json", import.meta.url);
+if (process.env.UNITY_COMP_SCHEMA || existsSync(game)) assert(JSON.stringify(JSON.parse(readFileSync(game, "utf8"))) === JSON.stringify(SCHEMA), "components-schema.json matches the game's CompSchema.json");
 assert(Object.keys(COMP_NODES).every((k) => NODE_TYPES[k]), "component script nodes are known to scripts.js");
 
 // ---- checkSet ----
@@ -29,6 +29,27 @@ r = checkSet(set([comp("Rigidbody", { mass: "99999", gravity: "maybe", detection
 const rb = r.set.c[0], light = r.set.c[1];
 const val = (e, k) => e.v[e.k.indexOf(k)];
 assert(val(rb, "mass") === "500" && val(rb, "gravity") === "true" && val(rb, "detection") === "Discrete", "numbers are clamped, bools and choices fall back");
+{
+  assert(val(rb, "interpolation") === "Interpolate" && val(rb, "freezePositionY") === "false", "existing bodies retain interpolation and unrestricted axes");
+  const axes = ["X", "Y", "Z"].flatMap(a => ["freezePosition" + a, "freezeRotation" + a]);
+  const options = Object.fromEntries(axes.map(key => [key, "true"]));
+  const advanced = checkSet(set([comp("Rigidbody", { ...options, detection: "Speculative", interpolation: "Extrapolate", kinematic: "true" }),
+    comp("BoxCollider", { contactOffset: "-1" }), comp("SphereCollider", { contactOffset: "3" }),
+    comp("CapsuleCollider", { contactOffset: "0.024" }), comp("MeshCollider")]), "model", tags);
+  assert(!advanced.error && axes.every(key => val(advanced.set.c[0], key) === "true"), "all six body constraints survive validation");
+  assert(val(advanced.set.c[0], "detection") === "Speculative" && val(advanced.set.c[0], "interpolation") === "Extrapolate", "kinematic speculative collision and extrapolation are accepted");
+  assert(advanced.set.c.slice(1).map(e => val(e, "contactOffset")).join(",") === "0.001,0.1,0.024,0.01", "collider contact margins are bounded and defaulted");
+  const links = Array.from({length:8}, (_, i) => comp("Connection", {
+    event: "Button pressed", target: "t0000000" + i, action: "Toggle door"
+  }, i < 7));
+  assert(checkSet(set(links), "model", tags).data === set(links), "eight button connections round-trip in order with independent targets and enabled states");
+  assert(checkSet(set([...links, links[0]]), "model", tags).error, "a ninth connection is refused");
+  const targetId = "t".repeat(96);
+  const cleaned = checkSet(set([comp("Connection", { event: "Button pressed", target: "<>" + targetId + "x", action: "Toggle door" })]), "script", tags);
+  assert(val(cleaned.set.c[0], "target") === targetId, "connection target IDs are cleaned and limited to 96 characters");
+  assert(checkSet(set([comp("Connection", { event: "Unknown", action: "Unknown" })]), "script", tags).error,
+    "unsupported events cannot be silently turned into button presses");
+}
 assert(val(light, "color") === "#FFE2B8" && val(light, "intensity") === "1.5" && val(light, "offset") === "1,2,0", "colours, NaN and vectors are cleaned");
 r = checkSet(set([comp("Pickup", { prompt: "<script>alert(1)</script>\u0007Take" })]), "ui", tags);
 assert(!val(r.set.c[0], "prompt").includes("<"), "text is cleaned");
@@ -189,3 +210,30 @@ placed.drop(world, "t00000001");
 assert(!store.has("c:t00000001") && last("comp_gone")?.id === "t00000001", "an object's components go with it");
 
 console.log("all component checks passed");
+
+// Cross-project parity and server-side validation of visual connections.
+assert(SCHEMA.types.length === 21 && SCHEMA.types.some(x => x.type === "Connection"), "the editor's Connection type is supported");
+const sourceId = "t00000091", doorId = "t00000092";
+store.set(sourceId, {id:sourceId, cat:"script", kind:"Block", owner:"sam", x:0,y:0,z:0});
+store.set(doorId, {id:doorId, cat:"script", kind:"Door", owner:"sam", x:1,y:0,z:0});
+const link = (action, target=doorId, event="Button pressed") => comp("Connection", {event,target,action});
+const connect = (...entries) => {
+  sam.compRate = {};
+  comps.handle(sam, {t:"comp_set", id:sourceId,data:set([comp("Interactable"), ...entries])});
+};
+connect(link("Open door"));
+const savedLink = store.get("c:"+sourceId)?.data;
+assert(savedLink?.includes(doorId) && savedLink.includes("Open door"), "valid same-owner button connection saved");
+for (const links of [[link("Play sound")], [link("Toggle door","absent")], [link("Close door", doorId,"Collision")],
+                     [link("Invalid")], [link("Toggle door"),link("Toggle door")]]) {
+  connect(...links);
+  assert(told("sam")?.t==="comp_error" && store.get("c:"+sourceId).data===savedLink,"unsupported connection refused without destroying saved link");
+}
+store.get(doorId).owner = "ann";
+connect(link("Close door"));
+assert(told("sam")?.t==="comp_error" && store.get("c:"+sourceId).data===savedLink,"cross-owner link refused");
+
+const rigid = checkSet(set([comp("Rigidbody",{interpolation:"Extrapolate",freezeRotationX:"true",detection:"Speculative"}),comp("BoxCollider",{contactOffset:"0.037"})]),"script",tags);
+const kept = (part,key,value)=>part.v[part.k.indexOf(key)]===value;
+assert(kept(rigid.set.c[0],"interpolation","Extrapolate") && kept(rigid.set.c[0],"freezeRotationX","true") &&
+  kept(rigid.set.c[0],"detection","Speculative") && kept(rigid.set.c[1],"contactOffset","0.037"),"motion constraints and collider contact offset survive a save");

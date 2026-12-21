@@ -99,6 +99,12 @@ export function checkSet(raw, cat, tags) {
       family.set(def.family, (family.get(def.family) || 0) + 1);
       if (family.get(def.family) > (LIMITS[def.family + "s"] ?? 99)) return { error: `At most ${LIMITS[def.family + "s"]} ${def.family}s.` };
     }
+    if (e.t === "Connection") {
+      const fields = Array.isArray(e.k) ? e.k : [], values = Array.isArray(e.v) ? e.v : [];
+      if (values[fields.indexOf("event")] !== "Button pressed") return { error: "Only button presses can drive online connections." };
+      const action = values[fields.indexOf("action")];
+      if (!def.fields.find(f => f.key === "action").options.includes(action)) return { error: "Choose a supported connection action." };
+    }
     const keys = Array.isArray(e.k) ? e.k : [], vals = Array.isArray(e.v) ? e.v : [];
     const k = [], v = [];
     for (const f of def.fields) {
@@ -311,6 +317,34 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
     send(c.ws, { t: "comp_live", tags: JSON.stringify(tagsOf(world)), auth, by, hpIds, hp, hpMax, hpWait, takenIds, takenWait });
   }
 
+  function linksError(world, source, set) {
+    const seen = new Set();
+    for (const link of set?.c || []) {
+      if (link.t !== "Connection" || !link.on) continue;
+      const target = placed.get(world, valueOf(link, "target"));
+      if (!source.owner || !target || !TARGET_CATS.has(target.cat) || target.owner !== source.owner)
+        return "Choose a target belonging to the same owner.";
+      const action = valueOf(link, "action");
+      const components = source.id === target.id ? set : setOf(world, target.id);
+      const has = kind => components && on(components, kind);
+      const builtIn = (cat, kind) => target.cat === cat && target.kind === kind;
+      let ok = false;
+      switch (action) {
+        case "Toggle door": case "Open door": case "Close door": ok = builtIn("script", "Door"); break;
+        case "Toggle light": case "Turn light on": case "Turn light off":
+          ok = builtIn("script", "Lamp") || builtIn("fx", "Light") || has("Light"); break;
+        case "Toggle mover": case "Start mover": case "Stop mover": ok = has("Mover"); break;
+        case "Toggle particles": case "Play particles": case "Stop particles": ok = builtIn("fx", "Emitter") || has("Particles"); break;
+        case "Play sound": case "Stop sound": ok = has("AudioSource"); break;
+      }
+      if (!ok) return "The selected object does not support that action.";
+      const key = target.id + "/" + action;
+      if (seen.has(key)) return "This connection already exists.";
+      seen.add(key);
+    }
+    return "";
+  }
+
   function set(c, m) {
     const world = worldOf(c);
     if (!world) return;
@@ -323,6 +357,8 @@ export function createComponents({ servers, send, broadcast, rank, ac, placed })
     if (!allowed(c, "set", 4, 10)) return error(c, "Slow down a little.");
     const checked = checkSet(m.data, r.cat, tagsOf(world));
     if (checked.error) return error(c, checked.error);
+    const invalidLink = linksError(world, r, checked.set);
+    if (invalidLink) return error(c, invalidLink);
     // World budgets, counting every other object's set.
     const total = costOf(checked.set);
     for (const x of placed.list(world, CAT)) {

@@ -65,7 +65,7 @@ export function payloadOf(rec) {
 // The id every content kind uses: a letter and 16 hex of the SHA-256 of its bytes.
 export const idMatches = (rec, buf) => !!buf && rec.id.slice(1) === crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16);
 
-export function createContent({ servers, send, rank, placed, finish, mayView = null, loadingOf = null, secret = crypto.randomBytes(32) }) {
+export function createContent({ servers, send, rank, placed, finish, mayView = null, loadingOf = null, secret = crypto.randomBytes(32), loadTimeout = 12000 }) {
   const worldOf = (id) => (typeof id === "string" ? servers.get(id) : null) || null;
   // Loading pictures are kept in pieces (loading.js); everything else is one record.
   const bytesOf = (world, rec) => (rec?.cat === "ldef" ? pictureBytes(placed, world, rec) : payloadOf(rec));
@@ -116,16 +116,43 @@ export function createContent({ servers, send, rank, placed, finish, mayView = n
     return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want));
   }
 
+  // Unity gives the initial join 15 seconds. An outage must neither leave a
+  // late join queued forever nor let a partial world appear ready. The store
+  // continues retrying after this particular player stops waiting.
+  async function waitForWorld(world, client) {
+    if (world.placedLoaded) return true;
+    if (world.placedRetrying) return false;
+    let timer;
+    try {
+      return await Promise.race([
+        placed.ready(world, client).then(() => true),
+        new Promise(resolve => { timer = setTimeout(resolve, loadTimeout, false); timer.unref?.(); })
+      ]);
+    } catch (e) {
+      console.error(`content: ${e?.message || e}`);
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const active = (c, p) => c.ws === p.ws && c.ws.readyState === c.ws.OPEN &&
+    c.user === p.user && c.authed !== false && !c.replaced;
+
   // ---- The join gate ----
   // Called by enter() once every check has passed. True = the join waits for
   // the download (the caller returns as if it went fine).
   function hold(c, world, m) {
     if (!c.cv || !world) return false;
-    const pending = { world: world.id, m: { ...(m || {}) }, at: Date.now() };
+    const pending = { world: world.id, target: world, ws: c.ws, user: c.user, room: c.room, m: { ...(m || {}) }, at: Date.now() };
     c.contentPending = pending;
-    placed.ready(world).then(() => {
-      if (c.contentPending !== pending || c.ws.readyState !== c.ws.OPEN) return;
-      if (!servers.has(world.id)) { c.contentPending = null; return send(c.ws, { t: "join_failed", server: world.id, msg: "That server is no longer running." }); }
+    waitForWorld(world, c).then(loaded => {
+      if (c.contentPending !== pending) return;
+      if (!active(c, pending) || c.room !== pending.room) { c.contentPending = null; return; }
+      if (!loaded || worldOf(world.id) !== world) {
+        c.contentPending = null;
+        return send(c.ws, { t: "join_failed", server: world.id,
+          msg: loaded ? "That server is no longer running." : "Saved objects are still loading. Try joining again shortly." });
+      }
       const { items, bytes, loading } = manifest(world);
       const custom = loading && isCustom(loading);   // a custom loading screen shows even with nothing to download
       if (!items.length && !custom) { c.contentPending = null; c.contentHave = null; return finish(c, world, pending.m); }
@@ -137,10 +164,11 @@ export function createContent({ servers, send, rank, placed, finish, mayView = n
   }
   function ready(c, m) {
     const p = c.contentPending;
-    if (!p || (m.server && m.server !== p.world)) return;
+    if (!p?.ids || (m.server && m.server !== p.world)) return;   // no ready before the manifest
     c.contentPending = null;
+    if (!active(c, p) || c.room !== p.room) return;
     const world = worldOf(p.world);
-    if (!world) return send(c.ws, { t: "join_failed", server: p.world, msg: "That server is no longer running." });
+    if (world !== p.target) return send(c.ws, { t: "join_failed", server: p.world, msg: "That server is no longer running." });
     if (Date.now() - p.at > PENDING_MS) return send(c.ws, { t: "join_failed", server: p.world, msg: "The download took too long. Try joining again." });
     c.contentHave = p.ids || null;   // placed_world leaves these bytes out (placed.js)
     finish(c, world, p.m);
@@ -196,16 +224,18 @@ export function createContent({ servers, send, rank, placed, finish, mayView = n
     const keys = [...new Set(m.keys.filter((k) => typeof k === "string" && k.length > 2 && k.length <= 120))].slice(0, SUBS_MAX);
     const byKey = new Map();
     for (const w of servers.values()) byKey.set(placed.keyOf(w), w);
+    const session = { ws: c.ws, user: c.user };
     const waits = keys.map(async (key) => {
       const world = byKey.get(key);
       if (!world) return { key, online: false };
       if (mayView && !mayView(c, world)) return { key, server: world.id, name: world.name, online: true, allowed: false };
-      await placed.ready(world);
+      if (!await waitForWorld(world) || worldOf(world.id) !== world || !active(c, session)) return { key, online: false };
+      if (mayView && !mayView(c, world)) return { key, server: world.id, name: world.name, online: true, allowed: false };
       const { items, bytes } = manifest(world);
       return { key, server: world.id, name: world.name, online: true, allowed: true, items, bytes,
                path: `/content/${encodeURIComponent(world.id)}/`, token: items.length ? tokenFor(c, world) : "" };
     });
-    Promise.all(waits).then((items) => { if (c.ws.readyState === c.ws.OPEN) send(c.ws, { t: "content_subs", items }); },
+    Promise.all(waits).then((items) => { if (active(c, session)) send(c.ws, { t: "content_subs", items }); },
                            (e) => console.error(`content subs: ${e?.message || e}`));
   }
 
