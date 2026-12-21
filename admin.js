@@ -28,7 +28,7 @@
 // to ADMIN_HOST, default 127.0.0.1: reach it with an SSH tunnel).
 import os from "node:os";
 import crypto from "node:crypto";
-import { SETTINGS, settings, saveSettings, logsAfter, DATA_DIR } from "./dedicated.js";
+import { SETTINGS, settings, saveSettings, logsAfter, DATA_DIR, validWorldItems } from "./dedicated.js";
 import { STYLES, LOADING_LIMITS, pictureBytes } from "./loading.js";
 import { DROP_MODES, MIN_MINUTES, MAX_MINUTES, defaultDrops, dropsText } from "./drops.js";
 
@@ -264,10 +264,12 @@ export function createAdmin(ctx) {
     return { ok: true, msg: "Saved.", restart: status().restart };
   }
 
+  const unsaved = { ok: false, error: "Some world changes are still waiting to be saved. Please retry." };
+
   async function saveNow() {
     await play.saveAll?.().catch(() => {});
     await progress.saveAll?.().catch(() => {});
-    await placed.flushAll();
+    if (!await placed.flushAll({ attempts: 3 })) return unsaved;
     console.log("Dashboard: saved everything");
     return { ok: true, msg: "Saved." };
   }
@@ -275,7 +277,7 @@ export function createAdmin(ctx) {
   async function backup(world) {
     if (!world) return null;
     await placed.ready(world);
-    await placed.flushAll();
+    if (!await placed.flushAll({ attempts: 3 })) return unsaved;
     const key = placed.keyOf(world);
     const items = local ? local.backup(key).items : null;
     return { game: "OpenWorld", kind: "world-backup", v: 1, server: world.name, key, saved: new Date().toISOString(),
@@ -288,9 +290,9 @@ export function createAdmin(ctx) {
     const world = worldOf(m.server);
     if (!world) return { ok: false, error: "No world is running." };
     if (!local) return { ok: false, error: "Restore works on servers that save to files (no SUPABASE_SECRET)." };
-    if (!Array.isArray(m.items) || m.items.length > 50_000) return { ok: false, error: "That isn't a world backup." };
+    if (!validWorldItems(m.items) || m.items.length > 50_000) return { ok: false, error: "That isn't a world backup." };
     for (const c of [...world.players.values()]) leaveServer(c, "The server is loading a saved world. Join again in a moment.", "closed");
-    await placed.flushAll();
+    if (!await placed.flushAll({ attempts: 3 })) return unsaved;
     const n = await local.restore(placed.keyOf(world), m.items);
     world.placed?.clear();
     world.placedLoaded = false;
@@ -357,6 +359,7 @@ export function createAdmin(ctx) {
       case "GET bans": return json(res, 200, await bans(worldOf(query.get("server"))));
       case "GET backup": {
         const b = await backup(worldOf(query.get("server")));
+        if (b === unsaved) return json(res, 503, unsaved);
         if (!b) return json(res, 404, { error: "No world is running." });
         const file = `openworld-${(b.server || "world").replace(/[^A-Za-z0-9_-]+/g, "-")}-${b.saved.slice(0, 10)}.json`;
         return json(res, 200, b, { "content-disposition": `attachment; filename="${file}"` });
@@ -370,7 +373,10 @@ export function createAdmin(ctx) {
         loading.reset(world);
         return json(res, 200, { ok: true, msg: "Back to the game's own loading screen." });
       }
-      case "POST save": return json(res, 200, await saveNow());
+      case "POST save": {
+        const saved = await saveNow();
+        return json(res, saved.ok ? 200 : 503, saved);
+      }
       case "POST stop":   // save, then stop for good (the tray app quits too; systemd leaves it stopped)
         console.log("Dashboard: stopping");
         json(res, 200, { ok: true, msg: "Stopping." });
@@ -397,7 +403,7 @@ export function createAdmin(ctx) {
       case "POST loading/drop": out = await loadingDrop(m); break;
       default: return json(res, 404, { error: "Unknown call." });
     }
-    json(res, out.ok ? 200 : 400, out);
+    json(res, out.ok ? 200 : out === unsaved ? 503 : 400, out);
   }
 
   async function login(req, res) {

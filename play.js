@@ -97,6 +97,12 @@ function cleanItem(raw, depth = 0) {
   const h = odhash.wireOf(id);
   const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, id === CASH ? CASH_STACK : 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
   if (isKit(id)) item.a = 1;
+  // Match InventoryModel.HasCondition for online items, including bag contents.
+  // Older games omit wear. Conditioned tools and weapons never stack.
+  if (id === 7 || id === 8 || id === 10 || id === 40 || (id >= 21 && id <= 27) || (id >= 53 && id <= 64)) {
+    item.a = 1;
+    if (Number.isInteger(raw.wear) && raw.wear > 0) item.wear = Math.min(raw.wear, 10000);
+  }
   if (depth === 0 && Array.isArray(raw.inner) && raw.inner.length) {
     item.inner = raw.inner.slice(0, 40).map((i) => cleanItem(i, 1)).filter(Boolean);
   }
@@ -162,7 +168,7 @@ export function createPlay(ctx) {
     // Saved ground items may still be loading: they include the starting items, so don't seed twice.
     const canSeed = !w.seeded && !(policy(world).mode === "save" && !world.placedLoaded);
     send(client.ws, {
-      t: "world", kits: true, grenades: true, pvp: !!world.pvp, seed: canSeed, drops: policy(world).mode, dropMinutes: policy(world).minutes,
+      t: "world", kits: true, grenades: true, supplyOps: true, pvp: !!world.pvp, seed: canSeed, drops: policy(world).mode, dropMinutes: policy(world).minutes,
       items: [...w.items.values()],
       chests: [...w.chests.entries()].map(([c, v]) => ({ c, rev: v.rev, items: v.items })),
       bags: [...w.bags.values()].map(bagNote),
@@ -474,16 +480,55 @@ export function createPlay(ctx) {
 
   const containsSupply = (i) => isSupply(i.id) || i.inner?.some((child) => isSupply(child.id));
 
-  // Requests are serialized by the client's ordered socket. Neither the
-  // amount restored nor the price of the action comes from its payload.
-  function useKit(client, m) {
-    const [world] = here(client);
+  // Modern clients send a socket id and a fresh Guid for each use. Keep a
+  // bounded receipt cache per server so a query can recover a lost reply, even
+  // across reconnects. A new socket can query old actions but never run them.
+  const receipts = new Map();
+  function supplyAction(client, m) {
     const id = odhash.itemId(m);
     const r = int(m.r, 1, 2147483647, 0);
-    const reply = (ok, why) => send(client.ws, { t: "kit_result", r, id, ok, why, hp: client.hp ?? 100 });
+    const status = m.t === "supply_status";
+    const kit = m.t === "kit_use" || (status && isKit(id));
+    const t = kit ? "kit_result" : "grenade_result";
+    const op = m.op;
+    let key;
+    if (status || op != null && op !== "") {
+      if (typeof op !== "string" || !/^[a-zA-Z0-9_-]{1,40}:[0-9a-f]{32}$/.test(op) || !client.user) return;
+      const now = Date.now();
+      key = client.user + ":" + op;
+      while (receipts.size) {
+        const oldest = receipts.keys().next().value;
+        if (receipts.get(oldest).expires > now) break;
+        receipts.delete(oldest);
+      }
+      const known = receipts.get(key)?.result;
+      if (known && known.t === t && known.id === id && known.r === r)
+        return send(client.ws, known);
+      // Missing receipts can mean a restart or an expired entry. Never treat
+      // that as proof the original request was declined or repeat its effects.
+      if (known || status || !op.startsWith(client.id + ":") || !r || !isSupply(id))
+        return send(client.ws, { t: "supply_unknown", op });
+    }
+    const reply = (ok, why) => {
+      const result = { t, r, id, ok, why };
+      if (kit) result.hp = client.hp ?? 100;
+      if (key) {
+        result.op = op;
+        if (receipts.size >= 8192) receipts.delete(receipts.keys().next().value);
+        receipts.set(key, { result, expires: Date.now() + 300000 });
+      }
+      send(client.ws, result);
+    };
+    if (kit) return useKit(client, m, r, id, reply);
+    return grenades.release(client, m, r, id, reply);
+  }
+
+  function useKit(client, m, r, id, reply) {
+    const [world] = here(client);
     if (!world || !client.state || !r || !isKit(id)) return reply(false, "Invalid kit request");
     if (r <= (client.kitSerial || 0)) return reply(false, "Already processed");
     client.kitSerial = r;
+    if (client.draft || client.draftJoining) return reply(false, "Use kits in the live world");
     if (client.vehicle || (client.hp ?? 100) <= 0) return reply(false, "Use kits while on foot");
     const now = Date.now();
     if (now - (client.kitAt || 0) < 600) return reply(false, "Wait a moment before using another kit");
@@ -523,7 +568,7 @@ export function createPlay(ctx) {
     // The owner chose to destroy dropped items: it left the pack (ledger charged above) and is gone.
     if (!seeding && policy(world).mode === "destroy") return send(client.ws, { t: "item_destroyed", ref: int(m.ref, 0, 1e9, 0) });
     const n = "i" + (nextItem++).toString(36);
-    const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.inner ? { inner: item.inner } : {}), ...pos, ry: round(num(m.ry, 360)) };
+    const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.wear ? { wear: item.wear } : {}), ...(item.inner ? { inner: item.inner } : {}), ...pos, ry: round(num(m.ry, 360)) };
     addGround(world, w, placed);
     broadcast(world, { t: "item", item: placed, by: client.id, ref: int(m.ref, 0, 1e9, 0) });
   }
@@ -536,7 +581,7 @@ export function createPlay(ctx) {
     const p = store();
     if (!p || policy(world).mode !== "save") return;
     p.put(world, { id: recId(item.n), cat: DROP_CAT, kind: String(item.id), x: item.x, y: item.y, z: item.z, ry: item.ry,
-                   data: JSON.stringify({ n: item.n, id: item.id, h: item.h, a: item.a, inner: item.inner }) });
+                   data: JSON.stringify({ n: item.n, id: item.id, h: item.h, a: item.a, wear: item.wear, inner: item.inner }) });
   }
   function forget(world, n) {
     const p = store();
@@ -572,7 +617,7 @@ export function createPlay(ctx) {
       const item = d && cleanItem(d);
       const n = typeof d?.n === "string" && /^i[0-9a-z]{1,16}$/.test(d.n) ? d.n : null;
       if (!item || !n || w.items.has(n)) { if (!item || !n) p.drop(world, r.id); continue; }
-      const back = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.inner ? { inner: item.inner } : {}),
+      const back = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.wear ? { wear: item.wear } : {}), ...(item.inner ? { inner: item.inner } : {}),
                      x: round(num(r.x, 5000)), y: round(num(r.y, 5000)), z: round(num(r.z, 5000)), ry: round(num(r.ry, 360)) };
       w.items.set(n, back);
       w.at.set(n, Date.now());
@@ -804,20 +849,73 @@ export function createPlay(ctx) {
 
   // ---------------- Saved progress ----------------
 
+  // Serialize writes for each account, including the old socket's final flush.
+  // A rapid reconnect must not read a stale pack while that flush is pending.
+  const playerWrites = new Map();
+  let failedDisconnects = 0;
+
+  async function playerRpc(token, fn, body) {
+    try {
+      // A successful load can return JSON null (new player), and a successful
+      // save returns void. Only a status-aware response can distinguish errors.
+      if (ctx.playerRpc) return await ctx.playerRpc(token, fn, body);
+      const data = await rest(token, "rpc/" + fn, body);
+      return data == null ? { error: true } : { data }; // legacy adapters fail closed
+    } catch {
+      return { error: true };
+    }
+  }
+
+  function loadFailed(client) {
+    client.playerLoad = "failed";
+    const msg = "Could not load your saved player. Please sign in again. Your existing save is protected.";
+    send(client.ws, { t: "saved", user: client.user, failed: true, msg });
+    send(client.ws, { t: "error", msg }); // older games only understand the login error
+    client.ws.close?.(4003, "Player load failed");
+    return false;
+  }
+
   async function signedIn(client) {
-    if (client.guest || !client.token || String(client.token).startsWith("guest:")) { shop.signedIn(client, null); needs.signedIn(client, null); return send(client.ws, { t: "saved", data: null }); }   // guests start fresh
-    const data = await rest(client.token, "rpc/load_player_state", {});
-    if (client.ws.readyState !== client.ws.OPEN) return;
-    const saved = data && typeof data === "object" ? data : null;
-    if (saved) { ac.loadedPack(client, packCounts(saved)); ctx.loaded?.(client, saved); }   // quests.js: rewards already paid
-    // The loaded save is the starting point until the game sends its own: the
-    // purse is the server's (cash drops, pickups, bank, shops), so a change to it
-    // is written even if the game never saves. Otherwise cash put in a bank or
-    // dropped for someone else came back with the old purse at the next sign-in.
-    if (!client.save) client.save = saved ? { ...saved } : {};
-    shop.signedIn(client, saved);   // the coin purse (shop.js)
-    needs.signedIn(client, saved);   // hunger and thirst (needs.js)
-    send(client.ws, { t: "saved", data: saved });
+    if (client.playerLoad === "ready") return client.playerOwner === client.user;
+    if (client.playerLoad === "pending") return false;
+    const user = client.user;
+    client.playerOwner = user;
+    client.playerLoad = "pending";
+    const current = () => client.user === user && client.ws.readyState === client.ws.OPEN &&
+      !client.replaced && (!byUser.has(user) || byUser.get(user) === client);
+    const guest = client.guest || String(client.token).startsWith("guest:");
+    let saved = null;
+    if (!guest) {
+      if (!client.token) return loadFailed(client);
+      const prior = playerWrites.get(user);
+      if (prior && !await prior) return current() ? loadFailed(client) : false;
+      if (!current()) return false;
+      const reply = await playerRpc(client.token, "load_player_state", {});
+      if (!current()) return false;
+      saved = reply?.data;
+      if (reply?.error || (saved !== null && !validPlayerSave(saved))) return loadFailed(client);
+      if (saved) {
+        // The ledger accepts chunks below 1000. A stackable ammo type can
+        // legitimately fill several thousand rounds across carried grids.
+        for (const [id, total] of Object.entries(packCounts(saved))) {
+          for (let left = total; left > 0; left -= 999) ac.loadedPack(client, { [id]: Math.min(999, left) });
+        }
+        ctx.loaded?.(client, saved);
+      }
+    }
+    if (!current()) return false;
+    client.save = saved ? { ...saved } : {}; // purse and supply changes may precede the first pack update
+    client.saveDirty = false;
+    shop.signedIn(client, saved);
+    needs.signedIn(client, saved);
+    client.playerLoad = "ready";
+    send(client.ws, { t: "saved", user, data: saved, fresh: saved?.ids == null && saved?.hi == null });
+    return true;
+  }
+
+  function canSave(client) {
+    return !client.guest && client.token && !String(client.token).startsWith("guest:") &&
+      ((!ctx.playerRpc && client.playerLoad === undefined) || (client.playerLoad === "ready" && client.playerOwner === client.user));
   }
 
   // A disconnect can race the client acknowledgement. Keep server-owned
@@ -849,10 +947,15 @@ export function createPlay(ctx) {
   }
 
   function keep(client, m) {
-    if (!m.data || typeof m.data !== "object") return;
+    if (!canSave(client) || (m.user != null && m.user !== client.user)) return;
+    if (!validPlayerSave(m.data)) return ac.malformed(client, "invalid pack in a save");
     const raw = JSON.stringify(m.data);
     if (raw.length > 12_000) return;
-    if (!savedHashesKnown(m.data)) return ac.malformed(client, "unknown item id in a save");
+    // Old clients can send a vitals-only update. Never let that erase an existing inventory.
+    if (m.data.ids == null && m.data.hi == null && client.save) {
+      for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded", "v"]) delete m.data[key];
+      m.data = { ...client.save, ...m.data };
+    }
     if (!ac.allowsPack(client, packCounts(m.data))) return;
     stampSupplies(client, m.data);
     shop.stamp(client, m.data);   // the server's purse, whatever the game sent (shop.js)
@@ -864,7 +967,7 @@ export function createPlay(ctx) {
   // Item totals in a saved pack: { id: count }. Worn clothes count once each.
   function packCounts(data) {
     const counts = {};
-    const add = (id, n) => { if (Number.isInteger(id) && id > 0 && id <= 64 && Number.isInteger(n) && n > 0) counts[id] = (counts[id] || 0) + Math.min(n, 999); };
+    const add = (id, n) => { if (Number.isInteger(id) && id > 0 && id <= 64 && Number.isInteger(n) && n > 0) counts[id] = (counts[id] || 0) + n; };
     const hashed = (list, max) => (odhash.current() && Array.isArray(list) && list.length ? list.slice(0, max).map(odhash.savedItem) : null);
     const ids = hashed(data?.hi, 200) ?? (Array.isArray(data?.ids) ? data.ids.slice(0, 200) : []);
     const amounts = Array.isArray(data?.amounts) ? data.amounts : [];
@@ -873,33 +976,85 @@ export function createPlay(ctx) {
     return counts;
   }
 
-  // Every hash in a save must be a known networked item (aliases count).
-  function savedHashesKnown(data) {
-    if (!odhash.current()) return true;
-    for (const key of ["hi", "hw"]) {
-      const list = data[key];
-      if (list === undefined || list === null) continue;
-      if (!Array.isArray(list) || list.length > 200) return false;
-      if (list.some((h) => !odhash.savedItem(h))) return false;
+  // Refuse partial packs instead of treating a malformed response as an empty
+  // account. Legacy integer IDs, hash-only packs and wallet-only saves are valid.
+  function validPlayerSave(data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+    for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded"]) {
+      const a = data[key];
+      if (a == null) continue;
+      if (!Array.isArray(a) || a.length > (key === "hw" || key === "worn" ? 8 : 200)) return false;
+    }
+    if (odhash.current() && [data.hi, data.hw].some(list => list?.some(h => !odhash.savedItem(h)))) return false;
+    const ids = odhash.current() && data.hi?.length ? data.hi.map(odhash.savedItem) : data.ids ?? [];
+    const worn = odhash.current() && data.hw?.length ? data.hw.map(odhash.savedItem) : data.worn ?? [];
+    if ((data.amounts?.length ?? 0) !== ids.length || ids.some(id => !odhash.itemId({ id })) ||
+        worn.some(id => !Number.isInteger(id) || id < 11 || id > 15)) return false;
+    if (data.amounts?.some(n => !Number.isInteger(n) || n <= 0)) return false;
+    if (data.itemLoaded?.some(n => !Number.isInteger(n) || n < 0 || n > 999)) return false;
+    let conditioned = 0;
+    for (const [key, n] of Object.entries(packCounts(data))) {
+      const id = +key;
+      if (n > 16384) return false;
+      if ([7, 8, 10, 40].includes(id) || (id >= 21 && id <= 27) || id >= 53) conditioned += n;
+    }
+    if (conditioned > 199) return false;
+    return true;
+  }
+
+  async function flushPlayer(client) {
+    if (!canSave(client) || !client.saveDirty || !client.save) return true;
+    stampSupplies(client, client.save);
+    needs.stamp(client, client.save);
+    client.saveDirty = false;
+    const result = await playerRpc(client.token, "save_player_state", { state: structuredClone(client.save) });
+    // A newer pack may have arrived during the request. Never clear its dirty flag.
+    if (!result || result.error || !("data" in result)) {
+      client.saveDirty = true;
+      return false;
     }
     return true;
   }
 
-  async function save(client) {
-    if (client.guest || !client.saveDirty || !client.save || !client.token || String(client.token).startsWith("guest:")) return;
-    client.saveDirty = false;
-    stampSupplies(client, client.save);
-    needs.stamp(client, client.save);   // hunger and thirst may have dropped since the game saved (needs.js)
-    const ok = await rest(client.token, "rpc/save_player_state", { state: client.save });
-    if (ok === null) client.saveDirty = true;   // try again later (for example before the SQL ran)
+  function save(client, final = false) {
+    const user = client.user;
+    const prior = playerWrites.get(user);
+    if (!canSave(client) || (!client.saveDirty && !prior)) return Promise.resolve(true);
+    const write = (async () => {
+      if (prior) await prior;
+      if (await flushPlayer(client)) return true;
+      return final && await flushPlayer(client); // one bounded retry on disconnect
+    })().catch(() => { client.saveDirty = true; return false; });
+    playerWrites.set(user, write);
+    write.then(ok => {
+      if (!ok && final) {
+        failedDisconnects++;
+        console.warn("[players] Final save failed after retry on disconnect.");
+      }
+      if (playerWrites.get(user) === write) playerWrites.delete(user);
+    });
+    return write;
   }
 
   function offline(client) {
-    save(client).catch(() => {});
+    return save(client, true);
   }
 
   async function saveAll() {
-    await Promise.all([...byUser.values()].map((c) => save(c).catch(() => {})));
+    // goOffline removes the socket from byUser as soon as it queues the final
+    // save. Drain the per-account tails, including any added during this wait.
+    for (const c of byUser.values()) if (c.saveDirty) save(c);
+    let ok = true;
+    while (playerWrites.size) {
+      const results = await Promise.all([...playerWrites.values()]);
+      if (results.includes(false)) ok = false;
+    }
+    if (!ok) console.warn("[players] One or more player saves failed during flush.");
+    // A failed final write can finish between removal from byUser and shutdown.
+    // Surface it once even if there are no more pending writes to await.
+    const complete = ok && failedDisconnects === 0;
+    failedDisconnects = 0;
+    return complete;
   }
 
   // ---------------- Timers ----------------
@@ -973,8 +1128,9 @@ export function createPlay(ctx) {
       case "staff_give": return give(client, m);
       case "staff_heal": return staffHeal(client, m);
       case "ping": return ping(client, m);
-      case "grenade_throw": return grenades.release(client, m);
-      case "kit_use": return useKit(client, m);
+      case "grenade_throw":
+      case "kit_use":
+      case "supply_status": return supplyAction(client, m);
       case "drop": return drop(client, m);
       case "take": return take(client, m);
       case "chest": return chest(client, m);

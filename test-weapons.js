@@ -4,6 +4,8 @@
 // ground items (odhash.js ids 17-27).
 import { spawn } from "node:child_process";
 import WebSocket from "ws";
+import { strict as checkPose } from "node:assert";
+import { createWeapons } from "./weapons.js";
 import { generate, itemId } from "./odhash.js";
 import { WEAPONS, weaponById, isItem } from "./weapon-table.js";
 const extra = WEAPONS.filter(w => w.legacy >= 53);
@@ -15,6 +17,51 @@ function assertCatalog() {
         itemId({ id: w.legacy + 1, h: w.id }) || w.ammo < 18 || w.ammo > 20) throw Error("catalog mismatch " + w.name);
   }
   if (![48,49].every(isItem) || [16,46,47,50,53.5,65].some(isItem)) throw Error("unexpected inventory id");
+}
+
+// Snapshot timing, compatibility and cosmetic bounds without real-time sleeps.
+{
+  const actor = { id: "a" }, world = { players: new Map([["a", actor]]) }, out = [];
+  const emit = (_, note) => out.push(note);
+  const api = createWeapons({ here: () => [world], send: emit, broadcast: emit });
+  const draw = (kind, pose) => api.handle(actor, { t: "arm", w: WEAPONS.find(w => w.kind === kind).id, pose });
+  const pose = { phase: 2, ms: 90, duration: 470, pitch: -36, pull: 0, arrow: false };
+  draw("rifle");
+  checkPose.ok(!("pose" in out.pop()));
+  const shot = actor.shot = { left: 1 };
+  draw("rifle", { ...pose, junk: "ignored" });
+  checkPose.deepEqual(out.pop().pose, pose);
+  checkPose.equal(actor.shot, shot);
+  draw("rifle", pose);
+  for (const bad of [{ pitch: 86 }, { pull: 1 }, { arrow: true }, { duration: 4001 }, { phase: 6 },
+                     { phase: 4.5 }, { ms: -1 }, { ms: 500 }, { ms: "5" }, { pitch: NaN }, { phase: 0 }])
+    draw("rifle", { ...pose, ...bad });
+  checkPose.equal(out.length, 0);
+  draw("rifle", { ...pose, phase: 5, duration: 880 });
+  checkPose.equal(out.pop().pose.phase, 5);
+  actor.arm.at -= 1000;
+  api.entered({}, world);
+  checkPose.equal(out.pop().list[0].pose.phase, 1);
+  draw("rifle", { ...pose, phase: 3 });
+  out.pop();
+  actor.arm.at -= 500;
+  api.entered({}, world);
+  checkPose.equal(out.length, 0);
+  draw("melee", { ...pose, phase: 6, duration: 860 });
+  checkPose.equal(out.pop().pose.phase, 6);
+  draw("bow", { ...pose, phase: 1, duration: 0, ms: 0, arrow: true, pull: 71 });
+  checkPose.equal(out.pop().pose.pull, 71);
+  draw("bow", { ...pose, phase: 5 });
+  draw("bow", { ...pose, phase: 1, duration: 0, ms: 0, pull: 100 });
+  checkPose.equal(out.length, 0);
+  actor.nextPoseWindow = Date.now() + 5000;
+  actor.poseCount = 0;
+  for (let i = 0; i < 20; ++i) draw("bow", { ...pose, pitch: i });
+  checkPose.equal(out.length, 12);
+  api.handle(actor, { t: "arm", w: "" });
+  checkPose.equal(out.pop().w, "");
+  api.left(actor);
+  checkPose.equal(actor.arm, null);
 }
 
 const procs = [];
@@ -78,11 +125,21 @@ ann.say({ t: "arm", w: PISTOL, aim: true, mods: 132 });
 assert((await ben.next(m => m.t === "arm")).mods === 132, "attachment-only change reaches a second player");
 ann.say({ t: "arm", w: PISTOL, aim: false, mods: 132 });
 await ben.next((m) => m.t === "arm" && m.aim === false);
+const reload = { phase: 4, ms: 104, duration: 1450, pitch: -14, pull: 0, arrow: false };
+ann.say({ t: "arm", w: PISTOL, aim: false, mods: 132, pose: reload });
+const exchange = await ben.next(m => m.t === "arm");
+assert(exchange.pose?.phase === 4 && exchange.pose.pitch === -14 && exchange.mods === 132, "reload and pitch reach a peer without losing attachments");
 const cal = await guest("Cal");
 cal.say({ t: "join", server: room.server.id });
 await cal.next((m) => m.t === "welcome");
 const arms = await cal.next((m) => m.t === "arms");
 assert(arms.list.length === 1 && arms.list[0].id === annId && arms.list[0].w === PISTOL && arms.list[0].mods === 132, "a player who arrives is told what everyone has drawn");
+
+const late = arms.list[0].pose;
+assert(late?.pitch === -14 && (late.phase === 1 || (late.phase === 4 && late.ms >= reload.ms)),
+  "the joining peer receives current reload progress or ready after timeout");
+ann.say({ t: "arm", w: PISTOL, aim: false, mods: 132, pose: { ...reload, phase: 1, ms: 0, duration: 0 } });
+await ben.next(m => m.t === "arm" && m.pose?.phase === 1);
 
 // ---- Shots and fire rate ----
 const shoot = (c, w, dx = 1) => c.say({ t: "shot", w, x: at.x, y: at.y + 1.4, z: at.z, dx, dy: 0, dz: 0, seed: 31951, cone: 2.75 });

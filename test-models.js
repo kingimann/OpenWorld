@@ -65,6 +65,34 @@ assert(sent.at(-1)?.thing.sx === 1000 && sent.at(-1).thing.sy === 12.25 && sent.
 models.handle(builder, { t: "model_update", ...pose, sx: 32, sz: 1001 });
 const resized = store.get(pose.id);
 assert(resized.sx === 32 && resized.sy === 12.25 && resized.sz === 1000 && sent.at(-1).thing.sz === 1000, "model edits keep untouched axes and limit new ones");
+// A builder may use StudioPrimitives in a fresh room. A custom mesh named
+// "Cube" still needs permission, even if the client claims the stock id.
+{
+  const stock = "m1AQRDdWJlAcfCuEAAAAEEQ3ViZQAIAAYAAPwAAAD8AAQAAAD8APwACAD8AAQACAD8APwAAAAEAAQAAAAEAPwACAAEAAQACAAEBAAAAQAFAAQAAAQCAAYABwADAAAEAAACAAMAAQAABAQABQAHAAYAAAQAAAQABgACAAAEAQADAAcABQAA";
+  const modified = Buffer.from(stock.slice(2), "base64");
+  modified[modified[1] + 3] ^= 1; // change the first material's red byte
+  const altered = again(modified);
+  assert(checkModel(altered).name === "Cube", "the altered fixture is a valid Cube model");
+  const { createPlaced } = await import("./placed.js");
+  const room = { id: "fresh", placedLoaded: true, owner: "owner" };
+  const store = createPlaced({});
+  const answer = [];
+  let allow = false;
+  const api = createModels({ servers: new Map([[room.id, room]]), placed: store, rank: () => 0,
+    send: (_, m) => answer.push(m), broadcast: (_, m) => answer.push(m), mayImport: () => allow });
+  const c = { user: "builder", room: room.id };
+  function add(id, part) {
+    api.handle(c, { t: "model_upload", up: "u0000000001", i: 0, n: 1, part });
+    api.handle(c, { t: "model_place", id, up: "u0000000001", def: defIdOf(stock), label: "Cube", x: 1, y: 0, z: 1 });
+  }
+  add("m12345678", stock);
+  assert(store.get(room, "m12345678")?.kind === defIdOf(stock), "stock cube needs build only on first placement");
+  add("m12345679", altered);
+  assert(!store.get(room, "m12345679") && !store.get(room, defIdOf(altered)) && answer.at(-1)?.t === "model_error", "a changed stock asset requires import permission");
+  allow = true;
+  add("m12345680", altered);
+  assert(store.get(room, "m12345680")?.kind === defIdOf(altered), "an authorized import still works");
+}
 console.log("models: all checks passed");
 
 // Simulate both the original SQL 100x clamp and a migrated database.

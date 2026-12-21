@@ -156,6 +156,17 @@ assert((await oli.next((m) => m.t === "world")).drops === "save", "DROP_MODE=sav
 const os0 = ow.spawn || { x: 0, y: 0, z: 0 };
 oli.say({ t: "drop", ref: 1, id: 4, a: 2, x: os0.x + 1, y: os0.y, z: os0.z });
 const oItem = (await oli.next((m) => m.t === "item")).item;
+const worn = { t: "drop", ref: 2, id: 53, a: 3, wear: 7312, x: os0.x, y: os0.y, z: os0.z };
+oli.say(worn);
+const firearm = (await oli.next(m => m.t === "item" && m.ref === 2)).item;
+assert(firearm.a === 1 && firearm.wear === 7312, "a dropped firearm keeps its condition and cannot stack");
+const tools = [7, 8, 10, 40, 21, 27, 53, 64].map((id, x) => ({ id, a: 2, wear: x ? 1000 + x : 12000, x }));
+oli.say({ ...worn, ref: 3, id: 15, a: 1, inner: [...tools, { id: 4, a: 2, wear: 90 }, { id: 22, wear: -5 }, { id: 23, wear: 1.5 }] });
+const backpack = (await oli.next(m => m.t === "item" && m.ref === 3)).item;
+assert(!backpack.wear && tools.every((t, i) => backpack.inner[i].a === 1 && backpack.inner[i].wear === Math.min(10000, t.wear)),
+       "tools and weapon families retain bounded wear inside bags");
+assert(backpack.inner[tools.length].a === 2 && backpack.inner.slice(tools.length).every(i => i.wear === undefined),
+       "stackable goods and invalid wear remain unchanged");
 await pause(600);   // written to the store (PLACED_FLUSH_MS)
 off.kill("SIGTERM");
 await off.exited;
@@ -167,6 +178,8 @@ oli2.say({ t: "join", server: "yard" });
 await oli2.next((m) => m.t === "welcome");
 const oBack = await oli2.next((m) => m.t === "world");
 assert(oBack.items.some((i) => i.n === oItem.n && i.id === 4 && i.a === 2), "save: an official server's dropped items are still there after a restart");
+assert(oBack.items.some(i => i.n === firearm.n && i.a === 1 && i.wear === 7312), "dropped weapon condition survives a server restart");
+assert(JSON.stringify(oBack.items.find(i => i.n === backpack.n)?.inner) === JSON.stringify(backpack.inner), "conditioned bag contents survive a server restart");
 assert(oBack.seed === false, "save: an official server doesn't seed its starting items again on top of the restored ones");
 supa.close();
 

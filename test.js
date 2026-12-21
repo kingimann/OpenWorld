@@ -56,8 +56,14 @@ const mock = http.createServer(async (req, res) => {
   if (req.url.startsWith("/manifest.json")) return reply(200, { game: "OpenWorld", build: 9, minBuild: 7, version: "1.0.9", files: [] });
   let raw = ""; for await (const chunk of req) raw += chunk;
   const body = raw ? JSON.parse(raw) : {};
+  if (req.headers.authorization === "Bearer test-secret" && req.headers.apikey === "test-secret") {
+    if (req.url === "/rest/v1/rpc/load_placed") return reply(200, []);
+    if (req.url === "/rest/v1/rpc/save_placed") return reply(200, body.p_items.length);
+    if (req.url === "/rest/v1/rpc/remove_placed") return reply(200, body.p_ids.length);
+  }
   const who = tokens[(req.headers.authorization || "").replace("Bearer ", "")];
   if (!who) return reply(401, { msg: "bad token" });
+  if (req.url === "/rest/v1/rpc/load_player_state" || req.url === "/rest/v1/rpc/save_player_state") return reply(200, null);
   const tokenUsed = (req.headers.authorization || "").replace("Bearer ", "");
   if (req.url === "/auth/v1/user" && anonTokens.has(tokenUsed)) return reply(200, { id: who, email: "", is_anonymous: true, user_metadata: { name: guestNames[tokenUsed], guest: true } });
   if (req.url === "/auth/v1/user") return reply(200, { id: who, email: names[who].toLowerCase() + "@x.com", is_anonymous: false, user_metadata: { username: "meta" } });
@@ -86,6 +92,7 @@ const SUPA = `http://127.0.0.1:${mock.address().port}`;
 
 const PORT = 18080 + Math.floor(Math.random() * 1000);
 const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT), ALLOW_GUESTS: "1", SUPABASE_URL: SUPA, SUPABASE_KEY: "test-key", SUPABASE_SECRET: "test-secret", PARTY_LIMIT: "3", REJOIN_GRACE_MS: "1500" }, stdio: ["ignore", "pipe", "inherit"] });
+process.on("exit", () => proc.kill());
 await new Promise((ok) => proc.stdout.on("data", (d) => { if (String(d).includes("Listening")) ok(); }));
 
 const url = `ws://127.0.0.1:${PORT}/ws`;
@@ -97,7 +104,7 @@ function client(first, to = url) {
   ws.on("open", () => ws.send(JSON.stringify(first)));
   const next = (pred, ms = 3000) => new Promise((ok, no) => {
     const i = inbox.findIndex(pred); if (i >= 0) return ok(inbox.splice(i, 1)[0]);
-    waiters.push({ pred, ok }); setTimeout(() => no(new Error("timeout waiting")), ms);
+    waiters.push({ pred, ok }); setTimeout(() => no(new Error("timeout waiting for "+pred.toString())), ms);
   });
   const say = (m) => ws.send(JSON.stringify(m));
   const drain = (t) => { for (let i = inbox.length - 1; i >= 0; i--) if (!t || inbox[i].t === t) inbox.splice(i, 1); };
@@ -121,7 +128,7 @@ b.say({ t: "s", x: 5.123456, y: 0, z: 6, vx: 1, vz: 0, h: 45, yw: 40, mx: 0, my:
 const s = await a.next((m) => m.t === "s");
 assert(s.id === wb.id && s.x === 5.123 && s.f === 5 && s.r === 4, "state relayed with id, rounding and flags");
 
-b.say({ t: "s", x: 1e9, y: "bad", z: NaN, f: 9999, r: 77, o: 9 });
+b.say({ t: "s", x: 1e9, y: "bad", z: NaN, f: 9999, r: 77, o: 999 });
 const s2 = await a.next((m) => m.t === "s");
 assert(s2.x === 5000 && s2.y === 0 && s2.f === 0 && s2.r === -1 && s2.o === 2, "bad values clamped");
 
@@ -510,7 +517,7 @@ const respawnedAt = r1.entity;
 tia.ws.close();
 const away = await sam.next((m) => m.t === "away");
 assert(away.netId === 2, "a dropped player is marked away, not removed at once");
-const tia2 = client({ t: "hello", token: "tok-tia", room: "spawnyard" });
+const tia2 = client({ t: "hello", bulk: 1, token: "tok-tia", room: "spawnyard" });
 const wt2 = await tia2.next((m) => m.t === "welcome");
 const back2 = await sam.next((m) => m.t === "spawn" && m.reason === "rejoin");
 assert(wt2.yourNetId === 2 && back2.entity.netId === 2 && wt2.spawn.x === respawnedAt.x && wt2.spawn.z === respawnedAt.z, "rejoining within the grace keeps the netId and the place");
@@ -520,7 +527,7 @@ assert(wu.yourNetId === 3 && wu.snapshot.length === 2, "netIds are never reused"
 uma.ws.close();
 const goneUma = await sam.next((m) => m.t === "despawn" && m.netId === 3, 5000);
 assert(goneUma.reason === "disconnected", "after the grace a dropped player despawns as disconnected");
-const sam2 = client({ t: "hello", token: "tok-sam-2", room: "spawnyard" });
+const sam2 = client({ t: "hello", bulk: 1, token: "tok-sam-2", room: "spawnyard" });
 const ws2 = await sam2.next((m) => m.t === "welcome");
 const replaced = await tia2.next((m) => m.t === "despawn" && m.netId === 1);
 assert(replaced.reason === "replaced" && ws2.yourNetId === 4, "signing in again replaces the old entity");
@@ -534,7 +541,51 @@ const wt3 = await tia2.next((m) => m.t === "welcome" && m.server?.id === own.ser
 sam2.say({ t: "kick", id: wt3.id });
 const kickedTia = await sam2.next((m) => m.t === "despawn" && m.netId === wt3.yourNetId);
 assert(kickedTia.reason === "kicked" && own.yourNetId === 1, "a removed player despawns as kicked, and each server counts its own netIds");
-for (const x of [sam2, tia2]) x.ws.close();
+// Two real sockets and one observer. A consumed invite retains its place
+// until the reconnect grace expires, even if another invited user tries first.
+await tia2.next(m=>m.t==="bulk_ready");
+tia2.say({t:"create",name:"Build together",access:"invite",max:2,o:387});
+const testRoom = await tia2.next(m=>m.t==="welcome" && m.server.name==="Build together");
+const testId = testRoom.server.id;
+tia2.say({t:"server_invite",to:ID.sam});
+await sam2.next(m=>m.t==="server_invite" && m.server===testId);
+const mixed = 1000 + 387*228*132 + 227*132 + 131;
+sam2.say({t:"join",server:testId,o:mixed});
+const invited = await sam2.next(m=>m.t==="welcome" && m.server.id===testId);
+assert(invited.snapshot[0].o===387 && (await tia2.next(m=>m.t==="spawn"&&m.entity?.o===mixed)).entity.user===ID.sam,"late join and mixed outfits");
+const doc = JSON.stringify({v:1,name:"Grid",mode:"Screen",elements:Array.from({length:24},(_,i)=>({
+  kind:"Text",name:"Title"+i,id:i+1,text:"a".repeat(110),options:"x".repeat(570),w:160,h:40
+}))});
+const wire = Buffer.from(JSON.stringify({t:"ui_place",id:"uabac0001",data:doc,...testRoom.spawn}));
+assert(wire.length>16384, "sample exceeds single frame");
+for(let p=0;p<wire.length;p+=12000) tia2.ws.send("~1:"+p+":"+wire.length+":"+wire.toString("base64",p,p+12000));
+const response = await tia2.next(m=>m.t==="ui_doc"||m.t==="ui_error"||m.t==="notice"&&m.msg.includes("upload"));
+assert(response.t==="ui_doc",response.msg || "large UI placement");
+const echoed = await sam2.next(m=>m.t==="ui_doc"&&m.doc.id===response.doc.id);
+assert(echoed.doc.data===response.doc.data&&JSON.parse(echoed.doc.data).elements.length===24,"large edit reaches another client intact");
+const outsider = client({t:"hello",token:"guest:Visitor"});
+const otherId = (await outsider.next(m=>m.t==="lobby")).user;
+tia2.say({t:"server_invite",to:otherId});
+await outsider.next(m=>m.t==="server_invite");
+sam2.ws.close();
+await tia2.next(m=>m.t==="away" && m.netId===invited.yourNetId);
+outsider.say({t:"join",server:testId});
+assert((await outsider.next(m=>m.t==="join_failed")).msg.includes("full"),"temporary disconnect reserves capacity");
+const backGuest = client({t:"hello",token:"tok-sam-2"});
+await backGuest.next(m=>m.t==="lobby");
+backGuest.say({t:"join",server:testId});
+const again = await backGuest.next(m=>m.t==="welcome"||m.t==="join_failed");
+assert(again.t==="welcome" && again.yourNetId===invited.yourNetId,"invite-only room reconnects after consuming the invite");
+const fast = client({t:"hello",token:"tok-sam-2"});
+await fast.next(m=>m.t==="lobby");
+fast.say({t:"join",server:testId});
+const fastReturn=await fast.next(m=>m.t==="welcome"||m.t==="join_failed");
+assert(fastReturn.t==="welcome" && fastReturn.yourNetId===invited.yourNetId,"fast reconnect before old socket close retains invite and entity");
+tia2.ws.send("~1:0:"+wire.length+":"+wire.toString("base64",0,12000));
+tia2.say({t:"leave_server"});
+await fast.next(m=>m.t==="despawn" && m.netId===testRoom.yourNetId);
+assert(true,"leave after an abandoned partial edit is handled");
+for (const x of [tia2,fast,backGuest,outsider]) x.ws.close();
 
 // ---- Guest play (Supabase anonymous sign-in) ----
 const vic = client({ t: "hello", token: "tok-vic" });

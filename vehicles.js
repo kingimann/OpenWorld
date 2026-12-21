@@ -582,6 +582,13 @@ export function createVehicles(ctx) {
   // Returns true when the message was a vehicle message. A knock-down (hp 0)
   // also frees the seat, but the hp message still goes on to play.js.
   function handle(client, m) {
+    // Vehicle placement belongs to the shared simulation, outside draft routing.
+    // Reject before stateOf/keep or any optimistic placement could become public.
+    if ((client.draft || client.draftJoining) &&
+        (m.t === "veh_place" || m.t === "veh_move" || m.t === "veh_remove" || m.t === "veh_lock")) {
+      deny(client, idOf(m), "Switch Create mode to Live to edit vehicles.");
+      return true;
+    }
     switch (m.t) {
       case "veh_key": enter(client, m, true); return true;
       case "veh_enter": enter(client, m); return true;

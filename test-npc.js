@@ -111,7 +111,7 @@ assert(up.id === "wild/deer", "a down NPC gets back up after NPC_RESPAWN_SECONDS
 await pause(500);
 ben.say({ t: "arm", w: "18d6904e45d13b94" });   // the machete, drawn
 await pause(100);
-ben.say({ t: "npc_hit", id: "wild/boar", k: 10, w: "18d6904e45d13b94", max: 100 });   // machete
+ben.say({ t: "npc_hit", id: "wild/boar", k: 10, w: "18d6904e45d13b94", max: 100, x: B.x, y: B.y, z: B.z });   // machete
 const mh = await ann.next((m) => m.t === "npc_hp" && m.id === "wild/boar");
 assert(mh.hp === 70 && mh.k === 10, "a machete takes 30 off an NPC");
 ben.say({ t: "npc_hit", id: "wild/boar", k: 10, w: "18d6904e45d13b94" });
@@ -144,9 +144,19 @@ ben.say({ t: "respawn" });
 await ann.next((m) => m.t === "hp" && m.id === bw.id && m.hp === 100, 8000);   // the respawn waits out the death time (play.js DEAD_MS)
 
 // ---- The owner leaving, and the join snapshot ----
+// Quiet owners have already returned their NPCs to route, without needing a claim.
+await ben.next(m => m.t === "npc_release" && m.id === "town/guard:1", 6000);
+await ben.next(m => m.t === "npc_release" && m.id === "camp/bandit", 6000);
+for (const [id, p] of [["town/guard:1", A], ["camp/bandit", B]]) {
+  ann.say({ t: "npc_claim", id, x: p.x, y: p.y, z: p.z });
+  await ben.next(m => m.t === "npc_own" && m.id === id && m.owner === aw.id);
+}
+ann.say({ t: "npc_state", id: "camp/bandit", x: B.x, y: B.y, z: B.z, ph: 8.75 });
+await ben.next(m => m.t === "npc_state" && m.id === "camp/bandit");
 ann.say({ t: "leave_server" });
-const gone = await ben.next((m) => m.t === "npc_release");
-const gone2 = await ben.next((m) => m.t === "npc_release");
+const gone = await ben.next((m) => m.t === "npc_release" && m.id === "town/guard:1");
+const gone2 = await ben.next((m) => m.t === "npc_release" && m.id === "camp/bandit");
+assert(gone2.ph === 8.75, "an owner leaving preserves the latest approach to the route");
 assert([gone.id, gone2.id].sort().join() === "camp/bandit,town/guard:1" && gone.ph !== undefined, "an owner leaving hands its NPCs back to their routes");
 const cal = await guest("Cal");
 cal.say({ t: "join", server: aw.server.id });
@@ -206,7 +216,24 @@ await drive(5, 10);
 cal.say({ ...run, npc: run.npc, x: origin.x + 4 });
 assert(await ben.none(impact, 150), "a stale owned NPC must receive fresh movement before another contact");
 
-for (const c of [ann, ben, cal]) c.ws.close();
+// Abrupt disconnect also releases control. Re-claiming an owned NPC cannot
+// move it, and no reporter can strike after its position expires.
+const runner = "town/runner";
+cal.say({ t: "npc_claim", id: runner, ...origin });
+await ben.next(m => m.t === "npc_own" && m.id === runner);
+cal.say({ t: "npc_claim", id: runner, ...origin, x: origin.x + 200 });
+cal.say({ t: "npc_state", id: runner, ...origin, ph: 14.25 });
+await ben.next(m => m.t === "npc_state" && m.id === runner);
+cal.ws.terminate();
+const released = await ben.next(m => m.t === "npc_release" && m.id === runner);
+assert(released.ph === 14.25, "disconnected owner leaves the accepted position and route phase intact");
+await pause(5100);
+ben.say({ t: "npc_hit", id: runner, k: 0 });
+ben.say({ t: "npc_hit", id: runner, k: 0, ...origin, x: origin.x + 300 });
+assert(await ben.none(m => m.t === "npc_hp" && m.id === runner), "stale targets require plausible contact positions");
+ben.say({ t: "npc_hit", id: runner, k: 0, x: B.x, y: B.y, z: B.z });
+assert((await ben.next(m => m.t === "npc_hp" && m.id === runner)).hp === 92, "nearby contact resumes a stale NPC without changing its health history");
+for (const c of [ann, ben]) c.ws.close();
 proc.kill("SIGKILL");
 console.log("All NPC checks passed");
 process.exit(0);

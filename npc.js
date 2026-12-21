@@ -36,6 +36,9 @@ const round = (v) => Math.round(v * 1000) / 1000;
 const text = (raw, max) => String(raw ?? "").replace(/[\u0000-\u001f\u007f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const npcId = (raw) => (typeof raw === "string" && raw.length <= 48 && ID.test(raw) ? raw : null);
+const validPos = (m) => [m.x, m.y, m.z].every(n => Number.isFinite(n) && Math.abs(n) <= 5000);
+const recent = (rec, now) => rec?.seenAt && now - rec.seenAt < SEEN_MS;
+const reachable = (rec, p, now) => !rec?.seenAt || dist(rec, p) <= NPC_SPEED * (now - rec.seenAt) / 1000 + 1.5;
 const pos = (m) => ({ x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)), h: round(num(m.h, 100000)) });
 
 export function createNpcs(ctx) {
@@ -78,10 +81,25 @@ export function createNpcs(ctx) {
     broadcast(world, { t: "npc_own", id: rec.id, owner: client.id });
   }
 
+  // The latest route phase lets all observers resume the same walk if the
+  // driver disconnects or stops sending reports without explicitly releasing.
+  function giveBack(world, rec, except = null) {
+    rec.owner = null;
+    rec.touchAt = Date.now();
+    broadcast(world, { t: "npc_release", id: rec.id, ph: rec.ph }, except);
+  }
+
+  function expireOwner(world, rec, now) {
+    if (rec?.owner && (!world.players.has(rec.owner) || now - Math.max(rec.seenAt, rec.ownedAt) > OWNER_SILENT_MS))
+      giveBack(world, rec);
+  }
+
   // ---------------- Joining and leaving ----------------
 
   function entered(client, world) {
-    const list = [...npcsOf(world).values()].map((r) => ({ id: r.id, hp: r.hp, max: r.max, down: r.down, owner: r.owner, ph: r.ph, x: r.x, y: r.y, z: r.z, h: r.h }));
+    const now = Date.now();
+    for (const rec of npcsOf(world).values()) expireOwner(world, rec, now);
+    const list = [...world.npcs.values()].map((r) => ({ id: r.id, seen: !!r.seenAt, hp: r.hp, max: r.max, down: r.down, owner: r.owner, ph: r.ph, x: r.x, y: r.y, z: r.z, h: r.h }));
     send(client.ws, { t: "npcs", now: Date.now(), list });
   }
 
@@ -89,8 +107,7 @@ export function createNpcs(ctx) {
   function left(client, world) {
     if (!world.npcs) return;
     for (const r of world.npcs.values()) if (r.owner === client.id) {
-      r.owner = null;
-      broadcast(world, { t: "npc_release", id: r.id, ph: r.ph }, client);
+      giveBack(world, r, client);
     }
   }
 
@@ -107,13 +124,14 @@ export function createNpcs(ctx) {
     if (!world) return;
     const now = Date.now();
     let rec = npcs.get(id);
-    const owner = rec?.owner ? world.players.get(rec.owner) : null;
-    const free = !rec || !rec.owner || !owner || rec.owner === client.id || now - Math.max(rec.seenAt, rec.ownedAt) > OWNER_SILENT_MS;
-    if (rec?.down || !free) return send(client.ws, { t: "npc_own", id, owner: rec?.owner ?? null });
+    expireOwner(world, rec, now);
+    if (rec?.owner === client.id) return send(client.ws, { t: "npc_own", id, owner: client.id });
+    if (rec?.down || rec?.owner || !validPos(m) || !reachable(rec, m, now)) return send(client.ws, { t: "npc_own", id, owner: rec?.owner ?? null });
     rec = rec || create(npcs, id, m.max);
     if (!rec) return send(client.ws, { t: "npc_own", id, owner: null });
     rec.touchAt = now;
-    if (Number.isFinite(m.x) && Number.isFinite(m.y) && Number.isFinite(m.z)) { Object.assign(rec, pos(m)); rec.seenAt = now; }
+    Object.assign(rec, pos(m));
+    rec.seenAt = now;
     setOwner(world, rec, client);
   }
 
@@ -122,14 +140,16 @@ export function createNpcs(ctx) {
   function state(client, m) {
     const [world, npcs, id] = find(client, m);
     const rec = world && npcs.get(id);
-    if (!rec || rec.owner !== client.id || rec.down) return;
     const now = Date.now();
+    expireOwner(world, rec, now);
+    if (!rec || rec.owner !== client.id || rec.down || !validPos(m)) return;
     client.npcTokens = Math.min(STATES_PER_SECOND, (client.npcTokens ?? STATES_PER_SECOND) + (now - (client.npcAt || now)) / 1000 * STATES_PER_SECOND);
     client.npcAt = now;
     if (client.npcTokens < 1) return;
     client.npcTokens -= 1;
     const next = pos(m);
-    if (rec.seenAt && dist(rec, next) > NPC_SPEED * (now - rec.seenAt) / 1000 + 1.5) return;
+    if (!reachable(rec, next, now)) return;
+    if (Number.isFinite(m.ph)) rec.ph = round(num(m.ph, 1e6));
     Object.assign(rec, next);
     rec.seenAt = now;
     rec.touchAt = now;
@@ -142,10 +162,8 @@ export function createNpcs(ctx) {
     const [world, npcs, id] = find(client, m);
     const rec = world && npcs.get(id);
     if (!rec || rec.owner !== client.id) return;
-    rec.owner = null;
-    rec.touchAt = Date.now();
     if (Number.isFinite(m.ph)) rec.ph = round(num(m.ph, 1e6));
-    broadcast(world, { t: "npc_release", id, ph: rec.ph });
+    giveBack(world, rec);
   }
 
   // ---------------- Fighting ----------------
@@ -160,21 +178,32 @@ export function createNpcs(ctx) {
     let rec = npcs.get(id);
     if (rec?.down) return;
     const now = Date.now();
-    const known = rec && client.state && now - rec.seenAt < SEEN_MS;
+    expireOwner(world, rec, now);
+    if (!client.state) return;
+    const known = recent(rec, now);
+    // On free routes there is no periodic reporter. Require a bounded contact
+    // when refreshing a stale location. Never use a made-up zero weapon range.
+    // Old games sent no coordinates for a first unarmed contact.
+    const legacy = !rec && !armed && m.x === undefined && m.y === undefined && m.z === undefined;
+    const target = known ? rec : legacy ? client.state : m;
+    if (!validPos(target) || (!known && !reachable(rec, target, now))) return;
+    const metres = dist(client.state, target);
     let dmg;
     if (armed) {
-      // The weapon check does its own timing and range (0 m when the NPC's position is stale).
-      const metres = known ? dist(client.state, rec) : 0;
       if (weaponHit) dmg = weaponHit(client, m, metres, "an npc")?.dmg || 0;
       else dmg = m.k === K_MELEE ? plainMelee(client, weaponById(String(m.w || "")), metres, ac, "hitting an npc") : 0;
       if (!dmg) return;
     } else {
       if (now - (client.hitAt || 0) < 450) return ac.rate(client, "hitting faster than a swing");
-      if (known && !ac.reach(client, "hitting an npc", dist(client.state, rec), HIT_RANGE[k] + 1.5)) return;
+      if (!ac.reach(client, "hitting an npc", metres, HIT_RANGE[k] + 1.5)) return;
       dmg = HIT_DAMAGE[k];
     }
     rec = rec || create(npcs, id, m.max);
     if (!rec) return;
+    if (!known) {
+      Object.assign(rec, pos(target));
+      rec.seenAt = now;
+    }
     if (!armed) client.hitAt = now;
     applyDamage(world, rec, client, now, dmg, k);
   }
@@ -235,7 +264,8 @@ export function createNpcs(ctx) {
   function strike(client, m) {
     const [world, npcs, id] = find(client, m);
     const rec = world && npcs.get(id);
-    if (!rec || rec.owner !== client.id || rec.down || !rec.seenAt) return;
+    expireOwner(world, rec, Date.now());
+    if (!rec || rec.owner !== client.id || rec.down || !recent(rec, Date.now())) return;
     const target = world.players.get(String(m.target || ""));
     const k = int(m.k, 0, 2, 0);
     if (!target?.state || (target.hp ?? 100) <= 0) return;
@@ -265,6 +295,7 @@ export function createNpcs(ctx) {
     for (const world of servers.values()) {
       if (!world.npcs || world.players.size === 0) continue;
       for (const r of [...world.npcs.values()]) {
+        expireOwner(world, r, now);
         if (r.down && now >= r.upAt) {
           world.npcs.delete(r.id);
           broadcast(world, { t: "npc_up", id: r.id });

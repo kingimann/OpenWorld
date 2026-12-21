@@ -53,6 +53,7 @@ const w=room("arena",true), a=player(w,"A"), b=player(w,"B",7);
 a.token="test";
 play.entered(a,w);
 assert.equal(a.ws.find(m=>m.t==="world").grenades,true);
+assert.equal(a.ws.find(m=>m.t==="world").supplyOps,true);
 release(a,48,false); // no starting explosives
 a.role=3;
 release(a,49,false); // even an exempt client needs a real grenade
@@ -99,7 +100,20 @@ w.npcs.set("stale",{...npc,id:"stale",seenAt:1});
 const car={id:"car",x:7,y:0,z:0,hp:100,fu:20};
 w.vehicles.set("car",car);
 
-const serial=release(a,48,true,{dmg:0,fuse:0,target:"protected"});
+const op=a.id+":"+"f".repeat(32);
+const serial=release(a,48,true,{dmg:0,fuse:0,target:"protected",op});
+const receipt=a.ws.findLast(m=>m.t==="grenade_result");
+assert.equal(receipt.op,op);
+for (const client of [a,{...a,id:"new",ws:[],grenadeSerial:0}]) {
+  for (const t of ["supply_status","grenade_throw"]) {
+    play.handle(client,{t,op,r:serial,id:48,h:wireOf(48)});
+    assert.deepEqual(client.ws.at(-1),receipt);
+  }
+}
+assert.equal(w.grenades.size,1);
+assert.equal(b.ws.filter(m=>m.t==="grenade_spawn").length,1);
+play.handle(a,{t:"supply_status",r:serial,id:49,h:wireOf(49),op});
+assert.equal(a.ws.at(-1).t,"supply_unknown");
 const spawn=b.ws.find(m=>m.t==="grenade_spawn");
 assert.equal(spawn.fuse,1.8);
 assert.equal(spawn.r,serial);

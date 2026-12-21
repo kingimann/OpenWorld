@@ -28,13 +28,19 @@
 // Every change in the draft already passed the same module checks (permissions,
 // limits, claims) as a live edit by the same player would.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { allows } from "./perms.js";
+import { isStockShape } from "./models.js";
 
 const KEEP_MS = Number(process.env.DRAFT_KEEP_MS) || 30 * 60 * 1000;
 const COUNT_MS = 300;
 // Live state (scripts' doors, lamps, variables) is play, not an edit.
 const SAME_FIELDS = ["cat", "kind", "owner", "ownerName", "label", "x", "y", "z", "rx", "ry", "rz", "sx", "sy", "sz", "data"];
 
-export function createDrafts({ servers, placed, send, rank = () => 0 }) {
+const roomSettings = new Set(["m:perms", "m:scripts.everyone", "m:build.free"]);
+const placeable = new Set(["build", "script", "model", "ui", "fx", "prefab", "audio", "anim"]);
+const importKind = new Map([["mdef", "model"], ["tdef", "texture"], ["sdef", "sound"]]);
+
+export function createDrafts({ servers, placed, send, sendText = (ws, text) => ws.send(text), rank = () => 0, mayImport }) {
   const scope = new AsyncLocalStorage();
   const kept = new Map();   // `${user}|${placed key}` -> { draft, base, live, timer }
 
@@ -59,6 +65,20 @@ export function createDrafts({ servers, placed, send, rank = () => 0 }) {
       placed: copyMap(base), placedKey: "d:" + keyFor(c, live), placedLoaded: true,
     };
     return { draft, base };
+  }
+
+  // Permissions and prices belong to the room, never to the saved draft.
+  // Keep current grants available to the same validators used for Live edits.
+  function syncRules(draft) {
+    const live = draft.live;
+    draft.owner = live.owner;
+    draft.ownerName = live.ownerName;
+    draft.creator = live.creator || /^p:([^:]+):/.exec(placed.keyOf(live))?.[1];
+    for (const id of roomSettings) {
+      const value = live.placed.get(id);
+      if (value) draft.placed.set(id, value);
+      else draft.placed.delete(id);
+    }
   }
 
   // The world a player's Create mode messages go to: their draft, else the live world.
@@ -95,7 +115,7 @@ export function createDrafts({ servers, placed, send, rank = () => 0 }) {
       const text = JSON.stringify(obj);
       for (const p of world.players.values()) {
         if (p === except || p.draft || p.ws?.readyState !== p.ws?.OPEN) continue;
-        p.ws.send(text);
+        sendText(p.ws, text);
       }
     };
   }
@@ -111,17 +131,26 @@ export function createDrafts({ servers, placed, send, rank = () => 0 }) {
   // ---- Things that would leak out of a draft ----
   // Items and resources are real everywhere, so nothing in a draft may hand them
   // out or take them: script and component gives, storage boxes, breaking pieces
-  // (bags). Base building with costs stays live-only for everyone but the
-  // server's owner and staff (removing a live piece in a draft would refund it).
-  const ALWAYS = new Set(["script_give", "comp_pickup", "build_box", "build_hit"]);
-  const PRICED = new Set(["build_place", "build_remove", "build_repair"]);
+  // (bags). An explicit Create operation is still checked by build.js.
+  const ALWAYS = new Set(["script_give", "comp_pickup", "build_box", "build_hit", "script_rules", "build_free"]);
+  const PRICED = new Set(["build_place", "build_remove", "build_repair", "build_grade"]);
   const buildFree = (live) => { const v = placed.meta(live, "build.free"); return v === undefined ? process.env.BUILD_FREE === "1" : v === true; };
   function refuse(c, m) {
-    if (!c.draft || typeof m?.t !== "string") return false;
+    if (typeof m?.t !== "string") return false;
+    if (c.draftJoining && /^(build|script|ui|model|fx|placed|world|terrain|prefab|comp|media|look|import|material)_/.test(m.t)) {
+      send(c.ws, { t: "draft_note", text: "Wait for your private world to open before editing.", about: m.t });
+      return true;
+    }
+    if (!c.draft) return false;
+    if (m.t.includes("_")) syncRules(c.draft);
+    if (m.t === "script_cash") {
+      send(c.ws, { t: "script_cash", r: Number.isInteger(m.r) ? m.r : 0, ok: false, why: "Cash can only change in Live.", op: m.op === "give" ? "give" : "take" });
+      return true;
+    }
     let why = "";
-    if (ALWAYS.has(m.t)) why = "That only works in the live world. Switch Create mode to Live, or test with Play.";
-    else if (PRICED.has(m.t) && !buildFree(c.draft.live) && c.draft.live.owner !== c.user && rank(c) < 1)
-      why = "Base pieces cost resources on this server, so build them in Live mode.";
+    if (ALWAYS.has(m.t)) why = "That only works in the live world. Switch Create mode to Live.";
+    else if (PRICED.has(m.t) && m.mode !== "create" && !(m.mode === undefined && buildFree(c.draft.live)))
+      why = "Switch to Live for survival building, or use Create mode in your private draft.";
     if (!why) return false;
     send(c.ws, { t: "draft_note", text: why, about: m.t });
     return true;
@@ -133,6 +162,7 @@ export function createDrafts({ servers, placed, send, rank = () => 0 }) {
     const out = [];
     const ids = new Set([...base.keys(), ...draft.placed.keys()]);
     for (const id of ids) {
+      if (roomSettings.has(id)) continue;
       const b = base.get(id) || null, d = draft.placed.get(id) || null;
       if (!same(b, d)) out.push({ id, b, d });
     }
@@ -153,8 +183,11 @@ export function createDrafts({ servers, placed, send, rank = () => 0 }) {
   async function on(c) {
     const live = c.room ? servers.get(c.room) : null;
     if (!live || !c.user || c.guest) return send(c.ws, { t: "draft_state", on: false, changes: 0, error: c.guest ? "Guests can't edit privately. Create an account first." : "" });
-    await placed.ready(live);
-    if (c.room !== live.id) return;
+    const request = c.draftJoining = Symbol();
+    const user = c.user;
+    try { await placed.ready(live, c); }
+    finally { if (c.draftJoining === request) c.draftJoining = null; else return; }
+    if (c.room !== live.id || servers.get(c.room) !== live || c.user !== user) return;
     const key = keyFor(c, live);
     let e = kept.get(key);
     let resumed = !!e;
@@ -163,8 +196,7 @@ export function createDrafts({ servers, placed, send, rank = () => 0 }) {
     clearTimeout(e.timer);
     e.timer = null;
     e.draft.players = new Map([[c.id, c]]);
-    e.draft.owner = live.owner;   // the owner can change while the draft waits
-    e.draft.ownerName = live.ownerName;
+    syncRules(e.draft);
     c.draft = e.draft;
     c.draftKey = key;
     send(c.ws, { t: "draft_state", on: true, changes: diff(e).length, resumed });
@@ -183,6 +215,7 @@ export function createDrafts({ servers, placed, send, rank = () => 0 }) {
 
   // The player is no longer looking at their draft (switched off, left the server, disconnected).
   function detach(c) {
+    c.draftJoining = null;
     const key = c.draftKey;
     const e = key && kept.get(key);
     c.draft = null;
@@ -201,9 +234,32 @@ export function createDrafts({ servers, placed, send, rank = () => 0 }) {
     const live = e.live;
     if (servers.get(c.room) !== live) return;
     const lm = liveMap(live);
+    const changes = diff(e);
+    // A draft can outlive its grants. Fail as a unit before saving any dependent
+    // instances (especially models pointing at a new, unauthorized definition).
+    const has = flag => allows(live, c, flag, placed);
+    const staff = rank(c) >= 1 || c.user === live.owner;
+    const canBuild = staff || (!live.official && has("build"));
+    const publicTools = live.official && process.env.SCRIPTS_OFFICIAL?.toLowerCase() === "all";
+    const canEdit = staff || has("edit");
+    function denied(reason) {
+      send(c.ws, { t: "draft_published", put: 0, removed: 0, skipped: [], error: reason + " Your changes are still private." });
+    }
+    for (const { b, d } of changes) {
+      const cat = (d || b).cat;
+      if (cat === "vehicle" || b?.cat === "vehicle") return denied("Vehicles can only be edited in Live.");
+      if (cat === "wedit" && !has("world")) return denied("You need world editing permission.");
+      if (d && !b && placeable.has(cat) && !canBuild && !(publicTools && cat !== "build"))
+        return denied("You need building permission.");
+      if (b && b.owner && b.owner !== c.user && placeable.has(cat) && cat !== "build" && !canEdit)
+        return denied("You need permission to edit other players' objects.");
+      const kind = importKind.get(cat);
+      if (d && kind && !lm.has(d.id) && !(cat === "mdef" && isStockShape(d.data)) &&
+          !(mayImport ? mayImport(c, live, kind) : has("import." + kind))) return denied("You need " + kind + " import permission.");
+    }
     let put = 0, removed = 0;
     const skipped = [];
-    for (const { id, b, d } of diff(e)) {
+    for (const { id, b, d } of changes) {
       const l = lm.get(id) || null;
       const label = (d || b)?.label || (d || b)?.kind || id;
       if (!same(b, l) && !same(d, l)) { skipped.push({ id, label, why: l ? "changed by someone else" : "removed by someone else" }); continue; }

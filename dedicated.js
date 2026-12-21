@@ -99,6 +99,19 @@ export function adminToken() {
 // ---------------- Local saves for placed objects ----------------
 // The same calls placed.js makes to Supabase (load_placed, save_placed,
 // remove_placed), kept in one JSON file per world key.
+// Reject the entire file on a bad record. Dropping only broken rows would
+// overwrite the last recoverable backup on the next automatic save.
+export function validWorldItems(items) {
+  if (!Array.isArray(items)) return false;
+  const ids = new Set();
+  for (const r of items) {
+    if (!r || typeof r.id !== "string" || !r.id || r.id.length > 40 || ids.has(r.id) ||
+        typeof r.cat !== "string" || !r.cat || r.cat.length > 16) return false;
+    ids.add(r.id);
+  }
+  return true;
+}
+
 export function createLocalStore(dir = path.join(DATA_DIR, "worlds")) {
   const worlds = new Map();     // key -> Map(id -> row)
   const writing = new Map();    // key -> Promise (one write at a time per world)
@@ -109,9 +122,10 @@ export function createLocalStore(dir = path.join(DATA_DIR, "worlds")) {
     const map = new Map();
     try {
       const raw = JSON.parse(fs.readFileSync(fileOf(key), "utf8"));
-      for (const r of Array.isArray(raw?.items) ? raw.items : []) if (r && typeof r.id === "string") map.set(r.id, r);
+      if (!validWorldItems(raw?.items)) throw new Error("Invalid saved world file");
+      for (const r of raw.items) map.set(r.id, r);
     } catch (e) {
-      if (e.code !== "ENOENT") console.error(`Saved world ${key} could not be read: ${e.message}`);
+      if (e.code !== "ENOENT") throw e;  // only a missing file is a new world
     }
     worlds.set(key, map);
     return map;
@@ -154,10 +168,12 @@ export function createLocalStore(dir = path.join(DATA_DIR, "worlds")) {
   // A whole world as a backup, and putting one back.
   const backup = (key) => ({ key, saved: new Date().toISOString(), items: [...load(key).values()] });
   async function restore(key, items) {
-    const map = new Map();
-    for (const r of items) if (r && typeof r.id === "string") map.set(r.id, r);
+    if (!validWorldItems(items)) throw new Error("Invalid world backup");
+    const map = new Map(items.map(r => [r.id, r]));
+    // Only replace the cached world once the complete backup is on disk.
+    await writing.get(key);
+    writeAtomic(fileOf(key), JSON.stringify({ key, saved: Date.now(), items }));
     worlds.set(key, map);
-    await persist(key);
     return map.size;
   }
 

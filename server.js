@@ -25,6 +25,7 @@ import path from "node:path";
 import { HOSTING, createLocalStore, adminToken, saveSettings, DATA_DIR } from "./dedicated.js";
 import http from "node:http";
 import crypto from "node:crypto";
+import { readEdit, sendText, fullFor, occupancy } from "./transfer.js";
 import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
 import { handleSteamRoutes } from "./steamauth.js";
@@ -146,7 +147,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, ...community.health() }));
+                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, shelvingStyles: 10, buildingGrades: 4, createScaleMax: 1000, multiplayerRevision: 3, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -189,13 +190,18 @@ function slug(text) {
   return String(text).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "world";
 }
 
+// Keep the original preset IDs and the three-part wardrobe encoding in StudioOutfit.cs.
+function outfit(id, previous = 0) {
+  return Number.isInteger(id) && ((id >= 0 && id < 388) ||
+    (id >= 1000 && id < 1000 + 388 * 228 * 132)) ? id : previous;
+}
 function cleanState(m, prev = {}) {
   return {
     x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)),
     vx: round(num(m.vx, 20)), vz: round(num(m.vz, 20)),
     h: round(num(m.h, 100000)), yw: round(num(m.yw, 100000)),
     mx: round(num(m.mx, 1.5)), my: round(num(m.my, 1.5)),
-    f: int(m.f, 0, 127, 0), r: int(m.r, -1, 9, -1), o: int(m.o, 0, 2, prev.o ?? 0),
+    f: int(m.f, 0, 127, 0), r: int(m.r, -1, 9, -1), o: outfit(m.o, prev.o ?? 0),
   };
 }
 
@@ -266,7 +272,7 @@ function sendEmotes(client, world) {
 }
 
 function send(ws, obj) {
-  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
+  if (ws.readyState === ws.OPEN) sendText(ws, JSON.stringify(obj));
   if (TAPPED.has(obj.t)) progress.sent(ws.client, obj);   // XP for what the server accepted (progress.js)
 }
 
@@ -283,7 +289,7 @@ function broadcast(world, obj, except) {
   for (const c of world.players.values()) {
     if (c === except || c.ws.readyState !== c.ws.OPEN) continue;
     if (state && c.ws.bufferedAmount > STATE_BACKLOG) continue;
-    c.ws.send(text);
+    sendText(c.ws, text);
   }
 }
 
@@ -292,7 +298,7 @@ function sendAll(clients, obj, filter) {
   let text = null;
   for (const c of clients) {
     if (!c || (filter && !filter(c)) || c.ws.readyState !== c.ws.OPEN) continue;
-    c.ws.send(text ??= JSON.stringify(obj));
+    sendText(c.ws, text ??= JSON.stringify(obj));
   }
 }
 
@@ -356,7 +362,7 @@ async function rest(token, path, body) {
 }
 
 // Like rest, but keeps Supabase's error message (from a raise in a function).
-async function call(token, fn, body) {
+async function call(token, fn, body, strict = false) {
   if (!SUPABASE_URL || typeof token !== "string" || token.startsWith("guest:")) return { error: "Staff tools need an account." };
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
@@ -365,7 +371,9 @@ async function call(token, fn, body) {
       body: JSON.stringify(body ?? {}),
       signal: AbortSignal.timeout(8000),
     });
-    const data = await res.json().catch(() => null);
+    const data = strict && res.ok
+      ? (res.status === 204 && fn === "save_player_state" ? null : await res.json())
+      : await res.json().catch(() => null);
     if (!res.ok) return { error: (data && (data.message || data.msg)) || `Supabase said ${res.status}.` };
     return { data };
   } catch (err) {
@@ -406,7 +414,8 @@ async function secretRpc(fn, body) {
 }
 const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), rank, leaveServer: (c, why, reason) => leaveServer(c, why, reason),
                              kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
-const play = createPlay({ vehicleBlast: (...args) => vehicles.blast(...args), repairFromKit: (c, id) => vehicles.repairFromKit(c, id), servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
+const play = createPlay({ playerRpc: (token, fn, body) => call(token, fn, body, true),
+                          vehicleBlast: (...args) => vehicles.blast(...args), repairFromKit: (c, id) => vehicles.repairFromKit(c, id), servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac,
                           loaded: (c, saved) => quests.loaded(c, saved),
                           skyOf: (world) => sky.stateOf(world),   // fishing rolls by time of day and weather (fishing.js)
@@ -427,11 +436,11 @@ async function secretCall(fn, body) {
 // Everything players place in a server (scripts, base pieces), kept across restarts (placed.js, Supabase/placed.sql).
 // A player-hosted server without the secret key saves to files in DATA_DIR instead (dedicated.js).
 const localStore = HOSTING && !(SUPABASE_URL && SUPABASE_SECRET) ? createLocalStore() : null;
-const placed = createPlaced({ secretCall: localStore ? localStore.call : secretCall, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt", "voxel", "drop", ...LOADING_CATS] });   // rented flats stay private; voxel digging goes out as vox_world; saved ground items go out with play's world message; loading pictures download before joining (loading.js)
+const placed = createPlaced({ secretCall: localStore ? localStore.call : SUPABASE_URL && SUPABASE_SECRET ? secretCall : null, send, broadcast: (...a) => editBroadcast(...a), gameState: ["script", "ui", "fx", "anim"], hidden: ["apt", "voxel", "drop", ...LOADING_CATS] });   // rented flats stay private; voxel digging goes out as vox_world; saved ground items go out with play's world message; loading pictures download before joining (loading.js)
 // Private editing in Create mode (drafts.js): a player's own copy of the placed
 // objects until they publish. The Create mode modules below get editServers and
 // editBroadcast so their messages land in the draft and live edits stay out of it.
-const drafts = createDrafts({ servers, placed, send, rank: (c) => rank(c) });
+const drafts = createDrafts({ servers, placed, send, sendText, mayImport: (c,w,kind) => content.mayImport(c,w,kind), rank: (c) => rank(c) });
 const editServers = drafts.view(servers);
 const editBroadcast = drafts.quiet(broadcast);
 // Who may build, edit, edit the generated world, import, kick and manage on each server (perms.js).
@@ -483,7 +492,7 @@ for (const name of OFFICIAL) {
   if (!title) continue;
   if (!HOSTING) {
     const world = newServer({ name: title, max: ROOM_LIMIT, official: true, map: cleanMap(OFFICIAL_MAPS.get(title) ?? OFFICIAL_MAPS.get(name)) });
-    placed.ready(world).catch(() => {}).then(() => { settleSeed(world, null); play.restoreDrops(world); });   // the seed, then saved dropped items (DROP_MODE=save, drops.js)
+    placed.ready(world).then(() => { settleSeed(world, null); play.restoreDrops(world); });   // the seed, then saved dropped items (DROP_MODE=save, drops.js)
     continue;
   }
   // A player-hosted server's one world keeps the id it got on its first start
@@ -492,7 +501,7 @@ for (const name of OFFICIAL) {
   const world = newServer({ name: title, max: Number(process.env.HOST_MAX) || ROOM_LIMIT, official: true, password: process.env.HOST_PASSWORD || "",
                             pvp: process.env.HOST_PVP === "1", id: savedId, map: cleanMap(process.env.HOST_MAP), seed: process.env.HOST_SEED });
   if (!savedId) { try { saveSettings({ HOST_WORLD_ID: world.id }); } catch (e) { console.warn(`Could not save settings: ${e.message}`); } }
-  placed.ready(world).catch(() => {}).then(() => { settleSeed(world, cleanSeed(process.env.HOST_SEED), true); play.restoreDrops(world); });   // the seed, then saved dropped items (drops.js)
+  placed.ready(world).then(() => { settleSeed(world, cleanSeed(process.env.HOST_SEED), true); play.restoreDrops(world); });   // the seed, then saved dropped items (drops.js)
 }
 
 // The dashboard acts as this built-in account (owner rank) when it kicks, bans
@@ -526,7 +535,7 @@ function info(world, viewer) {
   let friends = 0;
   const friendNames = [];
   if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
-  return { id: world.id, name: world.name, players: world.players.size, max: world.max, official: world.official,
+  return { id: world.id, name: world.name, players: world.players.size, reserved: world.ghosts.size, rejoin: !!viewer && world.ghosts.has(viewer.user), max: world.max, official: world.official,
            owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, map: world.map || "city", seed: world.seed || DEFAULT_SEED, friends, friendNames,
            drops: (world.drops || defaultDrops()).mode, dropMinutes: (world.drops || defaultDrops()).minutes,   // dropped items (drops.js)
            template: world.template || "", templateName: world.templateName || "",
@@ -641,12 +650,13 @@ function respawn(client, m = {}) {
 function enter(client, world, m, { password, skipChecks = false, preloaded = false } = {}) {
   if (!world) return "That server is no longer running.";
   if (client.room === world.id) return null;
+  if (world.placedRetrying) return "This world's saved objects are still loading. Try again shortly.";
   if (!skipChecks) {
     if (world.banned.has(client.user)) return "You were removed from that server.";
     if (perms.banned(world, client.user) && world.owner !== client.user && rank(client) < 1) return "You are banned from that server.";
-    if (world.players.size >= world.max) return "That server is full.";
+    if (fullFor(world, client.user)) return "That server is full.";
     const until = world.invited.get(client.user);
-    const invited = client.pass === world.id || (until && until > Date.now());   // following the party leader, or invited
+    const invited = world.ghosts.has(client.user) || client.pass === world.id || (until && until > Date.now());   // following the party leader, or invited
     const free = invited || world.owner === client.user || rank(client) >= 1;   // staff can look in on any server
     if (world.access === "invite" && !free) return "That server is invite only. Ask someone inside to invite you.";
     if (!invited && world.owner !== client.user && !sameSecret(world, password)) return world.secret && password ? "Wrong password." : "That server needs a password.";
@@ -665,7 +675,7 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
     clearTimeout(ghost.timer);
     world.ghosts.delete(client.user);
     client.netId = ghost.netId;
-    client.state = { ...ghost.state, o: int(m?.o, 0, 2, ghost.state.o) };
+    client.state = { ...ghost.state, o: outfit(m?.o, ghost.state.o) };
     reason = "rejoin";
   } else {
     client.netId = world.nextNet++;
@@ -705,9 +715,10 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
 // The download before joining is done (content.js): the checks that can change
 // while it ran are made again, then the player enters.
 function finishJoin(client, world, m) {
+  if (stopping || byUser.get(client.user) !== client || client.ws.readyState !== 1) return;
   let problem = !servers.has(world.id) ? "That server is no longer running."
     : world.banned.has(client.user) || (perms.banned(world, client.user) && world.owner !== client.user && rank(client) < 1) ? "You were removed from that server."
-    : world.players.size >= world.max && client.room !== world.id ? "That server is full." : null;
+    : fullFor(world, client.user) && client.room !== world.id ? "That server is full." : null;
   if (!problem) problem = enter(client, world, m, { skipChecks: true, preloaded: true });
   if (!problem) return;
   if (community.hosting) return fail(client.ws, problem);
@@ -720,6 +731,7 @@ function finishJoin(client, world, m) {
 // disconnected or timeout. A drop (disconnected, timeout) keeps the body for
 // REJOIN_GRACE_MS so a reconnect comes back as the same entity.
 function leaveServer(client, why, reason = why === null ? "disconnected" : "left") {
+  client.upload = null;
   drafts.detach(client);   // a private draft waits for them (drafts.js)
   const world = servers.get(client.room);
   client.room = null;
@@ -805,11 +817,13 @@ function createServer(client, m) {
   }
   // Saved objects, world edits, permissions and the seed of a server made before
   // under this name load first, so the owner arrives in the right world.
-  placed.ready(world).catch(() => {}).then(() => {
+  const previousRoom = client.room;
+  placed.ready(world, client).then(() => {
+    if (stopping || servers.get(world.id) !== world) return;
     settleSeed(world, chosen);
     play.restoreDrops(world);   // saved dropped items (drops.js)
     if (chosen && chosen !== world.seed) notice(client.user, `This world already has seed ${world.seed}, so it keeps it (its saves belong to that city). Use a new name for a new seed.`);
-    if (!servers.has(world.id) || client.ws.readyState !== 1) return;
+    if (byUser.get(client.user) !== client || client.room !== previousRoom || client.ws.readyState !== 1) return;
     const problem = enter(client, world, m, { skipChecks: true });
     if (problem) notice(client.user, problem);
   });
@@ -841,7 +855,7 @@ function matchGroup(client) {
 function matchFor(client) {
   const group = matchGroup(client);
   const users = new Set(group.map((c) => c.user));
-  const open = [...servers.values()].filter((w) => w.access === "public" && !w.secret && w.players.size + group.filter((c) => c.room !== w.id).length <= w.max
+  const open = [...servers.values()].filter((w) => w.access === "public" && !w.secret && occupancy(w) + group.filter((c) => c.room !== w.id && !w.ghosts.has(c.user)).length <= w.max
                                                   && !group.some((c) => w.banned.has(c.user)));
   const score = (w) => {
     let friends = 0;
@@ -910,7 +924,7 @@ function serverSettings(client, m) {
   if (!world || (world.owner !== client.user && world.creator !== client.user && rank(client) < 2) || world.official) return;
   if (ACCESS.includes(m.access)) { world.access = m.access; world.listed = m.access === "public"; }
   if (typeof m.password === "string") world.secret = m.password ? hash(m.password.slice(0, 64)) : null;
-  if (Number.isInteger(m.max)) world.max = Math.max(world.players.size, 2, Math.min(ROOM_LIMIT, m.max));
+  if (Number.isInteger(m.max)) world.max = Math.max(occupancy(world), 2, Math.min(ROOM_LIMIT, m.max));
   const title = m.name === undefined ? null : cleanTitle(m.name);
   if (title) world.name = title;
   if (typeof m.pvp === "boolean" && m.pvp !== world.pvp) { world.pvp = m.pvp; broadcast(world, { t: "pvp", pvp: world.pvp }); }   // combat (play.js)
@@ -1080,17 +1094,48 @@ wss.on("connection", (ws) => {
   ws.on("pong", () => { client.alive = true; });
 
   ws.on("message", async (data, isBinary) => {
+    // The Unity restart handler immediately submits its final pack. Keep only
+    // that path open during the grace period, under the usual rate and ledger checks.
+    if (stopping && (isBinary || !client.authed || data[0] === 126 || Date.now() >= finalSaveUntil)) return;
     if (isBinary) { voice.handle(client, data); return; }   // voice frames have their own rate limit (voice.js)
-    // Token bucket: 60 messages a second, bursts of 90.
     const now = Date.now();
+    const frame = data[0] === 126;
+    // An ordinary message cancels any abandoned partial edit. Never lose
+    // the next leave, save or input message to a previous upload.
+    if (!frame) client.upload = null;
+    let m;
+    if (frame) {
+      try {
+        m = readEdit(client, data, now);
+        if (!m) return;
+      } catch {
+        client.upload = null;
+        if (client.authed && now - (client.busyAt || 0) >= 1000) {
+          client.busyAt = now;
+          send(ws, { t: "notice", msg: "The edit did not finish uploading. Wait a moment and retry the save." });
+        }
+        return;
+      }
+    }
+    // One charge per logical message. The transfer layer separately caps
+    // fragment bandwidth, including malformed or abandoned edits.
     client.tokens = Math.min(90, client.tokens + ((now - client.last) / 1000) * 60);
     client.last = now;
-    if (client.tokens < 1) { if (client.authed) ac.flood(client); return; }
+    if (client.tokens < 1) {
+      if (client.authed && frame) send(ws, { t: "notice", msg: "Too many edits at once. Wait a moment and retry the save." });
+      else if (client.authed) ac.flood(client);
+      return;
+    }
     client.tokens -= 1;
-
-    let m;
-    try { m = JSON.parse(data.toString()); } catch { if (client.authed) ac.malformed(client, "unreadable message"); return; }
+    if (!frame) {
+      try { m = JSON.parse(data.toString()); } catch { if (client.authed) ac.malformed(client, "unreadable message"); return; }
+    }
     if (!m || typeof m !== "object") return;
+    if (stopping) {
+      if (m.t === "save" && client.playerLoad === "ready" && byUser.get(client.user) === client &&
+          client.ws.readyState === 1 && Date.now() < finalSaveUntil) play.handle(client, m);
+      return;
+    }
 
     if (!client.authed) {
       if (m.t !== "hello" || client.joining) return;
@@ -1109,17 +1154,19 @@ wss.on("connection", (ws) => {
       client.content = content.compat;
       client.cv = m.cv === 1 ? 1 : 0;   // downloads server content before joining (content.js)
       const user = await verify(m.token);
-      if (ws.readyState !== ws.OPEN) return;
+      if (stopping || ws.readyState !== ws.OPEN) return;
       if (!user) return fail(ws, "Your sign-in was not accepted. Sign in again.");
       const acBan = ac.banned(user.id);
       if (acBan) return fail(ws, banText(acBan.reason, acBan.until));
       if (user.guest && !byUser.has(user.id) && guestsFull(byUser)) return fail(ws, GUEST_TEXT.full);
       const ban = await rest(m.token, "rpc/my_ban", {});
-      if (ws.readyState !== ws.OPEN) return;
+      if (stopping || ws.readyState !== ws.OPEN) return;
       if (Array.isArray(ban) && ban.length) return fail(ws, banText(ban[0].reason, ban[0].until));
       clearTimeout(helloTimer);
       const previous = byUser.get(user.id);
-      if (previous) { previous.replaced = true; fail(previous.ws, "You signed in somewhere else."); goOffline(previous); }
+      // A reconnect can beat the old socket's close event. Keep its seat
+      // for the same login, while a new sign-in still replaces the entity.
+      if (previous) { previous.replaced = previous.token !== m.token; fail(previous.ws, "You signed in somewhere else."); goOffline(previous); }
       client.user = user.id;
       client.name = user.name;
       client.username = user.username;
@@ -1127,17 +1174,21 @@ wss.on("connection", (ws) => {
       client.guest = !!user.guest;
       client.token = m.token;
       client.authed = true;
+      client.bulk = m.bulk === 1;
+      if (client.bulk) send(ws, { t: "bulk_ready", v: 1 });
       byUser.set(user.id, client);
       console.log(`${client.name} signed in${client.guest ? " as a guest" : ""}`);
       send(ws, { t: "lobby", user: client.user, name: client.name, username: client.username, role: client.role, partyLimit: PARTY_LIMIT, limit: ROOM_LIMIT,
                  protocol: PROTOCOL, community: community.hosting, guest: client.guest,
                  voice: voice.enabled, voiceRange: voice.range });
-      play.signedIn(client);   // loads saved progress
+      client.playerRestore = play.signedIn(client);   // loads saved progress
       progress.signedIn(client);   // XP, level, perks, stats, achievements (progress.js)
       rejoinParty(client);
       if (client.guest) sendPresence(client);   // guests have no friends or blocks
       else await Promise.all([loadFriends(client), loadBlocks(client)]);
-      if (ws.readyState !== ws.OPEN) return;
+      if (client.playerRestore && !(await client.playerRestore)) return;
+      if (stopping || ws.readyState !== ws.OPEN || !client.authed || byUser.get(client.user) !== client) return;
+      client.playerRestore = null;
       // Older games (and tests) name a room in the hello: go straight there,
       // starting it when it does not exist yet.
       const legacy = typeof m.room === "string" ? m.room.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) : "";
@@ -1156,6 +1207,9 @@ wss.on("connection", (ws) => {
       return;
     }
 
+    if (m.t === "save" && client.playerLoad !== "ready") return;
+    if (client.playerRestore && !(await client.playerRestore)) return;
+    if (ws.readyState !== ws.OPEN || !client.authed || byUser.get(client.user) !== client || stopping) return;
     switch (m.t) {
       case "face": return faceChanged(client, m.look);
       case "emote": return emoted(client, m);
@@ -1553,17 +1607,22 @@ setInterval(() => {
 
 // Render sends SIGTERM before a deploy or restart. Warn everyone, save progress,
 // then close so the game reconnects to the new copy.
-let stopping = false;
+let stopping = false, finalSaveUntil = 0;
 // exitCode 3 = stopped on purpose from the dashboard: the Windows tray app quits
 // and systemd (RestartPreventExitStatus=3) leaves it stopped. 0 = restart.
 async function shutdown(msg, exitCode = 0) {
   if (stopping) return;
   stopping = true;
+  finalSaveUntil = Date.now() + 1500;
   console.log("Shutting down");
   sendAll(byUser.values(), { t: "restart", seconds: 5, msg: typeof msg === "string" && msg ? msg : "The server is restarting. You will be reconnected in a moment." }, (c) => c.authed);
-  await play.saveAll().catch(() => {});
+  if (byUser.size) await new Promise(resolve => setTimeout(resolve, 1500));
+  finalSaveUntil = 0;
+  if (!(await play.saveAll().catch(() => false)))
+    console.error("Shutdown completed with unconfirmed player writes.");
   await progress.saveAll().catch(() => {});
-  await placed.flushAll().catch(() => {});
+  if (!(await placed.flushAll({ attempts: 3 }).catch(() => false)))
+    console.error("Shutdown completed with unconfirmed world writes.");
   community.stop();
   sky.stop();
   setTimeout(() => {

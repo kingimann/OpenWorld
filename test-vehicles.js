@@ -10,6 +10,10 @@ import { spawn } from "node:child_process";
 import WebSocket from "ws";
 
 const procs = [];
+// A thrown timeout should not leave this test's two local servers running.
+process.once("exit", () => {
+  for (const p of procs) if (p.exitCode === null && !p.killed) p.kill("SIGKILL");
+});
 async function start(port, env) {
   const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(port), ALLOW_GUESTS: "1", SUPABASE_URL: "", SUPABASE_KEY: "", ...env },
                                                        stdio: ["ignore", "pipe", "inherit"] });
@@ -190,8 +194,11 @@ const srv2 = await start(PORT2, { AC_SPEED: "1000", AC_CLIMB: "1000" });
 async function joiner(name, server) {
   const c = client({ t: "hello", token: "guest:" + name }, PORT2);
   await c.next((m) => m.t === "lobby");
-  c.say(server ? { t: "join", server } : { t: "create", name: "Arena", access: "public" });
-  c.welcome = await c.next((m) => m.t === "welcome");
+  // All twelve named participants share one arena, including reservations
+  // for recent disconnects. The default eight slots can fill before Quin joins.
+  c.say(server ? { t: "join", server } : { t: "create", name: "Arena", access: "public", max: 12 });
+  c.welcome = await c.next((m) => m.t === "welcome" || m.t === "join_failed");
+  if (c.welcome.t !== "welcome") throw new Error(name + " could not join the arena: " + c.welcome.msg);
   c.all = await c.next((m) => m.t === "veh_all");
   c.id = c.welcome.id;
   return c;

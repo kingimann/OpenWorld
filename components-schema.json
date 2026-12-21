@@ -11,13 +11,21 @@
         { "key": "angularDrag", "label": "Angular Drag", "kind": "num", "def": "0.05", "min": 0, "max": 20 },
         { "key": "gravity", "label": "Use Gravity", "kind": "bool", "def": "true" },
         { "key": "kinematic", "label": "Is Kinematic", "kind": "bool", "def": "false", "tip": "Moved only by scripts and movers, never pushed." },
-        { "key": "lockRotation", "label": "Freeze Rotation", "kind": "bool", "def": "false" },
-        { "key": "detection", "label": "Collision Detection", "kind": "choice", "def": "Discrete", "options": ["Discrete", "Continuous"] }
+        { "key": "freezePositionX", "label": "Freeze Position X", "kind": "bool", "def": "false" },
+        { "key": "freezePositionY", "label": "Freeze Position Y", "kind": "bool", "def": "false" },
+        { "key": "freezePositionZ", "label": "Freeze Position Z", "kind": "bool", "def": "false" },
+        { "key": "lockRotation", "label": "Freeze Rotation", "kind": "bool", "def": "false", "tip": "Lock all axes. Turn off to choose individual axes." },
+        { "key": "freezeRotationX", "label": "Freeze Rotation X", "kind": "bool", "def": "false", "show": "lockRotation=false" },
+        { "key": "freezeRotationY", "label": "Freeze Rotation Y", "kind": "bool", "def": "false", "show": "lockRotation=false" },
+        { "key": "freezeRotationZ", "label": "Freeze Rotation Z", "kind": "bool", "def": "false", "show": "lockRotation=false" },
+        { "key": "interpolation", "label": "Interpolation", "kind": "choice", "def": "Interpolate", "options": ["None", "Interpolate", "Extrapolate"], "tip": "Smooth past physics steps or predict the next position." },
+        { "key": "detection", "label": "Collision Detection", "kind": "choice", "def": "Discrete", "options": ["Discrete", "Continuous", "Speculative"], "tip": "Continuous sweeps moving bodies. Speculative also works on kinematic bodies." }
       ] },
     { "type": "BoxCollider", "title": "Box Collider", "group": "Physics", "family": "collider", "max": 4,
       "help": "A box shaped solid or trigger area.",
       "fields": [
         { "key": "trigger", "label": "Is Trigger", "kind": "bool", "def": "false" },
+        { "key": "contactOffset", "label": "Contact Offset", "kind": "num", "def": "0.01", "min": 0.001, "max": 0.1, "tip": "Margin for predicting contacts, in metres." },
         { "key": "material", "label": "Material", "kind": "choice", "def": "Default", "options": ["Default", "Ice", "Rubber", "Wood", "Metal", "Stone", "Bouncy", "Custom"] },
         { "key": "friction", "label": "Friction", "kind": "num", "def": "0.6", "min": 0, "max": 1, "show": "material=Custom" },
         { "key": "bounce", "label": "Bounciness", "kind": "num", "def": "0", "min": 0, "max": 1, "show": "material=Custom" },
@@ -28,6 +36,7 @@
       "help": "A ball shaped solid or trigger area.",
       "fields": [
         { "key": "trigger", "label": "Is Trigger", "kind": "bool", "def": "false" },
+        { "key": "contactOffset", "label": "Contact Offset", "kind": "num", "def": "0.01", "min": 0.001, "max": 0.1, "tip": "Margin for predicting contacts, in metres." },
         { "key": "material", "label": "Material", "kind": "choice", "def": "Default", "options": ["Default", "Ice", "Rubber", "Wood", "Metal", "Stone", "Bouncy", "Custom"] },
         { "key": "friction", "label": "Friction", "kind": "num", "def": "0.6", "min": 0, "max": 1, "show": "material=Custom" },
         { "key": "bounce", "label": "Bounciness", "kind": "num", "def": "0", "min": 0, "max": 1, "show": "material=Custom" },
@@ -38,6 +47,7 @@
       "help": "A pill shaped solid or trigger area.",
       "fields": [
         { "key": "trigger", "label": "Is Trigger", "kind": "bool", "def": "false" },
+        { "key": "contactOffset", "label": "Contact Offset", "kind": "num", "def": "0.01", "min": 0.001, "max": 0.1, "tip": "Margin for predicting contacts, in metres." },
         { "key": "material", "label": "Material", "kind": "choice", "def": "Default", "options": ["Default", "Ice", "Rubber", "Wood", "Metal", "Stone", "Bouncy", "Custom"] },
         { "key": "friction", "label": "Friction", "kind": "num", "def": "0.6", "min": 0, "max": 1, "show": "material=Custom" },
         { "key": "bounce", "label": "Bounciness", "kind": "num", "def": "0", "min": 0, "max": 1, "show": "material=Custom" },
@@ -50,6 +60,7 @@
       "help": "A convex hull wrapped around the object's own shape.",
       "fields": [
         { "key": "trigger", "label": "Is Trigger", "kind": "bool", "def": "false" },
+        { "key": "contactOffset", "label": "Contact Offset", "kind": "num", "def": "0.01", "min": 0.001, "max": 0.1, "tip": "Margin for predicting contacts, in metres." },
         { "key": "material", "label": "Material", "kind": "choice", "def": "Default", "options": ["Default", "Ice", "Rubber", "Wood", "Metal", "Stone", "Bouncy", "Custom"] },
         { "key": "friction", "label": "Friction", "kind": "num", "def": "0.6", "min": 0, "max": 1, "show": "material=Custom" },
         { "key": "bounce", "label": "Bounciness", "kind": "num", "def": "0", "min": 0, "max": 1, "show": "material=Custom" }
@@ -167,6 +178,13 @@
         { "key": "cooldown", "label": "Cooldown (s)", "kind": "num", "def": "0.5", "min": 0, "max": 60 },
         { "key": "action", "label": "Action", "kind": "choice", "def": "Script event", "options": ["Script event", "Play sound", "Toggle light", "Toggle particles", "Toggle mover", "Push"] },
         { "key": "sound", "label": "Sound", "kind": "choice", "def": "ui_confirm", "show": "action=Play sound", "options": ["ui_confirm", "ui_click", "box_open", "box_close", "pickup", "drop", "hit_wood", "hit_stone", "use_light", "veh_horn"] }
+      ] },
+    { "type": "Connection", "title": "Connection", "group": "Gameplay", "max": 8,
+      "help": "Runs an action on a target object when an event happens here.",
+      "fields": [
+        { "key": "event", "label": "Event", "kind": "choice", "def": "Button pressed", "options": ["Button pressed", "Player enters", "Player exits", "Object breaks", "Item collected", "Collision"] },
+        { "key": "target", "label": "Target", "kind": "text", "def": "", "len": 96, "tip": "The target object's ID stays the same when you rename it." },
+        { "key": "action", "label": "Action", "kind": "choice", "def": "Toggle door", "options": ["Toggle door", "Open door", "Close door", "Toggle light", "Turn light on", "Turn light off", "Toggle mover", "Start mover", "Stop mover", "Toggle particles", "Play particles", "Stop particles", "Play sound", "Stop sound"] }
       ] },
     { "type": "SoundEmitter", "title": "Sound Emitter", "group": "Audio", "max": 1, "virtual": true,
       "help": "A sound from the Sound browser that rides on this object (made in the Sounds tool).",

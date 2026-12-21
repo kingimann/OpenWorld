@@ -41,7 +41,26 @@ const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(1000, Math.max
 const label = (raw, max) => String(raw ?? "").replace(/[^\x20-\x7e]|[<>"\\]/g, "").trim().slice(0, max);
 const nameOk = (s, max) => s.length <= max && /^[\x20-\x7e]*$/.test(s) && !/[<>"\\]/.test(s);
 
-export const defIdOf = (text) => "d" + createHash("sha256").update(text, "ascii").digest("hex").slice(0, 16);
+const digestOf = (text) => createHash("sha256").update(text, "ascii").digest("hex");
+export const defIdOf = (text) => "d" + digestOf(text).slice(0, 16);
+
+// Unity's StudioPrimitives.Make: ModelData.Empty(), name, one ModelMesh.Shape(name, 16, 0),
+// then Encode(). Only these exact stock definitions can be added without import.model.
+// A label, client-supplied id or altered mesh never qualifies.
+const stockShapes = new Set([
+  "1d638d50810a25ff6912b46ce1c753346fe08ea613c5041911d66973cd6a2e99", // Capsule
+  "5b89a2ddd63711faeae062ccf71800b156214864eef8fa844f8b31cfbddc0c17", // Cone
+  "32236589d0d30b2a194104fef43f5aa4fbd89a2fd171a2eec6773a2fa0868ee4", // Cube
+  "a74cff93afe2dfac5b3c37a9174ba038ad91051bcbf0fe5404a223b88eef16da", // Cylinder
+  "ce0416cf062aa12ef571e375d6dee2431bc09300e1c1c6d97415d3ce54c5d151", // Plane
+  "a66218abc7fd5ea6c9a77f3575491d1a831426a99712e2436b48173629ed5553", // Pyramid
+  "2420027bae38eee265807ad3ffd5b795eb1d6e259ae84e9197d6e5c7b3a49d4b", // Rounded cube
+  "a7f6230cdbb6814b1322c0b1f34c0cee86528de86f6cb9dd917911a38f3cf084", // Sphere
+  "088377efce0ad32fbcdd502a4110a39c0d3d756af897aff1ed5294d63671fb44", // Torus
+  "7ff148a8e0c3a0a6a3c977120503c02c288f2cdbd7a459e5d7e4d9dcbd7911d1", // Tube
+  "ffef1ca707d271f1afa2f2842515e16c074f10717eb5560c372abf606e1fa03b", // Wedge
+]);
+export const isStockShape = (text) => stockShapes.has(digestOf(text));
 
 // Checks shape text. Returns { name, verts, faces, bytes, images } or { error }.
 // Version 2 models carry advanced materials (Assets/Studio/Materials), checked
@@ -203,11 +222,12 @@ export function createModels({ servers, send, broadcast, rank, placed, checkMate
       const checked = checkModel(text, { checkMaterial });
       if (checked.error) return { error: checked.error };
       for (const image of checked.images) if (!hasImage?.(world, image)) return { error: "That model uses a picture this server doesn't have. Upload it first." };
-      const id = defIdOf(text);
+      const digest = digestOf(text);
+      const id = "d" + digest.slice(0, 16);
       const have = placed.get(world, id);
       if (have && have.cat === DEF) return { def: have };
       // A new model is new server content: the admin decides who may add it (content.js).
-      if (mayImport && !mayImport(c, world, "model")) return { error: importRefusal ? importRefusal(world, "model") : "You may not add new models here." };
+      if (mayImport && !stockShapes.has(digest) && !mayImport(c, world, "model")) return { error: importRefusal ? importRefusal(world, "model") : "You may not add new models here." };
       const all = shapes(world);
       if (all.length >= L.shapesPerServer) return { error: `This server has the most different models allowed (${L.shapesPerServer}).` };
       if (all.reduce((sum, r) => sum + r.data.length, 0) + text.length > L.shapeBytesPerServer) return { error: "This server has no room left for new models." };
