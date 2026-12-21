@@ -18,6 +18,9 @@ assert(checkInstance(data(member(1, "script", "t1"), member(2, "script", "t1")))
 assert(checkInstance(data("1,script,t1,0,0,0,0,0,0,1,1,1,1,zz,-")).error, "bad hashes are refused");
 assert(checkInstance(data("1,script,t1,9999,0,0,0,0,0,1,1,1,1,-,-")).error, "members far from the pivot are refused");
 assert(checkInstance(data("1,script,t1,0,0,0,0,0,0,1,0,1,1,-,-")).error, "zero scale is refused");
+assert(!checkInstance(data("1,script,t1,0,0,0,0,0,0,1,0.0001,10000,1,-,-")).error, "member to parent scale ratios span both extremes");
+assert(checkInstance(data("1,script,t1,0,0,0,0,0,0,1,0.00001,1,1,-,-")).error, "smaller ratios are refused");
+assert(checkInstance(data("1,script,t1,0,0,0,0,0,0,1,10001,1,1,-,-")).error, "larger ratios are refused");
 assert(checkInstance(data("1,script,t\"1,0,0,0,0,0,0,1,1,1,1,-,-")).error, "odd ids are refused");
 const many = Array.from({ length: PREFAB_LIMITS.members + 1 }, (_, i) => member(i + 1, "script", "t" + i));
 assert(checkInstance(data(...many)).error, `more than ${PREFAB_LIMITS.members} members are refused`);
@@ -44,7 +47,8 @@ const guest = { room: "w1", user: "guest-1", guest: true, state: { x: 0, y: 0, z
 const put = (c, more = {}) => prefabs.handle(c, { t: "prefab_put", id: "p0000abcd", def: "a0123456789ab", label: "Lamp post", data: data(member(1, "script", "t0000abcd")), x: 1, y: 0, z: 1, ry: 90, ...more });
 
 store.set("t0000abcd", { id: "t0000abcd", cat: "script", owner: "sam" });
-put(sam);
+put(sam, { sx: 75, sy: 1001 });
+assert(store.get("p0000abcd")?.sx === 75 && store.get("p0000abcd").sy === 1000, "prefab roots keep large per-axis scales");
 assert(sent.at(-1)?.t === "prefab_inst" && store.get("p0000abcd")?.owner === "sam" && store.get("p0000abcd").kind === "a0123456789ab", "a player places an instance and everyone hears it");
 assert(sent.at(-1).inst.data.startsWith("v1|"), "the instance data is shared as is");
 put(ann, { label: "Mine now" });

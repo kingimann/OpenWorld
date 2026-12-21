@@ -37,7 +37,7 @@ const CAT = "model", DEF = "mdef";
 const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
 const round = (v) => Math.round(v * 1000) / 1000;
 const angle = (v) => round((((Number.isFinite(v) ? v : 0) % 360) + 360) % 360);
-const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(10, Math.max(0.1, v))) : 1);
+const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(1000, Math.max(0.1, v))) : 1);
 const label = (raw, max) => String(raw ?? "").replace(/[^\x20-\x7e]|[<>"\\]/g, "").trim().slice(0, max);
 const nameOk = (s, max) => s.length <= max && /^[\x20-\x7e]*$/.test(s) && !/[<>"\\]/.test(s);
 

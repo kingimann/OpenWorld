@@ -83,7 +83,7 @@ const round = (v) => Math.round(v * 1000) / 1000;
 const text = (raw, max) => String(raw ?? "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, max);
 // Turns in degrees (0-360) and sizes (0.1-10, 1 when missing) for Create mode.
 const angle = (v) => round((((Number.isFinite(v) ? v : 0) % 360) + 360) % 360);
-const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(10, Math.max(0.1, v))) : 1);
+const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(1000, Math.max(0.1, v))) : 1);
 const varName = (s) => typeof s === "string" && /^[A-Za-z0-9 _]{1,24}$/.test(s);
 
 // Wire bend points (reroutes) and comment kinds/colours from the script editor.

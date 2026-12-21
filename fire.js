@@ -10,7 +10,7 @@ function localSpace(r) {
   const radians = value => Number.isFinite(value) ? value * Math.PI / 180 : 0;
   const x = radians(r.rx), y = radians(r.ry), z = radians(r.rz);
   const cx = Math.cos(x), sx = Math.sin(x), cy = Math.cos(y), sy = Math.sin(y), cz = Math.cos(z), sz = Math.sin(z);
-  const scale = a => a > 0 ? clamp(a, .1, 10, 1) : 1;
+  const scale = a => a > 0 ? clamp(a, .1, 1000, 1) : 1;
   const w = scale(r.sx), h = scale(r.sy), d = scale(r.sz);
   return p => {
     const dx = p.x - r.x, dy = p.y - r.y, dz = p.z - r.z;

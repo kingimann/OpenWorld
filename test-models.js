@@ -1,7 +1,7 @@
 // Local checks for models.js: the shape check agrees with the game's encoder
 // (the fixture below was made by ModelData.Encode in Assets/Studio/Modeler),
 // shape ids match the game's, and broken or oversized shapes are refused.
-import { checkModel, defIdOf, MODEL_LIMITS } from "./models.js";
+import { createModels, checkModel, defIdOf, MODEL_LIMITS } from "./models.js";
 
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); process.exit(1); } console.log("ok  ", msg); };
 const fixture = {"text":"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","id":"dad43ac64f88260c9","faces":164,"verts":156};
@@ -47,4 +47,57 @@ assert(/broken/.test(checkModel(again(v3([]))).error), "version 3 without any ma
 assert(/broken/.test(checkModel(again(v3([uvEntry(0, 0, 100, 100, 0, 0, 0), uvEntry(0, 0, 100, 100, 0, 0, 0)]))).error), "the same part mapped twice is refused");
 assert(/advanced materials/.test(checkModel(again(v3([uvEntry(0, 0, 100, 100, 0, 0, 0)], Buffer.from([1, 0, 3, 0, 7, 7, 7])))).error), "version 3 materials still need the checker");
 assert(!checkModel(again(v3([uvEntry(0, 0, 100, 100, 0, 0, 0)], Buffer.from([1, 0, 3, 0, 7, 7, 7]))), { checkMaterial: () => ({ ok: true, image: null }) }).error, "version 3 with materials and mapping passes");
+
+// A model's instance scale is separate from the vertex limits of its shared shape.
+const store = new Map([[fixture.id, { id: fixture.id, cat: "mdef", label: "Test chair", data: fixture.text }]]);
+const placed = {
+  get: (w, id) => store.get(id),
+  list: (w, cat) => [...store.values()].filter((r) => r.cat === cat),
+  put: (w, rec) => { store.set(rec.id, rec); return rec; }
+};
+const sent = [];
+const models = createModels({ servers: new Map([["w", { placedLoaded: true }]]), placed, rank: () => 1,
+  send: (ws, m) => { throw new Error(m.msg); }, broadcast: (w, m) => sent.push(m) });
+const builder = { room: "w", user: "sam", state: { x: 0, y: 0, z: 0 } };
+const pose = { id: "m00000001", x: 1, y: 0, z: 1 };
+models.handle(builder, { t: "model_place", ...pose, def: fixture.id, sx: 1000, sy: 12.25, sz: 0.01 });
+assert(sent.at(-1)?.thing.sx === 1000 && sent.at(-1).thing.sy === 12.25 && sent.at(-1).thing.sz === 0.1, "the placed model shares all three scales");
+models.handle(builder, { t: "model_update", ...pose, sx: 32, sz: 1001 });
+const resized = store.get(pose.id);
+assert(resized.sx === 32 && resized.sy === 12.25 && resized.sz === 1000 && sent.at(-1).thing.sz === 1000, "model edits keep untouched axes and limit new ones");
 console.log("models: all checks passed");
+
+// Simulate both the original SQL 100x clamp and a migrated database.
+// Flush and read through a new instance without touching a user's map.
+const { createPlaced } = await import("./placed.js");
+for (const cap of [100, 1000]) {
+  const rows = new Map();
+  const secretCall = async (method, body) => {
+    if (method === "load_placed") return [...rows.values()];
+    if (method !== "save_placed") throw new Error(method);
+    for (const r of body.p_items) {
+      if (Buffer.byteLength(r.state) > 16384) throw new Error("State too long");
+      rows.set(r.id, { ...r, sx: Math.min(cap, r.sx), sy: Math.min(cap, r.sy), sz: Math.min(cap, r.sz) });
+    }
+  };
+  const world = { id: "scale", name: "Test" };
+  const first = createPlaced({ secretCall });
+  await first.ready(world);
+  const state = "雪".repeat(4096);
+  const data = "x".repeat(65536);
+  const tag = "@ow-scale-v1:900,0,0:ordinary text";
+  first.put(world, { id: "large", cat: "model", sx: 1000, sy: 100.001, sz: .1, state, data });
+  first.put(world, { id: "small", cat: "script", sx: 100, state: tag });
+  first.put(world, { id: "normal", cat: "script", sx: 2, state: "normal" });
+  await first.flushAll();
+  assert(first.get(world, "large").state === state && rows.get("normal").state === "normal", "storage encoding stays off the wire");
+  const reload = createPlaced({ secretCall });
+  const fresh = { ...world, placed: null, placedLoaded: false };
+  await reload.ready(fresh);
+  const restored = reload.get(fresh,"large");
+  assert(restored.sx === 1000 && restored.sy === 100.001 && restored.sz === .1 && restored.state === state && restored.data === data, "all axes and full payload after restart with cap "+cap);
+  assert(reload.get(fresh, "small").state === tag && reload.get(fresh,"small").sx === 100, "ordinary state cannot be mistaken for a saved scale");
+  reload.put(fresh, { ...restored, sx: 2, sy: 1 });
+  await reload.flushAll();
+  assert(rows.get("large").state === state && rows.get("large").sx === 2, "shrinking clears the extra scale");
+}

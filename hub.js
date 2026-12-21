@@ -66,7 +66,7 @@ function checkItems(items, max, reach) {
     if (!it || typeof it !== "object" || !ITEM_CATS.includes(it.cat)) return "It holds an object the game doesn't know.";
     if (!["x", "y", "z"].every((k) => finite(it[k] ?? 0, reach))) return `Everything must be within ${reach} m.`;
     if (!["rx", "ry", "rz"].every((k) => finite(it[k] ?? 0, 100_000))) return "An object has a broken turn.";
-    if (!["sx", "sy", "sz"].every((k) => it[k] === undefined || finite(it[k], 100))) return "An object has a broken size.";
+    if (!["sx", "sy", "sz"].every((k) => it[k] === undefined || finite(it[k], 1000))) return "An object has a broken size.";
     if (typeof (it.data ?? "") !== "string" || typeof (it.kind ?? "") !== "string" || typeof (it.label ?? "") !== "string") return "An object is broken.";
     if (String(it.kind ?? "").length > 40 || String(it.label ?? "").length > 80) return "An object is broken.";
     if (it.cat === "model") { const m = checkModel(it.data); if (m.error) return "A model in it: " + m.error; }

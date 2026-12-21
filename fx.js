@@ -43,7 +43,7 @@ const pick = (v, list, fallback) => (list.includes(v) ? v : fallback);
 const bool = (v, fallback) => (typeof v === "boolean" ? v : fallback);
 const hex = (v, fallback) => (typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toUpperCase() : fallback);
 const angle = (v) => round((((Number.isFinite(v) ? v : 0) % 360) + 360) % 360);
-const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(10, Math.max(0.1, v))) : 1);
+const size = (v) => (Number.isFinite(v) && v > 0 ? round(Math.min(1000, Math.max(0.1, v))) : 1);
 const name = (v, fallback) => text(v, FX_LIMITS.name).trim() || fallback;
 const parentOf = (v) => (typeof v === "string" && ID.test(v) ? v : "");
 

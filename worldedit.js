@@ -127,7 +127,7 @@ export function createWorldEdit({ servers, send, broadcast, placed, allows }) {
       const x = num(Number(m.x), cx - CELL * 1.5, cx + CELL * 1.5), z = num(Number(m.z), cz - CELL * 1.5, cz + CELL * 1.5), y = num(Number(m.y), -50, 300);
       if (x === null || y === null || z === null) { restore(c, world, id); return error(c, id, "Keep it near where it was."); }
       const turn = (v) => num(Number(v ?? 0), -720, 720);
-      const size = (v) => num(Number(v ?? 1), 0.05, 20);
+      const size = (v) => num(Number(v ?? 1), 0.05, 1000);
       const rx = turn(m.rx), ry = turn(m.ry), rz = turn(m.rz), sx = size(m.sx), sy = size(m.sy), sz = size(m.sz);
       if ([rx, ry, rz, sx, sy, sz].includes(null)) { restore(c, world, id); return error(c, id, "That turn or size isn't allowed."); }
       Object.assign(rec, { x, y, z, rx, ry, rz, sx, sy, sz });

@@ -40,6 +40,30 @@ const LOCK_MS = Number(process.env.PLACED_LOCK_MS) || 20000;
 const text = (v, max) => String(v ?? "").slice(0, max);
 const num = (v) => (Number.isFinite(v) ? Math.round(v * 1000) / 1000 : 0);
 
+
+// Older save_placed functions clamp axis columns to 100. Keep the exact
+// extra scale in the same row on disk so a rolling update doesn't shrink
+// large models. Keep the public wire format and the runtime state untouched.
+// The table allows 16 KiB, enough for 4096 UTF-16 code units + this header.
+const SCALE_TAG = "@ow-scale-v1:";
+function storedRecord(row) {
+  const axes = [row.sx, row.sy, row.sz].map(n => n > 100 && n <= 1000 ? n : 0);
+  if (!axes.some(Boolean) && !row.state.startsWith(SCALE_TAG)) return row;
+  return { ...row, state: SCALE_TAG + axes.join(",") + ":" + row.state };
+}
+function loadedRecord(row) {
+  if (typeof row.state !== "string" || !row.state.startsWith(SCALE_TAG)) return row;
+  const end = row.state.indexOf(":", SCALE_TAG.length);
+  if (end < 0 || end > SCALE_TAG.length + 32) return row;
+  const axes = row.state.slice(SCALE_TAG.length, end).split(",").map(Number);
+  if (axes.length !== 3 || !axes.every(n => n === 0 || (n > 100 && n <= 1000))) return row;
+  const saved = { ...row, state: row.state.slice(end + 1) };
+  ["sx","sy","sz"].forEach((axis, i) => {
+    if (axes[i] && (row[axis] === 100 || Math.abs(row[axis] - axes[i]) < .001)) saved[axis] = axes[i];
+  });
+  return saved;
+}
+
 export function createPlaced({ secretCall, send, broadcast, gameState = ["script"], hidden = [] }) {
   const dirty = new Map();     // world key -> { world, put: Set ids, gone: Set ids }
   const loading = new Map();   // world key -> Promise
@@ -85,7 +109,7 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
         if (Array.isArray(rows)) {
           for (const r of rows) {
             if (map.has(r.id)) continue;   // placed while loading: the newer one wins
-            map.set(r.id, clean({ ...r, ownerName: r.owner_name }));
+            map.set(r.id, clean({ ...loadedRecord(r), ownerName: r.owner_name }));
           }
           if (rows.length) console.log(`Loaded ${rows.length} placed objects for ${world.name}`);
         }
@@ -243,7 +267,7 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
     const map = mapOf(d.world);
     const items = [...d.put].map((id) => map.get(id)).filter(Boolean);
     try {
-      for (let i = 0; i < items.length; i += 500) await secretCall("save_placed", { p_world: key, p_items: items.slice(i, i + 500) });
+      for (let i = 0; i < items.length; i += 500) await secretCall("save_placed", { p_world: key, p_items: items.slice(i, i + 500).map(storedRecord) });
       if (d.gone.size) await secretCall("remove_placed", { p_world: key, p_ids: [...d.gone] });
     } catch (e) {
       console.error(`Placed objects for ${d.world.name} could not be saved: ${e.message}`);
