@@ -150,7 +150,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 54, houseBlueprints: HOUSES.length, vehicleFleet: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 54, houseBlueprints: HOUSES.length, vehicleFleet: 2, vehicleStorage: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -473,7 +473,7 @@ const apartments = createApartments({ servers, placed, send, ac, partyOf, notice
 // Banks: accounts per player, deposit/withdraw cash, transfers (bank.js, supabase/bank.sql with the secret key; else a file on player-hosted servers).
 const bank = createBank({ servers, byUser, send, ac, notice: (u, msg) => notice(u, msg),
                           store: SUPABASE_URL && SUPABASE_SECRET ? supabaseStore(secretCall) : memoryStore(HOSTING ? path.join(DATA_DIR, "bank.json") : null) });
-const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, npcImpact: play.npcImpact, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
+const vehicles = createVehicles({ servers, send, broadcast, ac, rank, placed, partyOf, transferCargo: play.transferCargo, npcImpact: play.npcImpact, damage: (...a) => play.damage(...a) });   // seats, driving, run-overs (damage through play.js), placed vehicles kept in the placed store (vehicles.js)
 const lockpicks = createLockpicks({ servers, send, ac, build, vehicles });
 const prefabs = createPrefabs({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // prefab instances (prefabs.js)
 // Custom content (models, pictures, sounds): downloaded before joining, and who may import it (content.js).
@@ -748,7 +748,7 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
   const snapshot = [...world.players.values()].filter((c) => c !== client).map((c) => entity(c))
     .concat([...world.ghosts.values()].map(ghostEntity));
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
-  send(client.ws, { t: "welcome", vehicleFleet: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
+  send(client.ws, { t: "welcome", vehicleFleet: 2, vehicleStorage: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, map: world.map || "city", seed: world.seed || DEFAULT_SEED, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)

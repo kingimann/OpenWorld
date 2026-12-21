@@ -44,6 +44,8 @@ export function readEdit(c, data, now) {
   if (u.offset !== size) return null;
   c.upload = null;
   const m = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(Buffer.concat(u.parts, size)));
+  // A full moving truck and its matching player save can exceed one frame.
+  if (m?.t === "veh_storage" && m.op === "set" && size <= 65536) return m;
   if (!allowed.has(m?.t)) throw Error("Only editor documents support this transfer");
   return m;
 }
