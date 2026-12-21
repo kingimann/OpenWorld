@@ -51,7 +51,14 @@ export const CASH = 45, CASH_STACK = 10_000;
 export const isGrenade = (id) => id === 48 || id === 49;
 export const isKit = (id) => id === 51 || id === 52;
 export const isSupply = (id) => isKit(id) || isGrenade(id);
-export const isItem = (id) => isSupply(id) || (Number.isInteger(id) && id >= 53 && id <= 64) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
+// Phones occupy one cell each. ID 65 is the solo shovel.
+export const isPhone = (id) => Number.isInteger(id) && id >= 66 && id <= 69;
+// No free starter allowance for items the server counts across disconnects.
+export const LOCKPICK = 70;
+export const isPocketItem = id => isPhone(id) || id === LOCKPICK;
+export const TRACKED_ITEMS = [48, 49, 51, 52, 66, 67, 68, 69, LOCKPICK];
+export const isTracked = (id) => TRACKED_ITEMS.includes(id);
+export const isItem = (id) => isTracked(id) || (Number.isInteger(id) && id >= 53 && id <= 64) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
 
 /** Shotgun pellets lose force with distance: full to 8 m, 40% at full range (StudioWeapons.Falloff). */
 export function falloff(w, metres) {

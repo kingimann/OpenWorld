@@ -1,10 +1,10 @@
 // Local checks for hub.js (community creations): payload checks, sign-in and
 // rank rules, rate limits and every route, against an in-memory stand-in for
-// the Supabase functions in Supabase/community.sql. Ends with one run of
-// server.js to see the routes are wired (without Supabase they answer 503).
+// the Supabase functions in Supabase/community.sql. Then runs server.js
+// without credentials and with a loopback-only Supabase stand-in.
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { createHub, checkPayload, cleanTags, HUB_LIMITS } from "./hub.js";
+import { createHub, checkPayload, cleanTags, HUB_LIMITS, delegatedRpc, supabaseRpc } from "./hub.js";
 
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); process.exit(1); } console.log("ok  ", msg); };
 
@@ -90,9 +90,9 @@ const hub = createHub({ rpc, verify: async (tok) => users[tok] || null });
 const server = http.createServer((req, res) => { if (!hub.route(req, res)) { res.writeHead(404); res.end(); } });
 await new Promise((ok) => server.listen(0, ok));
 const base = `http://127.0.0.1:${server.address().port}`;
-async function ask(path, { token, body, method } = {}) {
-  const r = await fetch(base + path, { method: method || (body ? "POST" : "GET"), body: body ? JSON.stringify(body) : undefined,
-                                       headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) } });
+async function ask(path, { token, body, method, origin = base, headers } = {}) {
+  const r = await fetch(origin + path, { method: method || (body ? "POST" : "GET"), body: body ? JSON.stringify(body) : undefined,
+                                       headers: { "content-type": "application/json", ...headers, ...(token ? { authorization: "Bearer " + token } : {}) } });
   const type = r.headers.get("content-type") || "";
   return { status: r.status, body: type.includes("json") ? await r.json() : Buffer.from(await r.arrayBuffer()) };
 }
@@ -183,16 +183,114 @@ assert(!big || big.status === 413, "oversized requests are cut off");
 server.close();
 
 // ---------------- server.js wiring ----------------
-const port = 20000 + Math.floor(Math.random() * 20000);
-const child = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(port), ALLOW_GUESTS: "1", SUPABASE_URL: "", SUPABASE_KEY: "", SUPABASE_SECRET: "", MASTER_URL: "" }, stdio: "pipe" });
-let up = false;
-for (let i = 0; i < 150 && !up; i++) {
-  await new Promise((ok) => setTimeout(ok, 100));
-  up = await fetch(`http://127.0.0.1:${port}/health`).then((x) => x.ok, () => false);
+async function startHub(config = {}) {
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const origin = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(port), ALLOW_GUESTS: "1",
+    SUPABASE_URL: "", SUPABASE_KEY: "", SUPABASE_SECRET: "", MASTER_URL: "", UPDATE_MANIFEST: "", COMMUNITY_GATE: "",
+    ATOMIC_BLUEPRINTS: "0", ...config }, stdio: "pipe" });
+  const logs = [];
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => logs.push(String(chunk)));
+  process.once("exit", () => { if (!child.killed) child.kill(); });
+  let up = false;
+  for (let i = 0; i < 150 && !up && child.exitCode === null; i++) {
+    await new Promise((ok) => setTimeout(ok, 100));
+    up = await fetch(origin + "/health").then((x) => x.ok, () => false);
+  }
+  assert(up, "server.js starts");
+  return { request: (path, opts) => ask(path, { ...opts, origin }), logs, stop: () => child.kill() };
 }
-assert(up, "server.js starts");
-const s = await fetch(`http://127.0.0.1:${port}/hub/list`);
-assert(s.status === 503 && /set up/.test((await s.json()).error), "server.js serves /hub/ (503 without Supabase)");
-child.kill();
+
+const disabled = await startHub();
+const s = await disabled.request("/hub/list");
+assert(s.status === 503 && /set up/.test(s.body.error), "server.js serves /hub/ (503 without Supabase)");
+disabled.stop();
+
+// Verify the HTTP contract end to end. No live credentials or Supabase needed.
+const calls = [], gate = "local-gate-only", key = "local-public-key";
+const player = "session-player", mod = "session-moderator", guest = "session-guest";
+const fake = http.createServer(async (req, res) => {
+  const auth = req.headers.authorization;
+  const send = (value, status = 200) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(value));
+  };
+  if (req.url === "/auth/v1/user") {
+    if (auth === "Bearer " + guest) return send({ id: "guestuuid", is_anonymous: true });
+    if (auth === "Bearer " + player || auth === "Bearer " + mod) return send({ id: "fake-account" });
+    return send({}, 401);
+  }
+  if (req.url.startsWith("/rest/v1/profiles?"))
+    return send([{ username: "localplayer", role: auth === "Bearer " + mod ? "moderator" : "player" }]);
+  if (!req.url.startsWith("/rest/v1/rpc/")) return send({}, 404);
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  const fn = req.url.slice("/rest/v1/rpc/".length), body = JSON.parse(raw);
+  calls.push({ fn, body, auth, headers: req.headers, method: req.method });
+  if (body.p_query === "test-error") return send({ code: "P0001", message: gate }, 400);
+  if (fn === "community_publish") return send(chair);
+  if (fn === "community_get") return send([db.creations.get(chair)]);
+  if (fn === "community_thumb") return send(PNG);
+  if (fn === "community_like") return send(1);
+  if (fn === "community_delete") return send(true);
+  if (fn === "community_report") return send("sent");
+  if (fn === "community_moderate") return send("hide");
+  return send([]);
+});
+await new Promise(ok => fake.listen(0, "127.0.0.1", ok));
+const url = `http://127.0.0.1:${fake.address().port}`;
+assert(!delegatedRpc(url, key, " ") && !delegatedRpc(url, "", gate), "delegation requires both the public key and server gate");
+const noGate = await startHub({ SUPABASE_URL: url, SUPABASE_KEY: key });
+assert((await noGate.request("/hub/list")).status === 503 && !calls.length, "public key alone leaves sharing disabled");
+noGate.stop();
+const app = await startHub({ SUPABASE_URL: url, SUPABASE_KEY: key, COMMUNITY_GATE: gate });
+const request = app.request;
+for (const token of [undefined, "guest:Visitor", guest, "invalid-token"]) {
+  const resp = await request("/hub/list?scope=live", { token, headers: { "x-openworld-community": "untrusted" } });
+  assert(resp.status === 200 && calls.at(-1).auth === undefined, "anonymous, guest and invalid sessions browse without a bearer");
+}
+assert((await request("/hub/get/" + chair)).body.id === chair && (await request("/hub/thumb/" + chair)).body[0] === 0x89 &&
+       calls.every(x => x.auth === undefined), "public get and thumbnail remain anonymous");
+const before = calls.length;
+const payload = { kind: "area", title: "Shared level", payload: doc("area", { items: [item(1)] }),
+                  p_user: "spoofed", p_name: "forged", owner: "spoofed", meta: { objects: 999 } };
+for (const token of [undefined, "guest:Visitor", guest, "invalid-token"]) {
+  const refused = await request("/hub/publish", { token, body: payload });
+  assert(refused.status === 401, "unsigned and guest sessions cannot publish");
+}
+assert((await request("/hub/list?scope=mine")).status === 401 &&
+       (await request("/hub/like", { body: { id: chair } })).status === 401 &&
+       (await request("/hub/reports", { token: player })).status === 403 &&
+       (await request("/hub/publish", { token: player, body: { ...payload, payload: "{}" } })).status === 400 &&
+       calls.length === before, "permission and payload checks run before delegated RPCs");
+const posted = await request("/hub/publish", { token: player, body: payload });
+assert(posted.body.id === chair && calls.at(-1).fn === "community_publish" && calls.at(-1).auth === "Bearer " + player &&
+       calls.at(-1).body.p_meta.objects === 1, "verified player's bearer and validated metadata reach community_publish");
+await Promise.all([
+  request("/hub/list?scope=mine", { token: player }),
+  request("/hub/reports", { token: mod }),
+  request("/hub/list?scope=live"),
+]);
+const parallel = calls.slice(-3);
+assert(parallel.find(x => x.fn === "community_reports")?.auth === "Bearer " + mod &&
+       parallel.find(x => x.body.p_scope === "mine")?.auth === "Bearer " + player &&
+       parallel.some(x => x.body.p_scope === "live" && x.auth === undefined), "concurrent reads keep each caller's identity separate");
+for (const [action, token] of [["like", player], ["report", player], ["delete", player], ["moderate", mod]]) {
+  const resp = await request("/hub/" + action, { token, body: { id: chair, action: "hide", reason: "spam", p_user: "spoofed" } });
+  assert(resp.status === 200 && calls.at(-1).fn === "community_" + action && calls.at(-1).auth === "Bearer " + token,
+         "delegated " + action + " uses the verified session");
+}
+const failed = await request("/hub/list?q=test-error");
+assert(failed.status === 502 && !JSON.stringify(failed.body).includes(gate) && !app.logs.join("").includes(gate), "upstream errors never disclose the gate");
+assert(calls.every(x => x.method === "POST" && x.headers.apikey === key && x.headers["x-openworld-community"] === gate &&
+       !("p_user" in x.body) && !("p_name" in x.body) && !/spoofed|forged|fake-account|localplayer|local-gate-only|session-/.test(JSON.stringify(x.body))),
+       "every delegated call uses server headers and omits actor identity and credentials from JSON");
+app.stop();
+
+await supabaseRpc(url, "local-service")("hub_get", { p_user: "original", p_id: chair }, player);
+const original = calls.at(-1);
+assert(original.fn === "hub_get" && original.body.p_user === "original" && original.auth === "Bearer local-service" &&
+       !original.headers["x-openworld-community"], "service-key RPCs keep the original function names, actor and credentials");
+fake.close();
 console.log("hub: all checks passed");
 process.exit(0);
