@@ -32,7 +32,7 @@ const LIGHT_TYPES = ["Point", "Spot", "Area"];
 const LIGHT_WHEN = ["Always", "Night", "Day"];
 const SHAPES = ["Point", "Sphere", "Box", "Cone", "Ring"];
 const LOOKS = ["Dot", "Puff", "Streak", "Ring", "Chip", "Flame", "Drop", "Leaf"];
-const RECIPES = ["Custom", "Smoke", "Fire", "Embers", "Sparks", "Steam", "Exhaust", "Dust", "Leaves", "Fireflies", "Droplets", "Debris", "WoodChips"];
+const RECIPES = ["Custom", "Smoke", "Fire", "Embers", "Sparks", "Steam", "Exhaust", "Dust", "Leaves", "Fireflies", "Droplets", "Debris", "WoodChips", "Rain", "Snow", "FallingLeaves", "Mist", "Ripples", "DustMotes", "Orbs"];
 const OFFICIAL_BUILD = (process.env.SCRIPTS_OFFICIAL || "staff").toLowerCase();
 const ID = /^f[0-9a-f]{8}$/;
 
@@ -62,6 +62,8 @@ export function checkSettings(kind, raw) {
     s = { v: 1, name: name(d.name, "Light"), type: pick(d.type, LIGHT_TYPES, "Point"), color: hex(d.color, "#FFC48A"),
           intensity: num(d.intensity, 0, 8, 2), range: num(d.range, 0.5, 40, 10), angle: num(d.angle, 10, 160, 60),
           w: num(d.w, 0.1, 8, 1), h: num(d.h, 0.1, 8, 1), shadows: bool(d.shadows, false), flicker: bool(d.flicker, false),
+          flickerMode: pick(d.flickerMode, ["Classic", "Torch", "Neon", "Campfire"], "Classic"),
+          flickerSpeed: num(d.flickerSpeed, .1, 2, 1), flickerAmount: num(d.flickerAmount, 0, 1, 1),
           when: pick(d.when, LIGHT_WHEN, "Always"), on: bool(d.on, true), bulb: bool(d.bulb, true), parent: parentOf(d.parent) };
   } else if (kind === "Emitter") {
     s = { v: 1, name: name(d.name, "Emitter"), recipe: pick(d.recipe, RECIPES, "Custom"), rate: num(d.rate, 0, 200, 10),
@@ -95,7 +97,7 @@ export function checkSettings(kind, raw) {
     if (kind === "Shelving") Object.assign(s, {
       variant: index(d.variant, 0, 9), finish: index(d.finish, 0, 5), stocked: bool(d.stocked, false)
     });
-    if (kind === "Nature") s.variant=index(d.variant,0,11);
+    if (kind === "Nature") Object.assign(s, {variant:index(d.variant,0,11), sway:num(d.sway,0,2,1)});
     if (kind === "Range") Object.assign(s, {
       variant: index(d.variant,0,2), radius: num(d.radius,.18,.6,.34), travel:num(d.travel,1,10,3),
       reset:num(d.reset,.5,6,2), speed:num(d.speed,.25,3,1)
