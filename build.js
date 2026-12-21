@@ -147,6 +147,12 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     return true;
   }
 
+  // Requests from old clients inherit the legacy world switch. New clients
+  // explicitly choose paid play or an authorized world edit, per operation.
+  const creative = (c, world) => canBuild(c, world) &&
+    (rank(c) >= 1 || world.owner === c.user || (!world.official && allows(world, c, "build", placed)));
+  const noCost = (world, m) => m.mode === "create" || (m.mode === undefined && free(world));
+
   function canBuild(c, world) {
     if (c.guest) return false;
     if (rank(c) >= 1 || world.owner === c.user) return true;
@@ -186,7 +192,6 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
 
   // Pays for a piece from the player's item ledger (false when they don't have it).
   function pay(c, world, cost, share = 1) {
-    if (free(world)) return true;
     const take = [];
     for (let i = 0; i + 1 < cost.length; i += 2) take.push([cost[i], Math.ceil(cost[i + 1] * share)]);
     if (!ac?.spend) return true;
@@ -198,15 +203,15 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     }
     return true;
   }
-  function refund(c, world, r) {
-    if (free(world)) return;
+  function refund(c, world, r, m) {
+    if (noCost(world, m) || dataOf(r).freePlacement) return;
     const cost = KINDS[r.kind].cost;
     for (let i = 0; i + 1 < cost.length; i += 2) { const n = Math.floor(cost[i + 1] * 0.5); if (n > 0) ac?.gained?.(c, cost[i], n); }
     send(c.ws, { t: "build_refund", kind: r.kind, share: 0.5 });
   }
 
   function hello(c, world) {
-    send(c.ws, { t: "build_rules", shelfStorage: true, free: free(world), officialAll: OFFICIAL_BUILD === "all" });
+    send(c.ws, { t: "build_rules", shelfStorage: true, buildModes: true, canCreate: creative(c, world), free: free(world), officialAll: OFFICIAL_BUILD === "all" });
   }
 
   function place(c, world, m) {
@@ -229,15 +234,17 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const sameSpot = (r) => KINDS[r.kind]?.slot === def.slot && dist(r, at) < 0.3;
     if (def.slot !== "free" && all.some(sameSpot)) return error(c, "Something is already there.");
     if (def.slot === "door" && !all.some((r) => r.kind === "Doorway" && dist(r, at) < 0.3)) return error(c, "Doors go in a doorway.");
-    if (!pay(c, world, grade ? gradeCost(0, grade, def.cost) : def.cost)) return error(c, "You don't have the materials for that.");
+    const freePlacement = noCost(world, m);
+    if (!freePlacement && !pay(c, world, grade ? gradeCost(0, grade, def.cost) : def.cost)) return error(c, "You don't have the materials for that.");
     const id = "b" + Date.now().toString(36) + (seq++ % 1296).toString(36).padStart(2, "0");
-    const data = kind === "Claim post" ? JSON.stringify({ auth: [c.user], names: [c.name || ""] })
+    let data = kind === "Claim post" ? JSON.stringify({ auth: [c.user], names: [c.name || ""] })
       : kind === "Door" && validDoorStyle(m.doorStyle) ? JSON.stringify({ doorStyle: m.doorStyle })
       : grade ? JSON.stringify({ grade }) : "";
+    if (freePlacement) data = JSON.stringify({ ...parse(data, {}), freePlacement });
     const r = placed.put(world, { id, cat: "build", kind, owner: c.user, ownerName: c.name || "", label: kind, ...at,
                                   ry: round(((num(m.ry, 1e6) % 360) + 360) % 360), data, state: JSON.stringify({ hp: maxHp(def, grade) }) });
-    broadcast(world, { t: "build_piece", piece: wire(r), by: c.id, ref: int(m.r, 0, 1e9, 0) });
-    if (grade && !free(world)) send(c.ws, { t: "build_graded", fromGrade: 0, grade });
+    broadcast(world, { t: "build_piece", piece: wire(r), by: c.id, ref: int(m.r, 0, 1e9, 0), freePlacement });
+    if (grade && !freePlacement) send(c.ws, { t: "build_graded", fromGrade: 0, grade });
   }
 
   function remove(c, world, m) {
@@ -248,10 +255,10 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
     if (KINDS[r.kind].box && (stateOf(r).items || []).length) return error(c, `Empty the ${r.kind.toLowerCase()} first.`);
     // A door comes out with its doorway.
-    if (r.kind === "Doorway") for (const d of pieces(world)) if (d.kind === "Door" && dist(d, r) < 0.3) { placed.drop(world, d.id); broadcast(world, { t: "build_gone", id: d.id }); refund(c, world, d); }
+    if (r.kind === "Doorway") for (const d of pieces(world)) if (d.kind === "Door" && dist(d, r) < 0.3) { placed.drop(world, d.id); broadcast(world, { t: "build_gone", id: d.id }); refund(c, world, d, m); }
     placed.drop(world, r.id);
     broadcast(world, { t: "build_gone", id: r.id });
-    refund(c, world, r);
+    refund(c, world, r, m);
   }
 
   function repair(c, world, m) {
@@ -263,7 +270,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const s = stateOf(r), max = maxHp(KINDS[r.kind], gradeOf(r));
     if (s.hp >= max) return;
     if (Date.now() - (s.hurtAt || 0) < LIMITS.repairWaitMs) return error(c, "It was damaged moments ago. Repair it in a little while.");
-    const wood = free(world) ? 0 : Math.ceil(4 * (1 - s.hp / max));
+    const wood = noCost(world, m) ? 0 : Math.ceil(4 * (1 - s.hp / max));
     if (wood && !pay(c, world, [FIREWOOD, wood])) return error(c, `Repairing needs ${wood} firewood.`);
     s.hp = max;
     setState(world, r, s);
@@ -280,7 +287,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (!mayEdit(c, world, r)) return error(c, "Only authorized builders can change this piece.");
     if (busy(c, world, r)) return;
     if (c.state && dist(centre(r), c.state) > LIMITS.reach + 2) return error(c, "Too far away.");
-    const fromGrade = gradeOf(r), paid = !free(world);
+    const fromGrade = gradeOf(r), paid = !noCost(world, m);
     if (grade === fromGrade) return;
     if (paid && grade < fromGrade) return error(c, "Lower grades require free building.");
     const s = stateOf(r), def = KINDS[r.kind];
@@ -346,7 +353,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
         ids.push(c.user); names.push(c.name || "");
       } else if (m.on !== true && at >= 0) { ids.splice(at, 1); names.splice(at, 1); }
     }
-    const next = placed.put(world, { ...r, data: JSON.stringify({ auth: ids, names }) });
+    const next = placed.put(world, { ...r, data: JSON.stringify({ ...dataOf(r), auth: ids, names }) });
     broadcast(world, { t: "build_piece", piece: wire(next), by: c.id, ref: 0 });
   }
 
@@ -420,6 +427,12 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   }
 
   function run(c, world, m) {
+    if (m.mode !== undefined && m.mode !== "survival" && m.mode !== "create") {
+      error(c, "Unknown building mode."); return true;
+    }
+    if (m.mode === "create" && !creative(c, world)) {
+      error(c, "Create mode requires world building permission."); return true;
+    }
     switch (m.t) {
       case "build_hello": hello(c, world); return true;
       case "build_place": place(c, world, m); return true;
