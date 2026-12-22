@@ -34,3 +34,12 @@ try {
   p.handle({user:"test",authed:true},{t:"pc_start"});
 } finally {rmSync(dir,{recursive:true,force:true});}
 console.log("Verified entry tests passed.");
+const render={RENDER:"true",OW_PROXY_HOPS:"edge"};
+function peer(chain,client="192.0.2.25"){
+  return sourceIP({headers:{"cf-ray":"test","cf-connecting-ip":client,"x-forwarded-for":chain}},render);
+}
+assert.equal(peer("198.51.100.10, 192.0.2.25, 172.64.1.1, 10.1.1.1"),"192.0.2.25");
+assert.equal(peer("2001:db8::5, 2606:4700::1","2001:db8::5"),"2001:db8::5");
+assert.equal(peer("192.0.2.25, 198.51.100.10, 172.64.1.1"),"");
+assert.equal(peer("198.51.100.10"),"");
+assert.equal(sourceIP(req,render),"");
