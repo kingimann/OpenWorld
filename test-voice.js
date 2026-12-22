@@ -86,6 +86,31 @@ for (const speaker of people) {
 }
 assert(nearPairs > 0 && farPairs > 0, "the test covered players both in and out of range");
 
+// A public radio channel works beyond proximity. Even a close bystander
+// gets no frame when tuned elsewhere or when the sender forges a channel.
+const sender=people.find(a=>people.some(b=>b!==a && !near(a,b)));
+const receiver=people.find(b=>b!==sender && !near(sender,b));
+const other=people.find(b=>b!==sender && b!==receiver);
+async function tune(p,channel) {
+  p.say({t:"radio_tune",channel});
+  await p.next(m=>m.t==="radio_tune" && m.channel===channel);
+}
+for (const p of people) {
+  p.voice.length=0;
+  assert(p.welcome.radioChannels===16,"walkie capability");
+  await tune(p,p===other?7:16);
+}
+sender.ws.send(frame(43,33,12));
+sender.ws.send(frame(44,15,13));
+await pause(220);
+assert(receiver.voice.length===1 && receiver.voice[0][7]===33 && receiver.voice[0][8]===12 &&
+       !other.voice.length && !sender.voice.length,"long range radio, matching channel only, no echo");
+await tune(receiver,0);
+sender.ws.send(frame(45,32));
+await pause(180);
+assert(receiver.voice.length===1,"switching off stops radio immediately");
+for(const p of people) await tune(p,0);
+
 // Faster than real time: a burst of 200 frames is cut to the bucket.
 const [speaker, listener] = near(ann, ben) ? [ann, ben] : near(ann, cal) ? [ann, cal] : [ben, cal];
 listener.voice.length = 0;
@@ -107,7 +132,10 @@ await mo.next((m) => m.t === "lobby");
 mo.say({ t: "mute", to: speaker.lobby.user, minutes: 5 });
 await speaker.next((m) => m.t === "notice" && /muted you/.test(m.msg));
 listener.voice.length = 0;
-speaker.ws.send(frame(1));
+await tune(speaker,2);
+await tune(listener,2);
+speaker.ws.send(frame(1,5));
+speaker.ws.send(frame(2));
 const told = await speaker.next((m) => m.t === "notice" && /voice/.test(m.msg));
 await pause(250);
 assert(listener.voice.length === 0 && told, "a muted player's voice is not relayed and they are told why");

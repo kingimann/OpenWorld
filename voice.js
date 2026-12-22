@@ -26,6 +26,64 @@ const blocks = (a, b) => !!(a?.blocked?.has(b?.user) || b?.blocked?.has(a?.user)
 export function createVoice(ctx) {
   const { servers, notice, isMuted, ac } = ctx;
 
+  // A call belongs to two live sockets. Only the recipient can answer, and an
+  // old answer/hangup cannot affect another call between the same accounts.
+  let nextId = 0;
+  function event(c, op, peer, id = 0) {
+    ctx.send(c.ws, { t:"phone", op, id, peer:peer?.user, name:peer?.name });
+  }
+  function end(c, reason = "ended") {
+    const call = c.phoneCall;
+    if (!call) return;
+    clearTimeout(call.timeout);
+    for (const p of [call.a,call.b]) {
+      p.phoneCall = null;
+      event(p,reason,null,call.id);
+    }
+  }
+  function leave(c) {
+    c.phoneReady = false;
+    end(c);
+  }
+  function eligible(c) {
+    return c?.authed && !c.guest && c.phoneReady && !isMuted?.(c.user) &&
+      c.ws.readyState === c.ws.OPEN && servers.get(c.room)?.players.get(c.id) === c;
+  }
+  function phone(c,m) {
+    if (OFF || !c.room || !c.authed || c.guest) return;
+    if (m.op === "ready") {
+      c.phoneReady = m.ready === true;
+      if (!c.phoneReady) end(c);
+      return;
+    }
+    const call = c.phoneCall;
+    if (m.op === "dial") {
+      if (call) return;
+      const now = Date.now();
+      if (now < c.dialAt) return event(c,"cooldown");
+      c.dialAt = now + 3000;
+      const peer = typeof m.peer === "string" && ctx.byUser.get(m.peer);
+      if (!eligible(c) || !eligible(peer) || peer === c || c.room !== peer.room || blocks(c,peer))
+        return event(c,"unavailable");
+      if (peer.phoneCall) return event(c,"busy");
+      const link = c.phoneCall = peer.phoneCall = {a:c,b:peer,id:++nextId,connected:false};
+      link.timeout = setTimeout(()=>{ if (c.phoneCall === link) end(c,"missed"); },30000);
+      link.timeout.unref();
+      event(c,"dialing",peer,link.id);
+      event(peer,"ringing",c,link.id);
+      return;
+    }
+    if (!call || call.id !== m.id) return;
+    if (m.op === "end") return end(c,!call.connected && c===call.b ? "declined" : "ended");
+    if (m.op !== "answer" || call.b !== c || call.connected) return;
+    if (!eligible(c) || !eligible(call.a) || blocks(c,call.a) || c.room !== call.a.room)
+      return end(c,"unavailable");
+    clearTimeout(call.timeout);
+    call.connected = true;
+    event(c,"connected",call.a,call.id);
+    event(call.a,"connected",c,call.id);
+  }
+
   // Returns true when the binary message was handled (always, for now:
   // voice is the only binary message).
   function handle(client, data) {
@@ -52,12 +110,25 @@ export function createVoice(ctx) {
     const world = servers.get(client.room);
     const from = client.state;
     if (!world || !from || !Number.isInteger(client.netId)) return true;
+    // Bits 1..5 encode a public walkie channel. Zero is ordinary proximity.
+    const channel=frame[3]>>>1;
+    // Route 17 is private. Never fall back to proximity or public radio.
+    const call = client.phoneCall;
+    let peer;
+    if (channel === 17) {
+      if (!call?.connected || frame.length !== 327) return true;
+      peer = call.a === client ? call.b : call.a;
+      if (peer.phoneCall !== call || !eligible(peer) || blocks(client,peer) || client.room !== peer.room) {
+        end(client);
+        return true;
+      }
+    } else if (call?.connected || (channel && (channel>16 || channel!==client.radioChannel || frame.length!==327))) return true;
     client.speakingAt = now;
 
     let out = null;
     for (const c of world.players.values()) {
       if (c === client || c.ws.readyState !== c.ws.OPEN || !c.state || blocks(client, c)) continue;
-      if (Math.hypot(c.state.x - from.x, c.state.y - from.y, c.state.z - from.z) > RANGE) continue;
+      if (peer ? c !== peer : channel ? c.radioChannel!==channel : Math.hypot(c.state.x - from.x, c.state.y - from.y, c.state.z - from.z) > RANGE) continue;
       if (c.ws.bufferedAmount > 256 * 1024) continue;   // a listener who can't keep up skips frames
       if (!out) {
         out = Buffer.allocUnsafe(frame.length + HEADER_OUT - HEADER_IN);
@@ -70,5 +141,5 @@ export function createVoice(ctx) {
     return true;
   }
 
-  return { handle, range: RANGE, enabled: !OFF };
+  return { handle, phone, leave, end, range: RANGE, enabled: !OFF };
 }
