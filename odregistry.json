@@ -1,8 +1,8 @@
 {
   "format": 1,
-  "contentVersion": 591,
+  "contentVersion": 592,
   "minCompatible": 0,
-  "hash": "cb0c491673e9cd4a",
+  "hash": "462f29ad76152cb6",
   "entries": [
     { "id": "03449220b2140f48", "name": "world/cell/cell_-2_1", "category": "WorldCell", "flags": 26, "legacy": 0 },
     { "id": "0562df84943a25bf", "name": "weapon/rook_short_shotgun", "category": "Weapon", "flags": 47, "legacy": 62 },
@@ -158,6 +158,7 @@
     { "id": "cc4a17d72ac60cb8", "name": "vehicle/box-truck", "category": "Vehicle", "flags": 43, "legacy": 0 },
     { "id": "ce35eab6ecbefc2a", "name": "food/canned_beans", "category": "Item", "flags": 47, "legacy": 28 },
     { "id": "cee0734570c6b93e", "name": "world/cell/cell_-1_-1_far", "category": "WorldCell", "flags": 26, "legacy": 0 },
+    { "id": "d06180c7969d722c", "name": "vehicle/heavy-tow", "category": "Vehicle", "flags": 43, "legacy": 0 },
     { "id": "d0662f05e18a79e4", "name": "vehicle/moving-truck", "category": "Vehicle", "flags": 43, "legacy": 0 },
     { "id": "d0988573ef9ad3fa", "name": "vehicle/refrigerated-truck", "category": "Vehicle", "flags": 43, "legacy": 0 },
     { "id": "d10a3b842697b2ba", "name": "vehicle/trail-suv", "category": "Vehicle", "flags": 43, "legacy": 0 },

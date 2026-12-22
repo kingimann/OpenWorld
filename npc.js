@@ -210,7 +210,7 @@ export function createNpcs(ctx) {
 
   // Internal callback from vehicles.js only. An npc_hit with k=12 cannot
   // select this path, supply damage or choose the impulse.
-  function vehicleImpact(client, m, vehicle, reach, dmg, cooldown, velocity) {
+  function vehicleImpact(client, m, touches, dmg, cooldown, velocity) {
     const [world, npcs, id] = find(client, { id: m.npc });
     if (!world || ![m.x, m.y, m.z].every(n => Number.isFinite(n) && Math.abs(n) <= 5000)) return;
     const now = Date.now();
@@ -218,10 +218,10 @@ export function createNpcs(ctx) {
     if (rec?.down || now - (rec?.vehicleHitAt || 0) < cooldown) return;
     // Free route NPCs have no periodic reports. Accept their first location
     // only next to the car. Never move a tracked NPC based on a hit message.
-    if (dist(vehicle, m) > reach || Math.abs(vehicle.y - m.y) > 2.5) return;
+    if (!touches(m)) return;
     const fresh = rec?.seenAt && now - rec.seenAt < SEEN_MS;
     if (rec?.owner && (!fresh || now - rec.seenAt > 1000)) return;
-    if (fresh && (dist(vehicle, rec) > reach || dist(m, rec) > 2.5)) return;
+    if (fresh && (!touches(rec) || dist(m, rec) > 2.5)) return;
 
     // Bound unique, previously unknown contacts as well as repeated collisions.
     const tokens = Math.min(10, (client.npcContactTokens ?? 10) + (now - (client.npcContactAt || now)) * .008);
