@@ -66,6 +66,11 @@ export async function steamAccount(cfg, fetchFn, action, user, steamId) {
   }
   if (typeof steamId !== "string" || !/^\d{17}$/.test(steamId)) unavailable();
   if (action === "signin") return signIn(cfg, steamId, fetchFn);
+  if (action === "verify" && uuid.test(user)) {
+    const rows = await post(cfg, fetchFn, "/rest/v1/rpc/steam_link_owner", { p_steam_id: steamId });
+    if (!Array.isArray(rows)) unavailable();
+    return { matches: rows.length === 1 && rows[0].account_id === user };
+  }
   if (action !== "link" || !uuid.test(user)) unavailable();
   const result = await post(cfg, fetchFn, "/rest/v1/rpc/steam_link_account", { p_user_id: user, p_steam_id: steamId });
   if (result === "conflict")

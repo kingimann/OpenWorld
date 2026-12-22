@@ -5,6 +5,7 @@ import { account, Problem, remote, steamAccount, unavailable } from "./steamacco
 
 const ROUTE = "/auth/steam";
 const STATUS = ROUTE + "/status";
+const VERIFY = ROUTE + "/verify";
 const LINK = ROUTE + "/link";
 const WINDOW_MS = 10 * 60_000;
 const tries = new Map();
@@ -106,8 +107,8 @@ async function route(req, res, cfg, steam, fetchFn, path) {
     throw new Problem(403, "Launch OpenWorld from your Steam library to use this feature.");
   }
 
-  const action = status ? "status" : path === LINK ? "link" : "signin";
-  const user = path === LINK || (status && req.headers.authorization != null)
+  const action = status ? "status" : path === VERIFY ? "verify" : path === LINK ? "link" : "signin";
+  const user = path === LINK || path === VERIFY || (status && req.headers.authorization != null)
     ? await account(cfg, req.headers.authorization, fetchFn) : null;
   const steamId = status ? null : await checkTicket(steam, appId, body?.ticket, fetchFn);
   if (!steam.edgeToken) return json(res, 200, await steamAccount(cfg, fetchFn, action, user, steamId));
@@ -129,6 +130,7 @@ async function route(req, res, cfg, steam, fetchFn, path) {
     if (result?.linking !== true || typeof result.linked !== "boolean") unavailable();
     return json(res, 200, { enabled: true, linking: true, linked: !!user && result.linked });
   }
+  if (path === VERIFY) return json(res, 200, { matches: result?.matches === true });
   if (path === LINK) {
     if (result?.linked !== true) unavailable();
     return json(res, 200, { linked: true });
@@ -139,7 +141,7 @@ async function route(req, res, cfg, steam, fetchFn, path) {
 
 export function handleSteamRoutes(req, res, cfg, steam = steamConfig(), fetchFn = fetch) {
   const path = (req.url || "").split("?")[0];
-  if (![ROUTE, STATUS, LINK].includes(path)) return false;
+  if (![ROUTE, STATUS, LINK, VERIFY].includes(path)) return false;
   const method = path === STATUS ? "GET" : "POST";
   if (req.method !== method) { json(res, 405, { error: "Use " + method + "." }); return true; }
   route(req, res, cfg, steam, fetchFn, path).catch(err => {

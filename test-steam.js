@@ -184,6 +184,14 @@ try {
   fault = "";
   await call(login, 404, { ...sample, ticket: "1234567890123456" });
   assert.equal((await handle(new Request("https://auth.invalid"), env, mock, digest)).status, 401);
+  const verify = login + "/verify";
+  seen.length = 0;
+  await call(verify, 401, sample);
+  await call(verify, 403, sample, "guest");
+  assert.deepEqual(await call(verify, 200, sample, "user"), { matches: true });
+  assert.deepEqual(await call(verify, 200, sample, "other"), { matches: false });
+  assert.deepEqual(await call(verify, 200, { ...sample, ticket: "1234567890123456" }, "user"), { matches: false });
+  assert(!seen.includes("/rest/v1/rpc/steam_link_account") && !seen.includes("/auth/v1/admin/generate_link"));
   console.log("Steam linking and sign-in passed (" + n + " HTTP requests with local mocks)");
 } finally {
   server.close();
