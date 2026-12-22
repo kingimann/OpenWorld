@@ -7,9 +7,34 @@ import http from "node:http";
 import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
+import { createInterface } from "node:readline";
+import { join as pathJoin } from "node:path";
 
 const room = "courtyard", key = "o:" + room, settingsKey = "settings:" + key, configId = "m:official.settings";
 const roles = ["owner", "admin", "moderator", "player", "guest"];
+const proofCheck=process.platform==="win32" && process.argv.includes("--hardware-check");
+async function hardware(c,mutate=false){
+  c.send({t:"pc_start"});
+  const {id}=await c.next("pc_request");
+  const p=spawn(pathJoin(process.env.OW_PROOF_DIR,"OpenWorldProof.exe"),["client"],{windowsHide:true,stdio:["pipe","pipe","ignore"]});
+  let step=0;
+  const exit=once(p,"exit");
+  createInterface({input:p.stdout}).on("line",line=>{
+    if(mutate&&step===2){
+      const v=JSON.parse(line);v.PCR=Buffer.alloc(32).toString("base64");line=JSON.stringify(v);
+    }
+    for(let i=0;i<line.length;i+=9000)c.send({t:"pc_part",id,step,part:line.slice(i,i+9000),more:i+9000<line.length});
+    step+=2;
+  });
+  try{
+    const challenge=await c.next("pc_challenge");
+    assert.equal(challenge.id,id);
+    p.stdin.end(challenge.challenge+"\n");
+    const verdict=await c.next("pc_result");
+    assert.equal(verdict.verified,!mutate);assert.equal(verdict.secureBoot,!mutate);
+    assert.equal((await exit)[0],0);
+  }finally{p.stdin.end();}
+}
 const manages = role => role === "owner" || role === "admin";
 const secret = "local-test-service";
 const visible = { id: "fixture", cat: "fx", kind: "Chair", data: "{}" };
@@ -60,7 +85,7 @@ const mock = http.createServer(async (req, res) => {
 
 let child, port, log = "";
 const sockets = new Set();
-async function waitFor(label, read, ms = 4000) {
+async function waitFor(label, read, ms = proofCheck?30000:4000) {
   const until = Date.now() + ms;
   do {
     const v = read();
@@ -79,6 +104,7 @@ async function start() {
   log = "";
   child = spawn(process.execPath, ["server.js"], {
     env: { ...process.env, PORT: String(port), MASTER_URL: "", UPDATE_MANIFEST: "", OFFICIAL_SERVERS: "Courtyard",
+      OW_PROOF_LOCAL:proofCheck?"1":"0", OW_PROOF_DIR:proofCheck?process.env.OW_PROOF_DIR:"", OW_VPN_DIR:proofCheck?process.env.OW_VPN_DIR:"",
       SUPABASE_URL: "http://127.0.0.1:" + mock.address().port, SUPABASE_KEY: "local-test", SUPABASE_SECRET: secret,
       ADMIN_PORT: "0", MIN_CLIENT: "0", ROOM_LIMIT: "24", PLACED_FLUSH_MS: "80", ALLOW_GUESTS: "0" },
     stdio: ["ignore", "pipe", "pipe"],
@@ -245,6 +271,30 @@ async function run() {
   checkSettings(changed, { name: "My room", max: 6, access: "private", locked: true, pvp: true });
   assert.ok(!changed.manageOfficial);
   console.log("Legacy player-owned room settings still support passwords and changes without a revision.");
+  const visitor=again.find(c=>c.role==="moderator");
+  async function policy(selected,reason){
+    creator.clear();visitor.clear();
+    creator.send({t:"entry_rules",server:home.id,...selected});
+    const info=(await creator.next("server",m=>m.server.id===home.id)).server;
+    checkSettings(info,selected);
+    visitor.send({t:"join",server:home.id,password:"test",verified:true,secureBoot:true,sourceIP:"127.0.0.1"});
+    if(reason)assert.match((await visitor.next("join_failed")).msg,reason);
+    else assert.equal((await visitor.next("welcome")).server.id,home.id);
+  }
+  await policy({blockVM:false,blockVpn:false,requireBoot:false,requireTpm:false});
+  console.log("Room gates checked with separate host and visitor sockets. Removing restrictions permits entry.");
+  if(proofCheck){
+    await visitor.leave();
+    await hardware(creator);
+    const strict={requireTpm:true,requireBoot:true,blockVM:true,blockVpn:true};
+    await policy(strict,/Verify PC/);
+    await hardware(visitor,true);
+    await policy(strict,/Verify PC/);
+    await delay(15200);
+    await hardware(visitor);
+    await policy(strict);
+    console.log("Two sessions on this Windows PC passed separate fresh TPM proofs and measured Secure Boot. Missing and altered evidence were refused.");
+  }
 }
 
 mock.listen(0, "127.0.0.1");

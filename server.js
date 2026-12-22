@@ -62,6 +62,37 @@ import { createAntiCheat } from "./anticheat.js";
 import { createSky } from "./sky.js";
 import { createVoice } from "./voice.js";
 import { createProgress, TAPPED } from "./progress.js";
+import { pcProof } from "./pc-proof.js";
+import { vpnChecks,sourceIP } from "./vpn.js";
+import { fileURLToPath } from "node:url";
+const hosted=process.env.RENDER==="true" && process.env.EAC_MODE==="required";
+const checks=hosted ? {
+  ...process.env,
+  OW_PROOF_DIR:process.env.OW_PROOF_DIR || fileURLToPath(new URL("./attestation/bin",import.meta.url)),
+  OW_VPN_DIR:process.env.OW_VPN_DIR || fileURLToPath(new URL("./attestation/bin/vpn",import.meta.url)),
+  OW_PROXY_HOPS:process.env.OW_PROXY_HOPS || "1"
+} : process.env;
+const proof=pcProof((ws,msg)=>send(ws,msg),checks), networks=vpnChecks(checks);
+function rules(input={},base={}){
+  const selected={};
+  for(const key of ["requireTpm","requireBoot","blockVM","blockVpn"]){
+    const value=Object.hasOwn(input,key) ? input[key] : (base[key]??false);
+    if(typeof value!=="boolean")return null;
+    selected[key]=value;
+  }
+  return selected;
+}
+function deviceRules(c,w){
+  const issue=networks.denied(c,w);
+  if(issue)return issue;
+  if(!w.blockVM&&!w.requireTpm&&!w.requireBoot)return null;
+  if(proof.available(c)){
+    if(!(c.hardware?.until>Date.now()))return "Open Servers and choose Verify PC before joining this server.";
+    if(w.requireBoot&&!c.hardware.secureBoot)return "This server requires verified Secure Boot.";
+    return null;
+  }
+  return "This server requires a verified hardware TPM. Use the updated protected Windows Playtest.";
+}
 import { GUEST_TEXT, isAnonymous, guestIdentity, guestsFull } from "./guest.js";
 import { createUpdates, outdatedMessage } from "./updates.js";
 import { createAdmin } from "./admin.js";
@@ -153,7 +184,7 @@ const server = http.createServer((req, res) => {
     const ok = eac.mode !== "required" || eac.ready;
     res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok, eac, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 54, houseBlueprints: HOUSES.length, vehicleFleet: 2, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 54, houseBlueprints: HOUSES.length, vehicleFleet: 2, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -566,7 +597,11 @@ const admin = HOSTING || process.env.ADMIN_TOKEN ? createAdmin({
 // content.js)? The same people who could walk in: not banned, and the server is
 // open, or they own it, run it or are staff. Password and invite-only servers
 // stay closed to everyone else.
+function joinRule(c,world) {
+  return deviceRules(c,world);
+}
 function mayFollow(c, world) {
+  if (joinRule(c,world)) return false;
   if (world.settingsPending) return false;
   if (world.banned.has(c.user) || (perms.banned(world, c.user) && world.owner !== c.user && rank(c) < 1)) return false;
   if ((world.options ? managesOfficial(c, world) : rank(c) >= 1) || world.owner === c.user || perms.isOwner(c, world)) return true;
@@ -579,6 +614,7 @@ function info(world, viewer) {
   const friendNames = [];
   if (viewer && viewer.friends.size) for (const c of world.players.values()) if (viewer.friends.has(c.user)) { friends++; if (friendNames.length < 3) friendNames.push(c.name); }
   return { id: world.id, name: world.name, manageOfficial: managesOfficial(viewer, world),
+           ...rules(world), ruleVersion:1,
            settingsRev: world.settingsRev || 0, players: world.players.size, reserved: world.ghosts.size, rejoin: !!viewer && world.ghosts.has(viewer.user), max: world.max, official: world.official,
            owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, map: world.map || "city", seed: world.seed || DEFAULT_SEED, friends, friendNames,
            drops: (world.drops || defaultDrops()).mode, dropMinutes: (world.drops || defaultDrops()).minutes,   // dropped items (drops.js)
@@ -718,6 +754,9 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
     return null;
   }
   if (world.placedRetrying) return "This world's saved objects are still loading. Try again shortly.";
+  // Recheck after content download and on all invitation, party and reconnect routes.
+  const requirement=joinRule(client,world);
+  if(requirement)return requirement;
   if (!skipChecks) {
     if (world.banned.has(client.user)) return "You were removed from that server.";
     if (perms.banned(world, client.user) && world.owner !== client.user && rank(client) < 1) return "You are banned from that server.";
@@ -869,6 +908,10 @@ function settleSeed(world, chosen, force = false) {
 function createServer(client, m) {
   cancelEntry(client);
   if (!client.authed) return;
+  const selected=rules(m);
+  if(!selected)return notice(client.user,"Check your server entry requirements.");
+  const issue=deviceRules(client,selected);
+  if(issue)return notice(client.user,issue);
   if (client.guest) return notice(client.user, GUEST_TEXT.host);
   const now = Date.now();
   if (now - (client.createdAt || 0) < 10_000) return notice(client.user, "Wait a few seconds before making another server.");
@@ -881,6 +924,7 @@ function createServer(client, m) {
   client.createdAt = now;
   const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
                             password, access: cleanAccess(m), pvp: m.pvp === true, map: cleanMap(m.map), seed: m.seed, drops: cleanDrops(m) });
+  Object.assign(world,selected);
   const chosen = cleanSeed(m.seed);
   // Made from a published server template (hub.js): the list shows which one. The owner's game builds it.
   if (typeof m.template === "string" && /^c[0-9a-f]{12}$/.test(m.template)) {
@@ -928,7 +972,7 @@ function matchFor(client) {
   const group = matchGroup(client);
   const users = new Set(group.map((c) => c.user));
   const open = [...servers.values()].filter((w) => !w.settingsPending && w.access === "public" && !w.secret && occupancy(w) + group.filter((c) => c.room !== w.id && !w.ghosts.has(c.user)).length <= w.max
-                                                  && !group.some((c) => w.banned.has(c.user)));
+                                                  && !group.some((c) => w.banned.has(c.user) || joinRule(c,w)));
   const score = (w) => {
     let friends = 0;
     for (const c of w.players.values()) if (!users.has(c.user) && group.some((g) => g.friends.has(c.user))) friends++;
@@ -1002,7 +1046,7 @@ function refreshRoom(world) {
 }
 
 function validSettings(s) {
-  return s && typeof s.name === "string" && cleanTitle(s.name) === s.name &&
+  return s && !!rules(s) && typeof s.name === "string" && cleanTitle(s.name) === s.name &&
     Number.isInteger(s.max) && s.max >= 2 && s.max <= 10000 &&
     ACCESS.includes(s.access) && typeof s.pvp === "boolean" &&
     DROP_MODES.includes(s.drops) && Number.isInteger(s.dropMinutes) &&
@@ -1011,6 +1055,7 @@ function validSettings(s) {
 }
 
 function applyOfficial(w, s, live) {
+  Object.assign(w,rules(s));
   w.name = s.name;
   w.max = Math.min(s.max, ROOM_LIMIT);
   w.access = s.access;
@@ -1046,6 +1091,11 @@ async function editOfficial(c, w, m) {
     return reject("The settings have changed. Reopen Server settings and try again.");
   if (m.password !== undefined) return reject("Use invite-only access for an official server.");
   const s = { name: m.name, max: m.max, access: m.access, pvp: m.pvp, drops: m.drops, dropMinutes: m.dropMinutes, rev: m.rev + 1 };
+  const selected=rules(m,w);
+  if(!selected)return reject("Check your entry requirements.");
+  const issue=deviceRules(c,selected);
+  if(issue)return reject(issue);
+  Object.assign(s,selected);
   if (!validSettings(s) || s.max > ROOM_LIMIT) return reject("Check the name, player limit and drop settings.");
   if (s.max < occupancy(w)) return reject("Allow at least " + occupancy(w) + " slots for players and reconnects.");
   if (w.access !== s.access) {
@@ -1078,6 +1128,11 @@ function serverSettings(client, m) {
   if (world.options) return editOfficial(client, world, m);
   if (m.server !== undefined && m.server !== world.id) return;
   if ((world.owner !== client.user && world.creator !== client.user && rank(client) < 2) || world.official) return;
+  const selected=rules(m,world);
+  if(!selected)return notice(client.user,"Check your entry requirements.");
+  const issue=deviceRules(client,selected);
+  if(issue)return notice(client.user,issue);
+  Object.assign(world,selected);
   if (ACCESS.includes(m.access)) { world.access = m.access; world.listed = m.access === "public"; }
   if (typeof m.password === "string") world.secret = m.password ? hash(m.password.slice(0, 64)) : null;
   if (Number.isInteger(m.max)) world.max = Math.max(occupancy(world), 2, Math.min(ROOM_LIMIT, m.max));
@@ -1245,11 +1300,12 @@ function bringParty(client, world) {
 
 // ---------------- Connections ----------------
 
-wss.on("connection", (ws) => {
+wss.on("connection", (ws,req) => {
   const client = { ws, id: crypto.randomUUID().slice(0, 8), user: null, name: "", room: null, state: null,
                    authed: false, role: "player", alive: true, tokens: 90, last: Date.now(), joining: false, pass: null,
                    token: null, friends: new Set(), blocked: new Set(), lookups: 6, lookupAt: Date.now() };
   ws.client = client;
+  Object.defineProperty(client,"sourceIP",{value:sourceIP(req,checks)});
   const helloTimer = setTimeout(() => { if (!client.authed) fail(ws, "Sign-in timed out"); }, HELLO_TIMEOUT_MS);
   ws.on("pong", () => { client.alive = true; });
 
@@ -1336,6 +1392,7 @@ wss.on("connection", (ws) => {
       // for the same login, while a new sign-in still replaces the entity.
       if (previous) { previous.replaced = previous.token !== m.token; fail(previous.ws, "You signed in somewhere else."); goOffline(previous); }
       client.user = user.id;
+      client.verifiedSteam=protection.verifiedSteam(ws);
       client.name = user.name;
       client.username = user.username;
       client.role = user.role;
@@ -1347,10 +1404,12 @@ wss.on("connection", (ws) => {
       byUser.set(user.id, client);
       console.log(`${client.name} signed in${client.guest ? " as a guest" : ""}`);
       send(ws, { t: "lobby", user: client.user, name: client.name, username: client.username, role: client.role, partyLimit: PARTY_LIMIT, limit: ROOM_LIMIT,
-                 protocol: PROTOCOL, community: community.hosting, guest: client.guest,
+                 protocol: PROTOCOL, community: community.hosting, guest: client.guest, ruleVersion:1,
+                 platformCheck:proof.available(client),
+                 pcProof:proof.available(client),vpnReady:networks.available(),
                  voice: voice.enabled, voiceRange: voice.range });
       client.playerRestore = play.signedIn(client);   // loads saved progress
-      progress.signedIn(client);   // XP, level, perks, stats, achievements (progress.js)
+      progress.signedIn(client);
       rejoinParty(client);
       if (client.guest) sendPresence(client);   // guests have no friends or blocks
       else await Promise.all([loadFriends(client), loadBlocks(client)]);
@@ -1379,6 +1438,7 @@ wss.on("connection", (ws) => {
     if (client.playerRestore && !(await client.playerRestore)) return;
     if (ws.readyState !== ws.OPEN || !client.authed || byUser.get(client.user) !== client || stopping) return;
     switch (m.t) {
+      case "pc_start": case "pc_part": case "pc_cancel": return proof.handle(client,m);
       case "lockpick": return lockpicks.handle(client, m);
       case "face": return faceChanged(client, m.look);
       case "emote": return emoted(client, m);
@@ -1411,6 +1471,13 @@ wss.on("connection", (ws) => {
       case "match": return findMatch(client, m);
       case "match_cancel": return cancelMatch(client);
       case "server_invite": return serverInvite(client, m.to);
+      case "entry_rules": {
+        const w=servers.get(client.room), selected=rules(m,w??{});
+        if(!w || !selected || w.id!==m.server)return;
+        const drops=w.drops || defaultDrops();
+        return serverSettings(client,w.options ? {...selected,server:w.id,rev:m.rev,name:w.name,
+          access:w.access,pvp:w.pvp,max:w.max,drops:drops.mode,dropMinutes:drops.minutes} : {...selected,server:w.id});
+      }
       case "server_settings": return serverSettings(client, m);
       // Paid building always replies to the reserving pack, including in the
       // lobby and during draft transitions. It never runs on a draft view.
@@ -1472,7 +1539,7 @@ wss.on("connection", (ws) => {
     }
   });
 
-  ws.on("close", () => { clearTimeout(helloTimer); protection.remove(ws); goOffline(client); });
+  ws.on("close", () => { clearTimeout(helloTimer); proof.stop(client); protection.remove(ws); goOffline(client); });
   ws.on("error", () => {});
 });
 
