@@ -184,7 +184,7 @@ const server = http.createServer((req, res) => {
     const ok = eac.mode !== "required" || eac.ready;
     res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok, eac, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 54, houseBlueprints: HOUSES.length, vehicleFleet: 2, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 54, houseBlueprints: HOUSES.length, vehicleFleet: 2, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -525,7 +525,7 @@ const models = createModels({ servers: editServers, send, broadcast: editBroadca
 const materials = createMaterials({ servers: editServers, send, broadcast: editBroadcast, rank, placed, ...importRules });   // player materials, paint and images (materials.js)
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
-const voice = createVoice({ servers, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
+const voice = createVoice({ servers, byUser, send, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
 const fx = createFX({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
 const terrain = createTerrain({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-shaped ground (terrain.js)
 const voxel = createVoxel({ servers, send, broadcast, placed });   // Voxel land digging (voxel.js)
@@ -788,13 +788,14 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
     client.state = null;
     placeAt(client, pickSpawn(world, client), m || {});
   }
+  client.radioChannel = 0;
   world.players.set(client.id, client);
   client.enteredAt = Date.now();
   world.emptySince = 0;
   const snapshot = [...world.players.values()].filter((c) => c !== client).map((c) => entity(c))
     .concat([...world.ghosts.values()].map(ghostEntity));
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
-  send(client.ws, { t: "welcome", vehicleFleet: 2, vehicleStorage: 1, vehicleTowing: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
+  send(client.ws, { t: "welcome", phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, vehicleFleet: 2, vehicleStorage: 1, vehicleTowing: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, map: world.map || "city", seed: world.seed || DEFAULT_SEED, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
@@ -837,6 +838,7 @@ function finishJoin(client, world, m) {
 // disconnected or timeout. A drop (disconnected, timeout) keeps the body for
 // REJOIN_GRACE_MS so a reconnect comes back as the same entity.
 function leaveServer(client, why, reason = why === null ? "disconnected" : "left") {
+  voice.leave(client);
   lockpicks.left(client);
   cancelEntry(client);
   client.upload = null;
@@ -1484,6 +1486,13 @@ wss.on("connection", (ws,req) => {
       case "build_house":
       case "build_craft": return build.handle(client, m);
       case "community_hide": return community.hide(client, m.id);
+      case "phone": return voice.phone(client,m);
+      case "radio_tune":
+        if(client.room && voice.enabled && Number.isInteger(m.channel) && m.channel>=0 && m.channel<=16) {
+          client.radioChannel=m.channel;
+          send(client.ws,{t:"radio_tune",channel:client.radioChannel});
+        }
+        return;
       case "leave_server": return leaveServer(client, "");
       case "kick": return kickPlayer(client, m.id);
       case "close_server": return shutServer(client, m.server);
@@ -1661,6 +1670,8 @@ async function blocksChanged(client, withUser) {
   if (!otherId) return;
   await friendsChanged(client, otherId, true);
   if (!client.blocked.has(otherId)) return;
+  const call = client.phoneCall;
+  if (call && (call.a.user === otherId || call.b.user === otherId)) voice.end(client);
   for (const party of [...parties.values()]) {
     const a = party.invites.get(otherId), b = party.invites.get(client.user);
     if (a?.from === client.user) party.invites.delete(otherId);
