@@ -29,6 +29,7 @@ import { readEdit, sendText, fullFor, occupancy } from "./transfer.js";
 import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
 import { handleSteamRoutes } from "./steamauth.js";
+import { createProtection, ownsLinkedPlaytest } from "./eac.js";
 import { createPlay } from "./play.js";
 import { createQuests } from "./quests.js";
 import { createHub, supabaseRpc, delegatedRpc } from "./hub.js";
@@ -148,8 +149,10 @@ const server = http.createServer((req, res) => {
   if (req.url === "/health") {
     let players = 0;
     for (const s of servers.values()) players += s.players.size;
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
+    const eac = protection.health();
+    const ok = eac.mode !== "required" || eac.ready;
+    res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok, eac, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
                              content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 54, houseBlueprints: HOUSES.length, vehicleFleet: 2, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
@@ -158,6 +161,10 @@ const server = http.createServer((req, res) => {
 });
 
 const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 16384 });
+const protection = createProtection({
+  mode: process.env.EAC_MODE || "off", send, fail,
+  verify: (user, steamId) => ownsLinkedPlaytest({ url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET }, user, steamId)
+});
 
 const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
 const int = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
@@ -1250,13 +1257,20 @@ wss.on("connection", (ws) => {
     // The Unity restart handler immediately submits its final pack. Keep only
     // that path open during the grace period, under the usual rate and ledger checks.
     if (stopping && (isBinary || !client.authed || data[0] === 126 || Date.now() >= finalSaveUntil)) return;
-    if (isBinary) { voice.handle(client, data); return; }   // voice frames have their own rate limit (voice.js)
+    if (isBinary) { if(client.authed) voice.handle(client, data); return; }
+    let m;
+    if (!stopping && protection.has(ws) && data[0] !== 126) {
+      // SDK traffic has its own budget and never reaches gameplay handlers.
+      try { m = JSON.parse(data.toString()); } catch { return fail(ws, "Unreadable protected session message."); }
+      if (typeof m?.t === "string" && m.t.startsWith("eac_")) return protection.handle(ws, m);
+      if (!client.authed) return;
+    }
+    if (!client.authed && data[0] === 126) return;
     const now = Date.now();
     const frame = data[0] === 126;
     // An ordinary message cancels any abandoned partial edit. Never lose
     // the next leave, save or input message to a previous upload.
     if (!frame) client.upload = null;
-    let m;
     if (frame) {
       try {
         m = readEdit(client, data, now);
@@ -1280,7 +1294,7 @@ wss.on("connection", (ws) => {
       return;
     }
     client.tokens -= 1;
-    if (!frame) {
+    if (!frame && m === undefined) {
       try { m = JSON.parse(data.toString()); } catch { if (client.authed) ac.malformed(client, "unreadable message"); return; }
     }
     if (!m || typeof m !== "object") return;
@@ -1316,6 +1330,7 @@ wss.on("connection", (ws) => {
       if (stopping || ws.readyState !== ws.OPEN) return;
       if (Array.isArray(ban) && ban.length) return fail(ws, banText(ban[0].reason, ban[0].until));
       clearTimeout(helloTimer);
+      if (!(await protection.start(ws,user,m.eac)) || stopping || ws.readyState !== ws.OPEN) return;
       const previous = byUser.get(user.id);
       // A reconnect can beat the old socket's close event. Keep its seat
       // for the same login, while a new sign-in still replaces the entity.
@@ -1457,7 +1472,7 @@ wss.on("connection", (ws) => {
     }
   });
 
-  ws.on("close", () => { clearTimeout(helloTimer); goOffline(client); });
+  ws.on("close", () => { clearTimeout(helloTimer); protection.remove(ws); goOffline(client); });
   ws.on("error", () => {});
 });
 
@@ -1801,7 +1816,8 @@ async function shutdown(msg, exitCode = 0) {
   community.stop();
   sky.stop();
   setTimeout(() => {
-    for (const ws of wss.clients) ws.close(1012, "Server restarting");
+    for (const ws of wss.clients) { protection.remove(ws); ws.close(1012, "Server restarting"); }
+    protection.stop();
     process.exit(exitCode);
   }, 3000).unref?.();
 }
