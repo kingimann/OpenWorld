@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="'$(OS)'=='Windows_NT'">net9.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <DefineConstants Condition="'$(OS)'=='Windows_NT'">EOS_PLATFORM_WINDOWS_64</DefineConstants>
+    <DefineConstants Condition="'$(OS)'!='Windows_NT'">EOS_PLATFORM_LINUX_64</DefineConstants>
+    <NuGetAudit>false</NuGetAudit>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Verifier.cs"/>
+    <Compile Include="$(EpicRuntime)/EOS_SDK/**/*.cs"/>
+    <Content Condition="'$(OS)'=='Windows_NT'" Include="$(EpicRuntime)/Windows/x64/EOSSDK-Win64-Shipping.dll" Link="EOSSDK-Win64-Shipping.dll" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Condition="'$(OS)'!='Windows_NT'" Include="$(EpicRuntime)/Linux/libEOSSDK-Linux-Shipping.so" Link="libEOSSDK-Linux-Shipping.so" CopyToOutputDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>

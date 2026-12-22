@@ -1,0 +1,25 @@
+name: Playtest verification
+on:
+  pull_request:
+    paths: ["eac/**", "eac.js", "server.js", "test-eac.js", "steam*.js", "package*.json", ".github/workflows/eac.yml"]
+permissions:
+  contents: read
+jobs:
+  linux-verifier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+        env:
+          EAC_MODE: staged
+      - run: |
+          test -x eac/bin/live/Verifier
+          test -s eac/bin/live/libEOSSDK-Linux-Shipping.so
+          ldd eac/bin/live/libEOSSDK-Linux-Shipping.so | tee linux-libraries.txt
+          ! grep -q 'not found' linux-libraries.txt
+          node --check server.js
+          node test-eac.js

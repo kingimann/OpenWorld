@@ -5,3 +5,7 @@ standalone/.build/
 standalone/dist/
 standalone/tray/bin/
 standalone/tray/obj/
+
+eac/bin/
+eac/obj/
+eac/vendor/
