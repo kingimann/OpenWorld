@@ -102,96 +102,100 @@ console.log("ok   vehicle key ownership, alarms, locks, disconnect, bicycles and
 
 // Exercise the real placed store through a memory-only stand-in for its calls.
 // No client-supplied inventory, key holder or seat list is saved in the map.
-const kinds = [
+const fleetKinds = [
   [7,"BoxTruck",2], [8,"Flatbed",2], [9,"ServiceTruck",2], [10,"RefrigeratedTruck",2],
-  [11,"SUV",4], [12,"TrailSUV",4], [13,"Minivan",3], [14,"CamperVan",3]
+  [11,"SUV",4], [12,"TrailSUV",4], [13,"Minivan",3], [14,"CamperVan",3],
+  [15,"TowTruck",2], [16,"Rollback",2], [17,"MovingTruck",2], [18,"HeavyTow",2]
 ];
-const saved = new Map();
-async function openGarage() {
-  const owner = client("owner"), visitor = client("visitor");
-  const w = {id:"track",name:"Garage",owner:owner.user,players:new Map([[owner.id,owner],[visitor.id,visitor]])};
-  const replies = [], events = [], damage = [];
-  const env = {servers:new Map([[w.id,w]]), ac:{reach:()=>true},
-    send:(_,m)=>replies.push(m), broadcast:(_,m)=>events.push(m), damage:(_,from,to,hp)=>damage.push(hp)};
-  const placed = createPlaced({...env, secretCall: async (fn, args) => {
-    assert.equal(args.p_world,"p:owner:garage");
-    if (fn==="load_placed") return [...saved.values()];
-    assert.equal(fn,"save_placed");
-    for (const r of args.p_items) saved.set(r.id,structuredClone(r));
-    return args.p_items.length;
-  }});
-  await placed.ready(w);
-  const vehicles = createVehicles({...env,placed});
-  vehicles.entered(owner,w);
-  return {owner,visitor,w,placed,vehicles,replies,events,damage};
+// Keep each garage within the normal per-player placement cap of eight.
+for (const kinds of [fleetKinds.slice(0,8),fleetKinds.slice(8)]) {
+  const saved = new Map();
+  async function openGarage() {
+    const owner = client("owner"), visitor = client("visitor");
+    const w = {id:"track",name:"Garage",owner:owner.user,players:new Map([[owner.id,owner],[visitor.id,visitor]])};
+    const replies = [], events = [], damage = [];
+    const env = {servers:new Map([[w.id,w]]), ac:{reach:()=>true},
+      send:(_,m)=>replies.push(m), broadcast:(_,m)=>events.push(m), damage:(_,from,to,hp)=>damage.push(hp)};
+    const placed = createPlaced({...env, secretCall: async (fn, args) => {
+      assert.equal(args.p_world,"p:owner:garage");
+      if (fn==="load_placed") return [...saved.values()];
+      assert.equal(fn,"save_placed");
+      for (const r of args.p_items) saved.set(r.id,structuredClone(r));
+      return args.p_items.length;
+    }});
+    await placed.ready(w);
+    const vehicles = createVehicles({...env,placed});
+    vehicles.entered(owner,w);
+    return {owner,visitor,w,placed,vehicles,replies,events,damage};
+  }
+  const {owner,visitor,w,placed,vehicles,replies,damage} = await openGarage();
+  const prototype = {x:2,y:0,z:1,paint:97,qy:Math.SQRT1_2,qw:Math.SQRT1_2};
+  for (const k of [6,-1,19,8.5,"9",null]) {
+    const m = {...prototype,id:"b01234567",k};
+    vehicles.handle(owner,{...m,t:"veh_place"});
+    vehicles.handle(owner,{...m,t:"veh_enter",seat:0});
+    vehicles.handle(owner,{...m,t:"veh_key",op:"take"});
+    vehicles.handle(owner,{...m,t:"veh"});
+    assert.ok(vehicles.pickVehicle(owner,w,{...m,id:"street",phase:"start"}).error);
+    assert.equal(w.vehicles.size,0);
+  }
+  for (const [k,name,seats] of kinds) {
+    const id = "b"+k.toString(16).padStart(8,"0");
+    const m = {...prototype,id,k};
+    const action = (c,t,extra) => vehicles.handle(c,{...m,t,...extra});
+    action({...visitor,guest:true},"veh_place");
+    action({...owner,draft:{}},"veh_place");
+    assert.equal(w.vehicles.has(id),false);
+    action(owner,"veh_place",{cargo:[{id:4,a:99}],seats:["visitor"],holder:"visitor"});
+    const v = w.vehicles.get(id);
+    assert.deepEqual(v.seats,Array(seats).fill(""));
+    assert.equal(v.placedBy,owner.user);
+    assert.ok(!v.holder && !v.cargo);
+    action(visitor,"veh_move",{x:6});
+    action(visitor,"veh_remove");
+    assert.equal(w.vehicles.get(id).x,2);
+    action(owner,"veh_move",{x:3});
+    action(owner,"veh_lock",{on:1});
+    action(visitor,"veh_key",{op:"take"});
+    assert.match(replies.at(-1).msg,/locked/);
+    action(owner,"veh_enter",{seat:seats});
+    assert.match(replies.at(-1).msg,/seat/);
+    action(owner,"veh_enter",{seat:seats-1});
+    assert.equal(v.seats[seats-1],owner.id);
+    action(owner,"veh_exit");
+    action(owner,"veh_enter",{seat:0});
+    assert.match(replies.at(-1).msg,/key/);
+    action(owner,"veh_key",{op:"take"});
+    action(owner,"veh_enter",{seat:0});
+    assert.equal(v.seats[0],owner.id);
+    w.pvp=true;
+    v.movedAt=Date.now()-100;
+    action(owner,"veh",{x:4,vx:23,fu:82,hp:75});
+    owner.vehHits?.clear();
+    action(owner,"veh_hit",{pid:visitor.id});
+    assert.equal(damage.at(-1),k===11 || k===12 ? 40 : 46);
+    w.pvp=false;
+    action(owner,"veh_exit");
+    assert.equal(v.holder,owner.id);
+    const record=placed.get(w,id);
+    assert.equal(record.kind,name);
+    assert.deepEqual(JSON.parse(record.data),{k,paint:97,lk:1});
+    const result=vehicles.pickVehicle(visitor,w,{...m,id:"street"+k,phase:"start"});
+    assert.ok(result.resolve(true));
+    assert.equal(result.target.holder,visitor.id);
+  }
+  assert.equal(damage.length,kinds.length);
+  assert.ok(await placed.flushAll());
+  assert.equal(saved.size,kinds.length);
+  saved.set("solo",{...saved.values().next().value,id:"solo",kind:"SkidSteer",data:'{"k":6}'});
+  const restored=await openGarage();
+  const fleet=restored.replies.at(-1).list;
+  assert.equal(fleet.length,kinds.length);
+  for (const [k,name,seats] of kinds) {
+    const row=fleet.find(r=>r.k===k);
+    assert.equal(row.x,3,name);
+    assert.ok(Math.abs(row.qy-Math.SQRT1_2)<.001);
+    assert.deepEqual([row.paint,row.owner,row.lk,row.holder,row.seats],[97,"owner",1,"",Array(seats).fill("")]);
+  }
 }
-const {owner,visitor,w,placed,vehicles,replies,damage} = await openGarage();
-const prototype = {x:2,y:0,z:1,paint:97,qy:Math.SQRT1_2,qw:Math.SQRT1_2};
-for (const k of [6,-1,18,8.5,"9",null]) {
-  const m = {...prototype,id:"b01234567",k};
-  vehicles.handle(owner,{...m,t:"veh_place"});
-  vehicles.handle(owner,{...m,t:"veh_enter",seat:0});
-  vehicles.handle(owner,{...m,t:"veh_key",op:"take"});
-  vehicles.handle(owner,{...m,t:"veh"});
-  assert.ok(vehicles.pickVehicle(owner,w,{...m,id:"street",phase:"start"}).error);
-  assert.equal(w.vehicles.size,0);
-}
-for (const [k,name,seats] of kinds) {
-  const id = "b"+k.toString(16).padStart(8,"0");
-  const m = {...prototype,id,k};
-  const action = (c,t,extra) => vehicles.handle(c,{...m,t,...extra});
-  action({...visitor,guest:true},"veh_place");
-  action({...owner,draft:{}},"veh_place");
-  assert.equal(w.vehicles.has(id),false);
-  action(owner,"veh_place",{cargo:[{id:4,a:99}],seats:["visitor"],holder:"visitor"});
-  const v = w.vehicles.get(id);
-  assert.deepEqual(v.seats,Array(seats).fill(""));
-  assert.equal(v.placedBy,owner.user);
-  assert.ok(!v.holder && !v.cargo);
-  action(visitor,"veh_move",{x:6});
-  action(visitor,"veh_remove");
-  assert.equal(w.vehicles.get(id).x,2);
-  action(owner,"veh_move",{x:3});
-  action(owner,"veh_lock",{on:1});
-  action(visitor,"veh_key",{op:"take"});
-  assert.match(replies.at(-1).msg,/locked/);
-  action(owner,"veh_enter",{seat:seats});
-  assert.match(replies.at(-1).msg,/seat/);
-  action(owner,"veh_enter",{seat:seats-1});
-  assert.equal(v.seats[seats-1],owner.id);
-  action(owner,"veh_exit");
-  action(owner,"veh_enter",{seat:0});
-  assert.match(replies.at(-1).msg,/key/);
-  action(owner,"veh_key",{op:"take"});
-  action(owner,"veh_enter",{seat:0});
-  assert.equal(v.seats[0],owner.id);
-  w.pvp=true;
-  v.movedAt=Date.now()-100;
-  action(owner,"veh",{x:4,vx:23,fu:82,hp:75});
-  owner.vehHits?.clear();
-  action(owner,"veh_hit",{pid:visitor.id});
-  assert.equal(damage.at(-1),k===11 || k===12 ? 40 : 46);
-  w.pvp=false;
-  action(owner,"veh_exit");
-  assert.equal(v.holder,owner.id);
-  const record=placed.get(w,id);
-  assert.equal(record.kind,name);
-  assert.deepEqual(JSON.parse(record.data),{k,paint:97,lk:1});
-  const result=vehicles.pickVehicle(visitor,w,{...m,id:"street"+k,phase:"start"});
-  assert.ok(result.resolve(true));
-  assert.equal(result.target.holder,visitor.id);
-}
-assert.equal(damage.length,kinds.length);
-assert.ok(await placed.flushAll());
-assert.equal(saved.size,kinds.length);
-saved.set("solo",{...saved.values().next().value,id:"solo",kind:"SkidSteer",data:'{"k":6}'});
-const restored=await openGarage();
-const fleet=restored.replies.at(-1).list;
-assert.equal(fleet.length,kinds.length);
-for (const [k,name,seats] of kinds) {
-  const row=fleet.find(r=>r.k===k);
-  assert.equal(row.x,3,name);
-  assert.ok(Math.abs(row.qy-Math.SQRT1_2)<.001);
-  assert.deepEqual([row.paint,row.owner,row.lk,row.holder,row.seats],[97,"owner",1,"",Array(seats).fill("")]);
-}
-console.log("ok   eight fleet kinds, offline loader rejection, seats, locks, permissions, impacts and saved maps");
+console.log("ok   twelve fleet kinds, offline loader rejection, seats, locks, permissions, impacts and saved maps");

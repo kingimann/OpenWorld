@@ -53,7 +53,7 @@ import { createFX } from "./fx.js";
 import { createMaterials, checkMaterial, hasImage } from "./materials.js";
 import { createTerrain } from "./terrain.js";
 import { createVoxel } from "./voxel.js";
-import { replaceablePose, standingState } from "./movement.js";
+import { replaceablePose, standingState, vaultPose, coverPose } from "./movement.js";
 import { createComponents } from "./components.js";
 import { createMedia } from "./media.js";
 import { createCommunity } from "./community.js";
@@ -150,7 +150,7 @@ const server = http.createServer((req, res) => {
     for (const s of servers.values()) players += s.players.size;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 54, houseBlueprints: HOUSES.length, vehicleFleet: 2, vehicleStorage: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, workshopStations: 2, workshopProps: 54, houseBlueprints: HOUSES.length, vehicleFleet: 2, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -748,7 +748,7 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
   const snapshot = [...world.players.values()].filter((c) => c !== client).map((c) => entity(c))
     .concat([...world.ghosts.values()].map(ghostEntity));
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
-  send(client.ws, { t: "welcome", vehicleFleet: 2, vehicleStorage: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
+  send(client.ws, { t: "welcome", vehicleFleet: 2, vehicleStorage: 1, vehicleTowing: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, map: world.map || "city", seed: world.seed || DEFAULT_SEED, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
@@ -803,6 +803,8 @@ function leaveServer(client, why, reason = why === null ? "disconnected" : "left
     vehicles.left(client, world);   // frees the seat, veh_exit (vehicles.js)
     if ((reason === "disconnected" || reason === "timeout") && client.user && client.state) {
       const g = { netId: client.netId, id: client.id, user: client.user, name: client.name, username: client.username, role: client.role, guest: !!client.guest, state: { ...client.state, vx: 0, vz: 0, mx: 0, my: 0, f: client.state.f & 96, r: -1 } };
+      delete g.state.va;
+      delete g.state.cover;
       g.timer = setTimeout(() => despawnGhost(world, g.user, reason), REJOIN_GRACE_MS);
       world.ghosts.set(client.user, g);
       broadcast(world, { t: "away", netId: client.netId, id: client.id });
@@ -1369,6 +1371,19 @@ wss.on("connection", (ws) => {
         if (!client.room) return;
         const next = cleanState(m, client.state);
         if (!play.moved(client, next)) return;   // impossible speed: not relayed (play.js)
+        // The normal movement checks run before accepting a vault pose.
+        // Never keep it for the next ordinary sample or an absent player.
+        if (m.va && !client.vehicle && (client.hp ?? 100) > 0 && !(next.f & 2)) {
+          const pose = vaultPose(m.va);
+          if (pose) next.va = pose;
+        }
+        // A held lean survives idle snapshots. An ordinary state without
+        // cover releases it, including old clients and transitions into a vault.
+        if (m.cover && !next.va && !client.vehicle && (client.hp ?? 100) > 0 &&
+            !(next.f & 4) && next.r !== 9) {
+          const pose = coverPose(m.cover);
+          if (pose) next.cover = pose;
+        }
         client.state = next;
         broadcast(servers.get(client.room), { t: "s", id: client.id, netId: client.netId, ...client.state }, client);
         break;

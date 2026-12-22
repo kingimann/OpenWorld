@@ -182,9 +182,16 @@ async function drive(offset, speed) {
 await drive(0, 30);
 cal.say(run);
 assert(await ben.none(impact, 120), "a parked car cannot cause damage just by reporting velocity");
-await drive(.25, 2);
+await drive(.25, 2.49);
 cal.say(run);
-assert(await ben.none(impact, 120), "a slow car cannot deal NPC impact damage");
+assert(await ben.none(impact, 120), "a car just below 2.5 m/s cannot damage an NPC");
+await drive(.6, 2.5);
+cal.say({ ...run, npc: "5_-1/p1" });
+for (const peer of [cal, ben]) {
+  const h = await peer.next(impact);
+  assert(h.id === "5_-1/p1" && h.hp === 54 && h.vx === 2.5 && h.vz === 0,
+         "both players see a pedestrian knockdown at exactly 2.5 m/s");
+}
 ben.say({ t: "npc_claim", id: "traffic/remote", ...origin, x: origin.x + 80 });
 await cal.next(m => m.t === "npc_own" && m.id === "traffic/remote");
 await drive(1.75, 10);
@@ -215,6 +222,33 @@ assert(await ben.none(impact, 150), "stale vehicle motion cannot keep injuring N
 await drive(5, 10);
 cal.say({ ...run, npc: run.npc, x: origin.x + 4 });
 assert(await ben.none(impact, 150), "a stale owned NPC must receive fresh movement before another contact");
+
+// A rollback facing +X, backing up towards -X. Its deck reaches well beyond
+// the sedan range, but the same distance sideways or in front is not a hit.
+cal.say({ t: "veh_exit", id: car.id });
+await ben.next(m => m.t === "veh_exit" && m.id === car.id);
+const truck = { id: "npc_deck", k: 16, seat: 0, ...origin, ry: 90 };
+cal.say({ t: "veh_key", op: "take", ...truck });
+cal.say({ t: "veh_enter", ...truck });
+await ben.next(m => m.t === "veh_enter" && m.id === truck.id);
+await pause(90);
+const cab = { ...origin, x: origin.x - 1.2 };
+cal.say({ t: "veh", id: truck.id, ...cab, qx: 0, qy: Math.SQRT1_2, qz: 0, qw: Math.SQRT1_2, vx: -8, vz: 0 });
+await ben.next(m => m.t === "veh" && m.id === truck.id);
+const rear = { t: "veh_hit", id: truck.id, npc: "5_-1/p3", ...cab, x: cab.x - 6.9 };
+ben.say({ t: "npc_claim", id: "traffic/side", ...cab, z: cab.z + 2.25 });
+await cal.next(m => m.t === "npc_own" && m.id === "traffic/side");
+cal.say({ ...rear, x: cab.x, z: cab.z + 6.9 });
+cal.say({ ...rear, x: cab.x + 6.9 });
+cal.say({ ...rear, x: cab.x - 8 });
+cal.say({ ...rear, npc: "traffic/side", ...cab });
+assert(await ben.none(impact, 150), "a rollback rejects off-axis, front, too-far rear and forged tracked contacts");
+cal.say(rear);
+for (const peer of [cal, ben]) {
+  const h = await peer.next(m => impact(m) && m.id === rear.npc);
+  assert(h.hp === 47 && h.by === cw.id && h.vx === -8 && h.vz === 0,
+         "both players see a reversing rollback strike a pedestrian at its rear deck");
+}
 
 // Abrupt disconnect also releases control. Re-claiming an owned NPC cannot
 // move it, and no reporter can strike after its position expires.

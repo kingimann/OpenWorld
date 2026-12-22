@@ -56,12 +56,24 @@ const VEHICLES = [
   { name: "TowTruck", seats: 2, impact: 1.15 },
   { name: "Rollback", seats: 2, impact: 1.15 },
   { name: "MovingTruck", seats: 2, impact: 1.15 },
+  { name: "HeavyTow", seats: 2, impact: 1.15 },
 ];
 const vehicleKind = k => Number.isInteger(k) && VEHICLES[k] ? k : -1;
 const BICYCLE = 5;               // takes no fuel
 const HORN_MS = 400;             // one horn per this long per driver
 const HIT_COOLDOWN_MS = 800;     // the same driver hurts the same player at most this often
-const HIT_MIN_SPEED = 4;         // m/s, from the last accepted report
+const HIT_MIN_SPEED = 4;         // PvP, m/s from the last accepted report
+const NPC_HIT_MIN_SPEED = 2.5;   // pedestrians, corroborated by actual travel
+// StudioVehicleModels.Commercial and .Heavy colliders are offset from
+// the cab. Front is centre.z + size.z/2, rear is size.z/2 - centre.z.
+const freight = { halfWidth: 1.04, front: 2.51, rear: 3.43 };
+const truckBounds = {
+  7: freight, 8: freight, 9: freight, 10: freight,
+  15: { halfWidth: 1.11, front: 2.51, rear: 4.23 },
+  16: { halfWidth: 1.16, front: 2.51, rear: 6.78 },
+  17: { halfWidth: 1.18, front: 2.51, rear: 6.03 },
+  18: { halfWidth: 1.11, front: 2.51, rear: 4.23 },
+};
 const HIT_FRESH_MS = 1000;       // that report must be this recent
 const HIT_REACH = 3.5;           // metres, plus speed * HIT_REACH_PER_SPEED
 const HIT_REACH_PER_SPEED = 0.2;
@@ -174,7 +186,14 @@ export function createVehicles(ctx) {
     storage.close(client);
     client.vehicle = null;
     client.seat = -1;
-    send(client.ws, { t: "veh_all", list: [...stateOf(world).values()].map(summary) });
+    const list = stateOf(world);
+    send(client.ws, { t: "veh_all", list: [...list.values()].map(summary) });
+    for (const truck of list.values()) if (truck.tow) {
+      const car = list.get(truck.tow.target);
+      if (car?.carrier !== truck.id) continue;
+      send(client.ws, towMessage("sync", truck, car));
+      if (truck.tow.landing) send(client.ws, towMessage("release", truck, car, truck.tow.landing));
+    }
   }
 
   // Frees the player's seat and tells everyone still in the server.
@@ -189,6 +208,7 @@ export function createVehicles(ctx) {
     if (!v) return;
     if (v.seats[seat] !== client.id) seat = v.seats.indexOf(client.id);
     if (seat < 0) return;
+    if (seat === 0 && v.tow) dropTow(world, v);
     v.seats[seat] = "";
     v.at = Date.now();
     if (seat === 0) { v.e = 0; v.vx = 0; v.vy = 0; v.vz = 0; }
@@ -206,6 +226,7 @@ export function createVehicles(ctx) {
   }
 
   function closed(world) {
+    for (const v of world.vehicles?.values() || []) if (v.tow) clearTimeout(v.tow.timer);
     world.vehicles = null;
   }
 
@@ -219,7 +240,7 @@ export function createVehicles(ctx) {
   function makeRoom(world, list) {
     if (list.size < VEH_LIMIT) return true;
     let oldest = null;
-    for (const v of list.values()) if (!v.placedBy && v.seats.every((s) => !s) && (!oldest || v.at < oldest.at)) oldest = v;
+    for (const v of list.values()) if (!v.carrier && !v.placedBy && v.seats.every((s) => !s) && (!oldest || v.at < oldest.at)) oldest = v;
     if (!oldest) return false;
     // Clear the matching key on all clients before this street slot can
     // reappear with the same id after streaming. Placed cars never evict.
@@ -260,7 +281,7 @@ export function createVehicles(ctx) {
   }
 
   const storage = createVehicleStorage(ctx, {
-    idOf, vehicleKind, stateOf, mayRide,
+    idOf, vehicleKind, stateOf, mayRide: (c, world, v) => !v.carrier && mayRide(c, world, v),
     discover: (world, id, m) => streetVehicle(world, world.vehicles, id, m.k, m, m.ry)
   });
 
@@ -276,7 +297,7 @@ export function createVehicles(ctx) {
       if (!v) return { error: "Too many vehicles on this server." };
     }
     if (!near(c.state, v, 5)) return { error: "Move closer to the vehicle." };
-    if (v.k === BICYCLE || v.k !== m.k || v.hp <= 0 || v.e || v.seats.some(Boolean) || Math.hypot(v.vx, v.vy, v.vz) > .5)
+    if (v.carrier || v.k === BICYCLE || v.k !== m.k || v.hp <= 0 || v.e || v.seats.some(Boolean) || Math.hypot(v.vx, v.vy, v.vz) > .5)
       return { error: "Choose a parked, empty motor vehicle." };
     if (v.holder || v.disarmed) return { error: "The key is in use or the vehicle is disarmed." };
     const privateLock = !mayRide(c, world, v);
@@ -308,6 +329,7 @@ export function createVehicles(ctx) {
     const at = known || (Number.isFinite(m.x) && Number.isFinite(m.y) && Number.isFinite(m.z)
       ? { x: clamp(m.x, -5000, 5000), y: clamp(m.y, -5000, 5000), z: clamp(m.z, -5000, 5000) } : null);
     if (!at) return reject("Unknown vehicle.");
+    if (known?.carrier) return reject("This vehicle is being towed.");
     if (known && known.seats[seat]) return reject("That seat is taken.");
     const me = client.state;
     if (!me || Math.hypot(me.x - at.x, me.y - at.y, me.z - at.z) > ENTER_RANGE) return reject("You are too far away.");
@@ -337,6 +359,7 @@ export function createVehicles(ctx) {
     if (seat === 0) { v.movedAt = Date.now(); v.pusher = null; v.contactSpeed = 0; }   // the new driver's first report is timed from here
     client.vehicle = id;
     client.seat = seat;
+    if (client.state) delete client.state.cover;
     broadcast(world, { t: "veh_enter", id, k, seat, pid: client.id, n: client.netId, ...pose(v) });
   }
 
@@ -358,6 +381,7 @@ export function createVehicles(ctx) {
     if (v.k !== BICYCLE && v.holder !== client.id) return;
     if (m.id !== client.vehicle) return push(client, world, m, v);
     if (!move(client, v, m, false)) return;
+    if (v.tow) followTow(world, v);
     v.hp = r3(Math.min(v.hp, pick(m.hp, 0, 100, v.hp)));
     v.fu = r3(Math.min(v.fu, pick(m.fu, 0, 100, v.fu)));
     v.e = flag(m.e, v.e);
@@ -384,7 +408,7 @@ export function createVehicles(ctx) {
             seats: Array(VEHICLES[k].seats).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0 };
       list.set(id, v);
     } else {
-      if (v.seats[0]) return;
+      if (v.carrier || v.seats[0]) return;
       if (Math.hypot(me.x - v.x, me.y - v.y, me.z - v.z) > PUSH_RANGE) return;
       if (v.pusher && v.pusher !== client.id && now - v.pushAt <= PUSH_STALE_MS) return;
     }
@@ -430,6 +454,149 @@ export function createVehicles(ctx) {
     return true;
   }
 
+  // ---------------- Vehicle recovery ----------------
+  // The carrier's accepted movement is the only source of motion for a load.
+  // No second driver, client-supplied load trajectory, or persistent seat ID.
+  // Dimensions in metres from the Unity vehicle rig origin to the bumper, axle
+  // and collider centre. Only the heavy wrecker can lift an empty recovery rig.
+  const commercial = { nose: 2.51, axle: 1.6, heavy: true };
+  const van = { nose: 2.5, axle: 1.6, center: 0 };
+  const recovery = {
+    0: { nose: 2.1, axle: 1.25, center: .05 },
+    1: { nose: 2.4, axle: 1.6, center: -.1 },
+    3: van, 4: { nose: 2.4, axle: 1.4, center: -.025 },
+    7: commercial, 8: commercial, 9: commercial, 10: commercial,
+    11: { nose: 2.1, axle: 1.35, center: -.1 },
+    12: { nose: 2.1, axle: 1.35, center: -.24 },
+    13: van, 14: van, 15: commercial, 16: commercial, 17: commercial,
+  };
+  const towHeading = v => Math.atan2(2 * (v.qw * v.qy + v.qx * v.qz), 1 - 2 * (v.qy * v.qy + v.qx * v.qx));
+  const level = (v, min) => 1 - 2 * (v.qx ** 2 + v.qz ** 2) >= min;
+  const still = v => Math.hypot(v.vx, v.vy, v.vz) <= .55;
+  const towDuration = (truck, car) => truck.k === 16 ? 3740 : recovery[car.k].heavy ? 3820 : 2720;
+  function towMessage(op, truck, car, at = car) {
+    return { t: "veh_tow", op, id: truck.id, target: car.id, k: car.k, pid: truck.tow.pid, ...pose(at),
+      tk: truck.k, tx: truck.x, ty: truck.y, tz: truck.z, tqx: truck.qx, tqy: truck.qy, tqz: truck.qz, tqw: truck.qw };
+  }
+
+  // Match StudioVehicleTow.TryUnload and the lift/deck sockets. Clients solve
+  // individual wheel pitch and articulation against their streamed road meshes.
+  function behind(truck, car, ground = false) {
+    const { nose, axle, center, heavy } = recovery[car.k];
+    const deck = truck.k === 16, h = towHeading(truck);
+    const gap = ground ? (deck ? 8.76 : heavy ? 6.64 : 6.14) + nose :
+      deck ? 3.88 + center : (heavy ? 6.54 : 5.65) + axle;
+    return { x: r3(truck.x - gap * Math.sin(h)), z: r3(truck.z - gap * Math.cos(h)),
+      y: r3(truck.y + (ground ? .015 : deck ? .99 : .2)),
+      qx: 0, qy: r4(Math.sin(h / 2)), qz: 0, qw: r4(Math.cos(h / 2)) };
+  }
+
+  function dropTow(world, truck) {
+    const job = truck.tow;
+    if (!job) return;
+    const car = world.vehicles?.get(job.target);
+    clearTimeout(job.timer);
+    if (car?.carrier === truck.id) {
+      // On interruption before lift-off use the original spot. Once travelling,
+      // fall back to the truck's current location, never the original map cell.
+      const at = job.landing || (Date.now() < job.ready && near(truck, job.origin, .5)
+        ? job.start : behind(truck, car, true));
+      Object.assign(car, at, { vx: 0, vy: 0, vz: 0, at: Date.now(), movedAt: Date.now() });
+      delete car.carrier;
+      broadcast(world, towMessage("clear", truck, car));
+    }
+    delete truck.tow;
+  }
+
+  function followTow(world, truck) {
+    const job = truck.tow;
+    const car = world.vehicles.get(job.target);
+    if (!car || car.carrier !== truck.id || !level(truck, .55) ||
+        ((job.landing || Date.now() < job.ready) && (!near(truck, job.origin, .65) || !still(truck)))) {
+      dropTow(world, truck);
+      return;
+    }
+    Object.assign(car, behind(truck, car), { at: truck.at, movedAt: truck.movedAt });
+  }
+
+  function canHitch(truck, car, spec) {
+    // Compare the front bumper in the carrier's frame, not centre distance.
+    const h = towHeading(truck), a = towHeading(car), deck = truck.k === 16;
+    const x = car.x + spec.nose * Math.sin(a) - truck.x;
+    const z = car.z + spec.nose * Math.cos(a) - truck.z;
+    const lateral = x * Math.cos(h) - z * Math.sin(h);
+    const gap = -(x * Math.sin(h) + z * Math.cos(h)) - (deck ? 6.78 : 4.23);
+    // Small slack for suspension settling between the last two network ticks.
+    return Math.abs(lateral) <= 1.78 && Math.abs(car.y - truck.y) <= 1.1 &&
+      Math.cos(a - h) >= Math.cos(39 * Math.PI / 180) && level(car, .87) &&
+      gap >= (deck ? 1.65 : -.28) && gap <= (deck ? 5.63 : 4.38);
+  }
+
+  function tow(client, m) {
+    const world = servers.get(client.room);
+    const id = idOf(m), target = idOf({ id: m.target });
+    const denyTow = msg => send(client.ws, { t: "veh_tow", op: "deny", id, target, msg });
+    const truck = world?.vehicles?.get(id);
+    if (!truck || truck.carrier || (truck.k !== 15 && truck.k !== 16 && truck.k !== 18) || !target || target === id ||
+        client.vehicle !== id || truck.seats[0] !== client.id || truck.holder !== client.id ||
+        client.replaced || world.players.get(client.id) !== client)
+      return denyTow("Use the recovery truck from the driver's seat.");
+    const job = truck.tow;
+    if (m.op === "abort" && job?.target === target) return dropTow(world, truck);
+    if (client.draft || client.draftJoining || (client.hp ?? 100) <= 0 ||
+        !still(truck) || !level(truck, .91)) return denyTow("Stop the truck on level ground in the live world.");
+    const list = stateOf(world);
+    let car = list.get(target);
+    if (m.op === "release") {
+      if (job?.target !== target || car?.carrier !== id || job.landing || Date.now() < job.ready)
+        return denyTow("Wait for the vehicle to finish loading.");
+      const at = behind(truck, car, true);
+      // Accept only the surface height from the driver. The landing line and
+      // heading come from the carrier, even for a corrupt or stale request.
+      if (![m.x, m.y, m.z].every(Number.isFinite) ||
+          Math.hypot(at.x - m.x, at.z - m.z) > .5 || Math.abs(at.y - m.y) > 1.5)
+        return denyTow("Stop on level ground and check the unloading area.");
+      at.y = r3(m.y);
+      job.origin = pose(truck);
+      job.landing = at;
+      broadcast(world, towMessage("release", truck, car, at));
+      job.timer = setTimeout(() => {
+        if (truck.tow === job) dropTow(world, truck);
+      }, towDuration(truck, car));
+      job.timer.unref();
+      return;
+    }
+    if (m.op !== "attach" || job || truck.hp <= 0 || !mayRide(client, world, truck))
+      return denyTow("This recovery truck is unavailable.");
+    const spec = recovery[vehicleKind(m.k)];
+    if (!spec || (truck.k === 16 && spec.heavy) || ((m.k === 15 || m.k === 16) && truck.k !== 18))
+      return denyTow("Choose a compatible vehicle for this truck.");
+    if (placed?.lockedFor?.(world, id, null) || placed?.lockedFor?.(world, target, null))
+      return denyTow("Someone is editing a vehicle.");
+    if (!car) {
+      // Like veh_enter, allow a parked street spawn's first sighting. Never
+      // allocate a slot or evict a vehicle before all geometric checks pass.
+      if (PLACE_ID.test(target) || ![m.x,m.y,m.z].every(n => Number.isFinite(n) && Math.abs(n) <= 5000))
+        return denyTow("Unknown vehicle.");
+      const q = quat(m, { qx: 0, qy: 0, qz: 0, qw: 1 });
+      if (!canHitch(truck, { x:m.x, y:m.y, z:m.z, ...q }, spec)) return denyTow("Line up behind the truck.");
+      car = streetVehicle(world, list, target, m.k, m, 0);
+      if (!car) return denyTow("No room on this server.");
+      Object.assign(car, q);
+    }
+    if (car.k !== m.k || car.carrier || car.tow || car.seats.some(Boolean) || car.e || !still(car) ||
+        !canHitch(truck, car, spec)) return denyTow("Line up an empty parked vehicle behind the truck.");
+    if (!mayRide(client, world, car) || (car.holder && car.holder !== client.id))
+      return denyTow("This vehicle is locked or another player holds the key.");
+    truck.tow = { target, pid: client.id, origin: pose(truck), start: pose(car),
+      ready: Date.now() + towDuration(truck, car) };
+    car.carrier = id;
+    car.pusher = null;
+    car.vx = car.vy = car.vz = 0;
+    broadcast(world, towMessage("attach", truck, car));
+    followTow(world, truck);
+  }
+
   // ---------------- Horn and run-overs ----------------
 
   function horn(client, m) {
@@ -448,16 +615,34 @@ export function createVehicles(ctx) {
     return Math.round(base * VEHICLES[v.k].impact);
   }
 
+  function npcContact(v, speed) {
+    const box = truckBounds[v.k];
+    if (!box) {
+      const reach = HIT_REACH + Math.min(1.5, speed * .08);
+      return p => Math.abs(v.y - p.y) <= 2.5 &&
+        Math.hypot(v.x - p.x, v.y - p.y, v.z - p.z) <= reach;
+    }
+    // The rollback can touch a pedestrian seven metres behind its cab,
+    // but not seven metres to its side. Project against the accepted yaw.
+    // Allow the Unity overlap padding, NPC capsule and one physics tick.
+    const yaw = towHeading(v), sin = Math.sin(yaw), cos = Math.cos(yaw);
+    const pad = .35 + .30 + speed * .02;
+    return p => {
+      const dx = p.x - v.x, dz = p.z - v.z;
+      const along = dx * sin + dz * cos, across = dx * cos - dz * sin;
+      return Math.abs(v.y - p.y) <= 2.5 && Math.abs(across) <= box.halfWidth + pad &&
+        along >= -box.rear - pad && along <= box.front + pad;
+    };
+  }
+
   function hitNpc(client, m) {
     if (!ctx.npcImpact || m.pid || !client.vehicle || m.id !== client.vehicle || (client.hp ?? 100) <= 0) return;
     const v = servers.get(client.room)?.vehicles?.get(client.vehicle);
     if (!v || v.seats[0] !== client.id || (v.k !== BICYCLE && v.holder !== client.id)) return;
     const speed = v.contactSpeed;
-    if (!(speed >= HIT_MIN_SPEED) || Date.now() - v.movedAt > HIT_FRESH_MS) return;
-    // NPC contact is close range, even when the vehicle moves quickly.
-    const reach = HIT_REACH + Math.min(1.5, speed * 0.08);
+    if (!(speed >= NPC_HIT_MIN_SPEED) || Date.now() - v.movedAt > HIT_FRESH_MS) return;
     const scale = speed / Math.hypot(v.vx, v.vz);
-    ctx.npcImpact(client, m, v, reach, impactDamage(v, speed), HIT_COOLDOWN_MS,
+    ctx.npcImpact(client, m, npcContact(v, speed), impactDamage(v, speed), HIT_COOLDOWN_MS,
                   { vx: r3(v.vx * scale), vz: r3(v.vz * scale) });
   }
 
@@ -489,7 +674,7 @@ export function createVehicles(ctx) {
   // A known vehicle that is slow enough to refuel or repair, or null.
   function parked(world, m) {
     const v = world?.vehicles?.get(idOf(m));
-    return v && Math.hypot(v.vx, v.vz) < SLOW ? v : null;
+    return v && !v.carrier && Math.hypot(v.vx, v.vz) < SLOW ? v : null;
   }
 
   const near = (me, v, range) => !!me && Math.hypot(me.x - v.x, me.y - v.y, me.z - v.z) <= range;
@@ -573,6 +758,7 @@ export function createVehicles(ctx) {
     if (!v || !v.placedBy) return null;
     if (!canEdit(client, world, v)) { deny(client, id, "Only the owner, the server owner or staff can change this."); return null; }
     if (busy(client, world, id)) return null;
+    if (v.carrier) { deny(client, id, "This vehicle is being towed."); return null; }
     if (v.seats.some((s) => s)) { deny(client, id, "Someone is in it."); return null; }
     return v;
   }
@@ -628,6 +814,7 @@ export function createVehicles(ctx) {
     const id = typeof m.id === "string" && PLACE_ID.test(m.id) ? m.id : "";
     const v = world && id ? stateOf(world).get(id) : null;
     if (!v || !v.placedBy) return;
+    if (v.carrier || v.tow) return deny(client, id, "Finish recovery before changing locks.");
     if (!canEdit(client, world, v)) return deny(client, id, "Only the owner, the server owner or staff can lock this.");
     const on = m.on ? 1 : 0;
     if ((v.lk ? 1 : 0) === on) return;
@@ -651,6 +838,7 @@ export function createVehicles(ctx) {
       return true;
     }
     switch (m.t) {
+      case "veh_tow": tow(client, m); return true;
       case "veh_storage": storage.handle(client, m); return true;
       case "veh_key": enter(client, m, true); return true;
       case "veh_enter": enter(client, m); return true;

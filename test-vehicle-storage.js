@@ -74,7 +74,7 @@ const wood = {id:4,h:wireOf(4),x:2,y:0,r:true,a:3,wear:0,loaded:0};
   }
   w.placedLoaded=false; deny(ask(a,"open")); w.placedLoaded=true;
   w.players.delete(a.id); deny(ask(a,"open")); w.players.set(a.id,a);
-  for (const k of [2,5,6,18,-1,3.5]) deny(ask(a,"open",{k}));
+  for (const k of [2,5,6,19,-1,3.5]) deny(ask(a,"open",{k}));
   for (const part of [3,-1,1.5]) deny(ask(a,"open",{part}));
   const fake={id:"b01234567",k:0,x:0,y:0,z:0};
   for (const t of ["veh","veh_enter","veh_key"]) post(a,{...fake,t,seat:0,op:"take"});
@@ -192,7 +192,7 @@ console.log("ok   owner lock, no private update after locking, seated cabin acce
   for (const [k,width,height,rear] of [
     [0,6,4,2],[1,8,6,2.6],[3,8,8,2.5],[4,6,4,2.45],[7,8,12,3.3],[8,8,10,3.3],
     [9,6,9,3.3],[10,8,12,3.3],[11,6,6,2.3],[12,6,6,2.3],[13,8,7,2.5],[14,8,6,2.5],
-    [15,6,4,4.1],[16,8,12,6.65],[17,8,16,5.9]
+    [15,6,4,4.1],[16,8,12,6.65],[17,8,16,5.9],[18,6,4,4.1]
   ]) {
     const truck={id:"t"+String(k).padStart(39,"0"),k,ry:90};
     a.state={x:-rear-1.9,y:0,z:0}; deny(ask(a,"open",truck));
