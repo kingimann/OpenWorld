@@ -1,120 +1,190 @@
-// Tests for steamauth.js (POST /auth/steam) with Valve and Supabase faked.
+// Local HTTP only. All upstream calls use deterministic fixtures.
 import assert from "node:assert/strict";
+import { handle } from "./supabase/steam-edge.js";
+import { createHash } from "node:crypto";
 import http from "node:http";
-import {
-  handleSteamRoutes, steamConfig, steamReady, cleanName, steamEmail, steamUsername, steamPassword, checkTicket, steamSession,
-} from "./steamauth.js";
+import { once } from "node:events";
+import { handleSteamRoutes, steamConfig, steamReady } from "./steamauth.js";
 
-const STEAM_ID = "76561197960287930";
-const cfg = { url: "https://db.example", key: "pub", secret: "sec" };
-const steam = steamConfig({ STEAM_WEB_API_KEY: "k", STEAM_APP_ID: "480", STEAM_LINK_SECRET: "0123456789abcdef0123", STEAM_IDENTITY: "openworld" });
-
-// A fake world: Valve answers tickets, Supabase keeps users by email.
-function fakeWorld({ valve = "ok" } = {}) {
-  const users = new Map();
-  const calls = [];
-  const fetchFn = async (url, init = {}) => {
-    calls.push(url);
-    const reply = (status, body) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
-    if (url.includes("AuthenticateUserTicket")) {
-      const q = new URL(url).searchParams;
-      assert.equal(q.get("appid"), "480");
-      assert.equal(q.get("identity"), "openworld");
-      if (valve === "down") throw new Error("network");
-      if (valve === "bad" || q.get("ticket") === "DEAD0000DEAD0000") return reply(200, { response: { error: { errorcode: 101 } } });
-      return reply(200, { response: { params: { result: "OK", steamid: STEAM_ID, ownersteamid: STEAM_ID, vacbanned: valve === "vac", publisherbanned: false } } });
+const steam = steamConfig({ STEAM_WEB_API_KEY: "publisher-test", STEAM_APP_ID: "909740",
+  STEAM_PLAYTEST_APP_ID: "5930730", STEAM_REFUSE_BANNED: "1" });
+const cfg = { url: "https://auth.invalid", key: "pub", secret: "admin-test" };
+const id = "33333333-3333-4333-8333-333333333333";
+const other = "cccccccc-3333-4333-8333-333333333333";
+const first = "76561198000000001", second = "76561198000000002";
+const account = { id, email: "existing@example.invalid", email_confirmed_at: "2026-01-01", is_anonymous: false };
+const sample = { appId: 5930730, ticket: "ABCDEF1234567890", steamId: second, userId: other, email: "ignored@example.invalid" };
+const links = new Map(), seen = [];
+const ok = (data, status = 200) => ({ ok: status === 200, status, json: async () => data });
+const edgeToken = "1".repeat(64), digest = createHash("sha256").update(edgeToken).digest("hex");
+const env = { get: k => ({ SUPABASE_URL: cfg.url, SUPABASE_ANON_KEY: cfg.key, SUPABASE_SERVICE_ROLE_KEY: cfg.secret })[k] };
+let fault = "", username = account.email;
+async function mock(url, options) {
+  const u = new URL(url), path = u.pathname;
+  const data = JSON.parse(options.body || "{}");
+  seen.push(path);
+  assert.equal(options.redirect, "error");
+  if (path === "/ISteamUserAuth/AuthenticateUserTicket/v1/") {
+    assert.equal(u.host, "partner.steam-api.com");
+    assert.equal(u.searchParams.get("key"), "publisher-test");
+    assert.equal(u.searchParams.get("identity"), "openworld");
+    assert.equal(u.searchParams.get("appid"), String(expectedApp));
+    if (fault === "network") throw Error("publisher-test");
+    if (fault === "rejected") return ok({ response: { error: "invalid" } });
+    const steamid = u.searchParams.get("ticket") === sample.ticket ? first : second;
+    return ok({ response: { params: { steamid, ownersteamid: second, result: "OK", vacbanned: fault === "banned" } } });
+  }
+  if (path === "/ISteamUser/CheckAppOwnership/v4/") {
+    assert.equal(u.host, "partner.steam-api.com");
+    assert.equal(u.searchParams.get("appid"), String(expectedApp));
+    assert.equal(u.searchParams.get("key"), "publisher-test");
+    assert(!u.searchParams.has("ticket"));
+    if (fault === "service") return ok({}, 503);
+    if (fault === "uncertain") return ok({ appownership: {} });
+    if (fault === "checkPlayer") assert.equal(u.searchParams.get("steamid"), first);
+    return ok({ appownership: { ownsapp: fault !== "noAccess", permanent: false } });
+  }
+  assert.equal(u.origin, cfg.url);
+  if (path === "/functions/v1/openworld-steam") {
+    assert.deepEqual(Object.keys(data).sort(), ["action","steamId","user"]);
+    assert(!options.body.includes("publisher-test") && !options.body.includes(sample.ticket));
+    return await handle(new Request(url, options), env, mock, digest);
+  }
+  if (path === "/auth/v1/user") {
+    assert.equal(options.headers.apikey, "pub");
+    switch (options.headers.authorization) {
+      case "Bearer user": return ok({ ...account, email: username });
+      case "Bearer other": return ok({ ...account, id: other });
+      case "Bearer guest": return ok({ ...account, is_anonymous: true });
+      case "Bearer pending": return ok({ ...account, email_confirmed_at: null });
+      default: return ok({}, 401);
     }
-    const body = init.body ? JSON.parse(init.body) : {};
-    if (url.endsWith("/auth/v1/admin/users")) {
-      assert.equal(init.headers.apikey, "sec");
-      if (users.has(body.email)) return reply(422, { msg: "exists" });
-      users.set(body.email, body);
-      return reply(200, { id: "u1" });
-    }
-    if (url.includes("/auth/v1/token?grant_type=password")) {
-      assert.equal(init.headers.apikey, "pub");
-      const u = users.get(body.email);
-      if (!u || u.password !== body.password) return reply(400, { error: "invalid_grant" });
-      return reply(200, { access_token: "tok", refresh_token: "ref", expires_in: 3600, user: { id: "u1", email: body.email, user_metadata: u.user_metadata } });
-    }
-    return reply(404, {});
-  };
-  return { users, calls, fetchFn };
+  }
+  if (path === "/auth/v1/verify") {
+    assert.equal(options.headers.apikey, "pub");
+    assert.deepEqual(data, { type: "recovery", token_hash: "private-code" });
+    return ok({ access_token: "access", refresh_token: "refresh", expires_in: 3600,
+      user: { ...account, id: fault === "sessionId" ? other : id, email: fault === "sessionEmail" ? "new" : username } });
+  }
+  assert.equal(options.headers.apikey, cfg.secret);
+  if (path === "/rest/v1/rpc/steam_link_status")
+    return fault === "schema" ? ok({}, 404) : ok(links.has(data.p_user_id));
+  if (path === "/rest/v1/rpc/steam_link_account") {
+    const { p_user_id: user, p_steam_id: sid } = data;
+    if (links.get(user) === sid) return ok("linked");
+    if (links.has(user) || [...links.values()].includes(sid)) return ok("conflict");
+    links.set(user, sid);
+    return ok("linked");
+  }
+  if (path === "/rest/v1/rpc/steam_link_owner")
+    return ok(links.get(id) === data.p_steam_id ? [{ account_id: id, account_email: username, pending_code: fault === "pendingCode" }] : []);
+  if (path === "/auth/v1/admin/generate_link") {
+    assert.deepEqual(data, { type: "recovery", email: username });
+    return ok({ ...account, email_confirmed_at: fault === "linkUnconfirmed" ? null : account.email_confirmed_at, id: fault === "linkId" ? other : id, email: fault === "linkEmail" ? "changed" : username,
+      hashed_token: "private-code", verification_type: "recovery", action_link: "private-link" });
+  }
+  assert.fail("Unexpected upstream path " + path);
 }
 
-// Helpers
-assert.equal(cleanName("  <b>Iman</b>\u0007 "), "bIman/b");
-assert.equal(cleanName(""), "Steam player");
-assert.equal(cleanName("x".repeat(40)).length, 24);
-assert.equal(steamEmail(STEAM_ID), `steam-${STEAM_ID}@steam.openworld.invalid`);
-assert.equal(steamUsername(STEAM_ID), "steam_22202");
-assert.equal(steamPassword("a", STEAM_ID), steamPassword("a", STEAM_ID));
-assert.notEqual(steamPassword("a", STEAM_ID), steamPassword("b", STEAM_ID));
-assert.equal(steamReady(steam, cfg), true);
-assert.equal(steamReady(steamConfig({}), cfg), false);
-assert.equal(steamReady(steam, { ...cfg, secret: "" }), false);
-assert.equal(steamReady({ ...steam, linkSecret: "short" }, cfg), false);
-
-// Valve check
-{
-  const w = fakeWorld();
-  assert.deepEqual((await checkTicket(steam, "ABCD1234ABCD1234", w.fetchFn)).steamId, STEAM_ID);
-  assert.equal((await checkTicket(steam, "DEAD0000DEAD0000", w.fetchFn)).code, 401);
-  assert.equal((await checkTicket(steam, "ABCD1234ABCD1234", fakeWorld({ valve: "down" }).fetchFn)).code, 502);
-  assert.ok((await checkTicket(steam, "ABCD1234ABCD1234", fakeWorld({ valve: "vac" }).fetchFn)).steamId, "VAC bans are allowed unless STEAM_REFUSE_BANNED=1");
-  assert.equal((await checkTicket({ ...steam, refuseBanned: true }, "ABCD1234ABCD1234", fakeWorld({ valve: "vac" }).fetchFn)).code, 403);
+let expectedApp = sample.appId, active = steam;
+let service = cfg;
+const server = http.createServer((req, res) => {
+  if (!handleSteamRoutes(req, res, service, active, mock)) { res.writeHead(404); res.end(); }
+});
+server.listen(0, "127.0.0.1");
+await once(server, "listening");
+const login = "/auth/steam", link = login + "/link", status = login + "/status?appId=5930730";
+let n = 0;
+async function call(path, code, data = undefined, token = null) {
+  const headers = { "x-forwarded-for": "192.0.2." + (++n) };
+  if (token) headers.authorization = "Bearer " + token;
+  const r = await fetch("http://127.0.0.1:" + server.address().port + path,
+    { method: data === undefined ? "GET" : "POST", headers, body: JSON.stringify(data) });
+  const text = await r.text();
+  assert.equal(r.status, code, path + " expected " + code + ", received " + r.status);
+  if (!text) return;
+  assert.equal(r.headers.get("cache-control"), "no-store");
+  assert.doesNotMatch(text, /publisher-test|admin-test|private-code|private-link|ABCDEF123/);
+  if (code >= 400) { assert.equal(typeof JSON.parse(text).error, "string"); assert.doesNotMatch(text, /access_token|refresh_token/); }
+  return JSON.parse(text);
 }
 
-// Session: first use makes the account, the second signs straight in.
-{
-  const w = fakeWorld();
-  const first = await steamSession(cfg, steam, STEAM_ID, "Iman", w.fetchFn);
-  assert.equal(first.status, 200);
-  assert.equal(JSON.parse(first.body).access_token, "tok");
-  const made = w.users.get(steamEmail(STEAM_ID));
-  assert.equal(made.email_confirm, true);
-  assert.equal(made.user_metadata.display_name, "Iman");
-  assert.equal(made.user_metadata.username, "steam_22202");
-  const before = w.calls.length;
-  const again = await steamSession(cfg, steam, STEAM_ID, "Renamed", w.fetchFn);
-  assert.equal(again.status, 200);
-  assert.equal(w.calls.length - before, 1, "an existing Steam account signs in with one call");
-}
-
-// Over HTTP
-async function post(server, path, body, method = "POST") {
-  const { port } = server.address();
-  const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { "content-type": "application/json" }, body: method === "POST" ? body : undefined });
-  return { status: r.status, body: await r.json().catch(() => null) };
-}
-function serve(handler) {
-  return new Promise((ok) => { const s = http.createServer(handler); s.listen(0, "127.0.0.1", () => ok(s)); });
-}
-{
-  const w = fakeWorld();
-  const server = await serve((req, res) => { if (!handleSteamRoutes(req, res, cfg, steam, w.fetchFn)) { res.writeHead(404); res.end(); } });
-  let r = await post(server, "/auth/steam", JSON.stringify({ ticket: "ABCD1234ABCD1234", name: "Iman" }));
-  assert.equal(r.status, 200);
-  assert.equal(r.body.access_token, "tok");
-  r = await post(server, "/auth/steam", JSON.stringify({ ticket: "not hex!" }));
-  assert.equal(r.status, 400);
-  r = await post(server, "/auth/steam", "{");
-  assert.equal(r.status, 400);
-  r = await post(server, "/auth/steam", JSON.stringify({ ticket: "DEAD0000DEAD0000" }));
-  assert.equal(r.status, 401);
-  assert.match(r.body.error, /Steam/);
-  r = await post(server, "/auth/steam", "", "GET");
-  assert.equal(r.status, 405);
-  r = await post(server, "/other", "{}");
-  assert.equal(r.status, 404);
+try {
+  assert(!steamReady(steamConfig({}), cfg));
+  assert(steamReady(steam, cfg));
+  await call("/unrelated", 404);
+  await call(login, 405);
+  active = steamConfig({});
+  assert.deepEqual(await call(status, 200), { enabled: false, linking: false, linked: false });
+  await call(login, 503, sample);
+  active = steam;
+  assert.equal((await call(login + "/status?appId=480", 200)).enabled, false);
+  await call(link, 403, { ...sample, appId: 999 }, "user");
+  await call(login, 403, { ...sample, appId: ["909740"] });
+  await call(login, 400, { ...sample, ticket: "invalid" });
+  await call(login, 413, { ...sample, ticket: "AA".repeat(5000) });
+  assert.equal(seen.length, 0);
+  fault = "schema";
+  await call(status, 503);
+  fault = "";
+  assert.deepEqual(await call(status, 200), { enabled: true, linking: true, linked: false });
+  await call(link, 401, sample);
+  await call(link, 401, sample, "expired");
+  await call(link, 403, sample, "guest");
+  await call(link, 403, sample, "pending");
+  await call(status, 401, undefined, "expired");
+  assert(!seen.includes("/ISteamUserAuth/AuthenticateUserTicket/v1/"));
+  for (const [err, code] of [["network", 502], ["rejected", 401], ["banned", 403], ["noAccess", 403], ["service", 503], ["uncertain", 503]]) {
+    fault = err;
+    await call(link, code, sample, "user");
+  }
+  fault = "";
+  await call(login, 404, sample);
+  assert(!seen.includes("/auth/v1/admin/generate_link"));
+  assert.equal(links.size, 0);
+  assert.deepEqual(await call(link, 200, sample, "user"), { linked: true });
+  await call(link, 200, sample, "user");
+  await call(link, 409, sample, "other");
+  await call(link, 409, { ...sample, ticket: "DDDDDDDDDDDDDDDD" }, "user");
+  assert.deepEqual([...links], [[id, first]]);
+  assert.equal((await call(status, 200, undefined, "user")).linked, true);
+  assert.equal((await call(status, 200, undefined, "other")).linked, false);
+  assert.equal((await call(status, 200)).linked, false);
+  fault = "pendingCode";
+  await call(login, 409, sample);
+  assert(!seen.includes("/auth/v1/admin/generate_link"));
+  fault = "";
+  assert.equal((await call(login, 200, sample)).user.id, id);
+  expectedApp = 909740;
+  username = "renamed@example.invalid";
+  assert.equal((await call(login, 200, { ...sample, appId: expectedApp })).user.email, username);
+  assert.equal((await call(login, 200, { ticket: sample.ticket })).access_token, "access");
+  expectedApp = sample.appId;
+  for (fault of ["linkId", "linkEmail", "linkUnconfirmed", "sessionId", "sessionEmail"]) {
+    await call(login, 503, sample);
+    if (fault.startsWith("link")) assert.equal(seen.at(-1), "/auth/v1/admin/generate_link");
+  }
+  service = { ...cfg, secret: "" };
+  assert(!steamReady(steam, service));
+  active = { ...steam, edgeToken: "0".repeat(64) };
+  await call(status, 503);
+  active = { ...steam, edgeToken };
+  assert(steamReady(active, service));
+  assert.equal((await call(status, 200)).linked, false);
+  assert.equal((await call(status, 200, undefined, "user")).linked, true);
+  fault = "noAccess";
+  await call(login, 403, sample);
+  fault = "checkPlayer";
+  await call(link, 401, sample);
+  await call(link, 409, sample, "other");
+  assert.equal((await call(link, 200, sample, "user")).linked, true);
+  assert.equal((await call(login, 200, sample)).user.id, id);
+  fault = "pendingCode";
+  await call(login, 409, sample);
+  fault = "";
+  await call(login, 404, { ...sample, ticket: "1234567890123456" });
+  assert.equal((await handle(new Request("https://auth.invalid"), env, mock, digest)).status, 401);
+  console.log("Steam linking and sign-in passed (" + n + " HTTP requests with local mocks)");
+} finally {
   server.close();
-
-  // Not set up: 503 with a message the game shows as is.
-  const off = await serve((req, res) => handleSteamRoutes(req, res, cfg, steamConfig({}), w.fetchFn));
-  r = await post(off, "/auth/steam", JSON.stringify({ ticket: "ABCD1234ABCD1234" }));
-  assert.equal(r.status, 503);
-  assert.match(r.body.error, /isn't set up/);
-  off.close();
 }
-
-console.log("steam sign-in tests passed");
