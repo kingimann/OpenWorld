@@ -70,7 +70,7 @@ const checks=hosted ? {
   ...process.env,
   OW_PROOF_DIR:process.env.OW_PROOF_DIR || fileURLToPath(new URL("./attestation/bin",import.meta.url)),
   OW_VPN_DIR:process.env.OW_VPN_DIR || fileURLToPath(new URL("./attestation/bin/vpn",import.meta.url)),
-  OW_PROXY_HOPS:process.env.OW_PROXY_HOPS || "1"
+  OW_PROXY_HOPS:process.env.OW_PROXY_HOPS || "edge"
 } : process.env;
 const proof=pcProof((ws,msg)=>send(ws,msg),checks), networks=vpnChecks(checks);
 function rules(input={},base={}){

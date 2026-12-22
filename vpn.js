@@ -18,9 +18,33 @@ export function readRanges(a,b){
   return ranges;
 }
 
+// Render's public ingress is behind Cloudflare. Never accept a client-provided
+// prefix. Walk back only over known proxies to the address asserted by the edge.
+// Reviewed against https://www.cloudflare.com/ips/ on 2026-12-22.
+const edgeHops=readRanges(
+  ["173.245.48.0/20","103.21.244.0/22","103.22.200.0/22","103.31.4.0/22",
+   "141.101.64.0/18","108.162.192.0/18","190.93.240.0/20","188.114.96.0/20",
+   "197.234.240.0/22","198.41.128.0/17","162.158.0.0/15","104.16.0.0/13",
+   "104.24.0.0/14","172.64.0.0/13","131.0.72.0/22","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"].join("\n"),
+  ["2400:cb00::/32","2606:4700::/32","2803:f800::/32","2405:b500::/32",
+   "2405:8100::/32","2a06:98c0::/29","2c0f:f248::/32"].join("\n")
+);
+function edgeAddress(headers){
+  const client=headers?.["cf-connecting-ip"];
+  if(!headers?.["cf-ray"] || typeof client!=="string" || !isIP(client))return "";
+  const chain=String(headers["x-forwarded-for"]||"").split(",").slice(-6);
+  for(const hop of chain.reverse()){
+    const addr=hop.trim();
+    if(addr===client)return client;
+    if(!isIP(addr)||!edgeHops.check(addr,isIP(addr)===4?"ipv4":"ipv6"))return "";
+  }
+  return "";
+}
+
 // Direct connections always use the TCP peer. For a known reverse proxy,
 // configure its exact trusted hop count. Ignore player-supplied leading values.
 export function sourceIP(req,env=process.env){
+  if(env.RENDER==="true" && env.OW_PROXY_HOPS==="edge")return edgeAddress(req.headers);
   const count=Number(env.OW_PROXY_HOPS??(env.RENDER?NaN:0));
   if(!Number.isInteger(count)||count<0||count>6)return "";
   const ip=count?String(req?.headers?.["x-forwarded-for"]||"").split(",").at(-count)?.trim():req?.socket?.remoteAddress;
@@ -46,7 +70,7 @@ export function vpnChecks(env=process.env,now=Date.now){
       else reload();
     }),86400000).unref();
   }
-  function available(){return !!ranges&&now()<until&&(!env.RENDER||/^[1-6]$/.test(env.OW_PROXY_HOPS));}
+  function available(){return !!ranges&&now()<until&&(!env.RENDER||/^(?:[1-6]|edge)$/.test(env.OW_PROXY_HOPS));}
   function denied(c,w){
     if(!w.blockVpn)return null;
     const ip=c.sourceIP;
