@@ -18,8 +18,8 @@ try {
   if(digest!=="625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f")throw Error("Go download checksum mismatch");
   run("tar",["-xzf",archive,"-C",tmp]);
   mkdirSync(bin,{recursive:true});
-  run(join(tmp,"go/bin/go"),["build","-buildvcs=false","-mod=readonly","-trimpath","-o",join(bin,"OpenWorldProof"),"."],
-    {CGO_ENABLED:"0",GOMAXPROCS:"2",GOTOOLCHAIN:"local"});
+  run(join(tmp,"go/bin/go"),["build","-modcacherw","-buildvcs=false","-mod=readonly","-trimpath","-o",join(bin,"OpenWorldProof"),"."],
+    {GOPATH:join(tmp,"modules"),CGO_ENABLED:"0",GOMAXPROCS:"2",GOTOOLCHAIN:"local"});
   for(const file of ["roots.pem","issuing.pem"])copyFileSync(join(cwd,"trust",file),join(bin,file));
   run(process.execPath,["../vpn-update.js"],{OW_VPN_DIR:process.env.OW_VPN_DIR||join(bin,"vpn")});
 } finally {
