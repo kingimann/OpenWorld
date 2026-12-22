@@ -9,3 +9,5 @@ standalone/tray/obj/
 eac/bin/
 eac/obj/
 eac/vendor/
+
+/attestation/bin/

@@ -135,6 +135,7 @@ export function createProtection({mode="off", worker, verify, send, fail, timeou
       try {ok=await verify(p.user,m.data);}catch{return reject(p,unavailable);}
       if(!current(p))return;
       if(ok!==true)return reject(p,linked);
+      p.verifiedSteam=m.data;
       p.stage="verified";send(p.ws,{t:"eac_verified"});return;
     }
     if(m.op==="data" && (p.stage==="registered" || p.stage==="ready")){
@@ -150,6 +151,6 @@ export function createProtection({mode="off", worker, verify, send, fail, timeou
     }
     reject(p);
   });
-  return {start,remove,handle,has:ws=>sockets.has(ws),stop:()=>worker?.stop(),
+  return {start,remove,handle,has:ws=>sockets.has(ws),verifiedSteam:ws=>sockets.get(ws)?.verifiedSteam,stop:()=>worker?.stop(),
     health:()=>({mode,ready:enabled && worker.ready})};
 }

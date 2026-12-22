@@ -1,7 +1,7 @@
 name: Playtest verification
 on:
   pull_request:
-    paths: ["eac/**", "eac.js", "server.js", "test-eac.js", "steam*.js", "package*.json", ".github/workflows/eac.yml"]
+    paths: ["attestation/**", "vpn*.js", "pc-proof.js", "test-verified-entry.js", "eac/**", "eac.js", "server.js", "test-eac.js", "steam*.js", "package*.json", ".github/workflows/eac.yml"]
 permissions:
   contents: read
 jobs:
@@ -23,3 +23,7 @@ jobs:
           ! grep -q 'not found' linux-libraries.txt
           node --check server.js
           node test-eac.js
+          test -x attestation/bin/OpenWorldProof
+          test -s attestation/bin/vpn/vpn.json
+          node test-verified-entry.js
+          node test-official-settings.js

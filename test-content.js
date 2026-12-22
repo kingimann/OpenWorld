@@ -156,7 +156,16 @@ srv.close();
 // ---- A real server: preload with nothing to download ----
 const PORT = 18000 + Math.floor(Math.random() * 1000);
 const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(PORT), ALLOW_GUESTS: "1", SUPABASE_URL: "", SUPABASE_KEY: "" }, stdio: "ignore" });
-await new Promise((r) => setTimeout(r, 700));
+const deadline=Date.now()+10000;
+while(true){
+  const response=await fetch("http://127.0.0.1:"+PORT+"/health",{signal:AbortSignal.timeout(500)}).catch(()=>null);
+  if(response?.ok){await response.text();break;}
+  if(proc.exitCode!==null || Date.now()>deadline){
+    proc.kill();
+    throw Error("Content test server did not become healthy");
+  }
+  await new Promise(r=>setTimeout(r,100));
+}
 function client(hello) {
   const sock = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
   const inbox = [];
