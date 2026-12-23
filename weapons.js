@@ -85,8 +85,15 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     const aim = !!w && m.aim === true;
     // Four two-bit visual selections. Neither these nor the replay
     // pattern below enter damage, cadence or ammo accounting.
-    const mods = w && ["pistol", "rifle", "shotgun"].includes(w.kind) &&
+    let mods = w && ["pistol", "rifle", "shotgun"].includes(w.kind) &&
       Number.isInteger(m.mods) && m.mods >= 0 && m.mods <= 255 ? m.mods : 0;
+    // Legacy clients have cosmetic presets. Inventory clients must own each selection.
+    if (client.gunParts && mods) {
+      for (let slot = 0; slot < 4; slot++) {
+        const choice = (mods >> (2 * slot)) & 3;
+        if (choice && !(ac.supplyCount(client, 70 + slot * 3 + choice) > 0)) mods &= ~(3 << (2 * slot));
+      }
+    }
     const before = client.arm;
     const at = Date.now();
     const pose = motion(w, m.pose);

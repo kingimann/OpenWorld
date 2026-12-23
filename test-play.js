@@ -118,7 +118,7 @@ const won = await cal.next((m) => m.t === "took");
 const lost = await dee.next((m) => m.t === "take_denied");
 assert(won.n === seen.item.n && lost.n === seen.item.n, "two grabs at once: the first gets it, the second is told");
 const eve = await guest("Eve");
-cal.say({ t: "drop", id: 15, a: 1, x: at.x, y: at.y, z: at.z + 0.5, inner: [{ id: 1, a: 2, x: 0, y: 0 }, { id: 77 }] });
+cal.say({ t: "drop", id: 15, a: 1, x: at.x, y: at.y, z: at.z + 0.5, inner: [{ id: 1, a: 2, x: 0, y: 0 }, { id: 9999 }] });
 await cal.next((m) => m.t === "item");
 eve.say({ t: "join", server: quiet.server.id });
 await eve.next((m) => m.t === "welcome");

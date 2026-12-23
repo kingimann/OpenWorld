@@ -318,7 +318,7 @@ function send(ws, obj) {
   if ((obj.t === "world_reload" || obj.t === "placed_world" || obj.t === "world_reset") && ws.client)
     ws.client.fireWire = null;
   if (ws.readyState === ws.OPEN) sendText(ws, JSON.stringify(obj));
-  if (TAPPED.has(obj.t)) progress.sent(ws.client, obj);   // XP for what the server accepted (progress.js)
+  if (TAPPED.has(obj.t) && !ws.client?.survival) progress.sent(ws.client, obj);   // XP for what the server accepted (progress.js)
 }
 
 // A client that stops reading (stalled connection) would otherwise buffer every
@@ -330,7 +330,7 @@ function broadcast(world, obj, except) {
   if (!world) return;
   const text = JSON.stringify(obj);
   const state = replaceablePose(obj);
-  if (TAPPED.has(obj.t)) progress.seen(world, obj);   // XP for what the server accepted (progress.js)
+  if (TAPPED.has(obj.t) && !world.creative) progress.seen(world, obj);   // XP for what the server accepted (progress.js)
   for (const c of world.players.values()) {
     if (c === except || c.ws.readyState !== c.ws.OPEN) continue;
     if (state && c.ws.bufferedAmount > STATE_BACKLOG) continue;
@@ -616,7 +616,7 @@ function info(world, viewer) {
   return { id: world.id, name: world.name, manageOfficial: managesOfficial(viewer, world),
            ...rules(world), ruleVersion:1,
            settingsRev: world.settingsRev || 0, players: world.players.size, reserved: world.ghosts.size, rejoin: !!viewer && world.ghosts.has(viewer.user), max: world.max, official: world.official,
-           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, pvp: world.pvp, map: world.map || "city", seed: world.seed || DEFAULT_SEED, friends, friendNames,
+           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, creative: !!world.creative, pvp: world.pvp, map: world.map || "city", seed: world.seed || DEFAULT_SEED, friends, friendNames,
            drops: (world.drops || defaultDrops()).mode, dropMinutes: (world.drops || defaultDrops()).minutes,   // dropped items (drops.js)
            template: world.template || "", templateName: world.templateName || "",
            key: placed.keyOf(world) };   // what subscriptions remember (content.js)
@@ -743,6 +743,8 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
   cancelEntry(client);
   if (!world) return "That server is no longer running.";
   if (client.room === world.id) return null;
+  if (world.creative && !client.creativeProtocol) return "Update your game to join a Creative server.";
+  if ((world.creative || client.survival) && client.blueprintBusy) return "Wait for your house purchase to finish.";
   if (world.settingsPending) {
     client.contentPending = null;
     world.waiting.add(client);
@@ -926,6 +928,7 @@ function createServer(client, m) {
   client.createdAt = now;
   const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
                             password, access: cleanAccess(m), pvp: m.pvp === true, map: cleanMap(m.map), seed: m.seed, drops: cleanDrops(m) });
+  world.creative = client.creativeProtocol && m.creative === true;
   Object.assign(world,selected);
   const chosen = cleanSeed(m.seed);
   // Made from a published server template (hub.js): the list shows which one. The owner's game builds it.
@@ -1401,6 +1404,8 @@ wss.on("connection", (ws,req) => {
       client.guest = !!user.guest;
       client.token = m.token;
       client.authed = true;
+      client.gunParts = m.gunParts === 1;
+      client.creativeProtocol = m.creativeVersion === 1;
       client.bulk = m.bulk === 1;
       if (client.bulk) send(ws, { t: "bulk_ready", v: 1 });
       byUser.set(user.id, client);
@@ -1527,6 +1532,7 @@ wss.on("connection", (ws,req) => {
         if (client.room && drafts.run(client, () => scripts.handle(client, m))) return;   // player-made scripts (scripts.js)
         if (client.room && drafts.run(client, () => ui.handle(client, m))) return;   // player-made interfaces (ui.js)
         if (client.room && drafts.run(client, () => build.handle(client, m))) return;   // base building (build.js)
+        if (client.survival && /^(bank_|apt_)/.test(m.t)) return notice(client.user, "Banking and rentals require Survival.");
         if (apartments.handle(client, m)) return;
         if (bank.handle(client, m)) return;   // bank_* accounts, deposits, withdrawals, transfers (bank.js)   // apt_* rented flats (apartments.js)
         if (client.room && drafts.run(client, () => prefabs.handle(client, m))) return;   // prefab instances (prefabs.js)

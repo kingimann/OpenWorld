@@ -78,7 +78,7 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
   function keyOf(world) {
     if (!world.placedKey) {
       const name = String(world.name || "").trim().toLowerCase().slice(0, 40);
-      world.placedKey = world.official ? `o:${world.id}` : world.owner ? `p:${world.owner}:${name}` : `s:${world.id}`;
+      world.placedKey = world.official ? `o:${world.id}` : world.owner ? `${world.creative ? "c" : "p"}:${world.owner}:${name}` : `s:${world.id}`;
     }
     return world.placedKey;
   }
