@@ -333,7 +333,7 @@ export function createPlaced({ secretCall, send, broadcast, gameState = ["script
   function report(c, world, m) {
     if (keeperOf(world) !== c) return;
     const r = get(world, m.id);
-    if (!r || isShelf(r) || !gameState.includes(r.cat) || typeof m.state !== "string" || m.state.length > STATE_MAX) return;
+    if (!r || isShelf(r) || (r.cat==="fx" && r.kind==="Workshop") || !gameState.includes(r.cat) || typeof m.state !== "string" || m.state.length > STATE_MAX) return;
     try { if (typeof JSON.parse(m.state) !== "object") return; } catch { return; }
     if (r.state === m.state) return;
     const b = (c.placedRate ||= { tokens: 20, at: Date.now() });

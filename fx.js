@@ -150,7 +150,7 @@ export function sendFirePatches(world, patches, sendText) {
   }
 }
 
-export function createFX({ servers, send, broadcast, rank, placed }) {
+export function createFX({ servers, send, broadcast, rank, placed, serve }) {
   const CAT = "fx";
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "fx_error", msg });
@@ -280,7 +280,7 @@ export function createFX({ servers, send, broadcast, rank, placed }) {
           return error(c, "Only the server owner or staff can enable fire damage.");
         n.data = checked.data;
         n.label = checked.parsed.name;
-        if (r.kind !== "Shelving") n.state = "";   // Shelf inventory survives changes of style.
+        if (r.kind !== "Shelving" && r.kind !== "Workshop") n.state = "";   // Shelf inventory survives changes of style.
       }
       const x = num(it.x, -5000, 5000, r.x), y = num(it.y, -5000, 5000, r.y), z = num(it.z, -5000, 5000, r.z);
       if (Math.hypot(x - r.x, y - r.y, z - r.z) > 0.001 && !near(c, x, y, z)) { error(c, "Move it close to you."); continue; }
@@ -344,6 +344,25 @@ export function createFX({ servers, send, broadcast, rank, placed }) {
   }
   function run(c, m) {
     switch (m.t) {
+      case "fx_consume": {
+        const world = worldOf(c), p = c.state;
+        if (!serve || !p || !world || !allowed(c,"consume",2,4) || typeof m.id !== "string" || !ID.test(m.id)) return true;
+        const r = placed.get(world,m.id);
+        if (!r || r.cat !== CAT || r.kind !== "Workshop" || busy(c,world,r)) return true;
+        if (!(Math.hypot(p.x-r.x,p.y+1.12-r.y,p.z-r.z) <= 2.65)) { error(c,"Get closer to the food."); return true; }
+        let data, state;
+        try { data=JSON.parse(r.data); state=JSON.parse(r.state || "{}"); } catch { return true; }
+        const now=Date.now();
+        if (state?.servingUntil > now) { error(c,"That serving was taken."); return true; }
+        let saved;
+        const ok = serve(c,world,data?.variant,()=> {
+          saved=placed.put(world,{...r,state:JSON.stringify({servingUntil:now+300000})});
+          return !!saved;
+        });
+        if (ok) broadcast(world,{t:"fx_put",items:[wire(saved)]});
+        else error(c,"Cannot eat or drink that right now.");
+        return true;
+      }
       case "fx_hit": {
         // Cosmetic target reaction only. No XP, loot, damage or other players' scores.
         const world=worldOf(c);

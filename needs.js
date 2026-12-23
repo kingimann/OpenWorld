@@ -126,6 +126,28 @@ export function createNeeds({ send, ac, here, serverDamage, fire }) {
     if (fix) tell(client, "needs_fix");
   }
 
+  // WorkshopKit variants 117..152. No nutrition or inventory IDs supplied by the client.
+  const hunger = [28,35,24,16,22,38,19,26,32,4,5,10,12,0,8,12,4,0,18,9,9,11,10,8,8,3,7,23,17,16,26,38,21,44,23,36];
+  const thirst = [0,3,0,0,0,3,0,1,0,32,28,28,32,25,24,26,26,45,5,9,7,6,7,5,8,0,8,4,0,0,2,3,18,0,10,2];
+  function serve(client, world, variant, take) {
+    const index = variant - 117;
+    if (here(client)[0] !== world || !Number.isInteger(variant) || index < 0 || index >= hunger.length ||
+        (client.hp ?? 100) <= 0 || client.blueprintBusy) return false;
+    const now = Date.now();
+    client.eatTimes = (client.eatTimes || []).filter(t => now-t < 60000);
+    if (now-(client.eatAt || 0) < EAT_GAP_MS || client.eatTimes.length >= EATS_PER_MINUTE) return false;
+    const n = ceiling(client);
+    if (!(hunger[index] && n.hu < 99.99 || thirst[index] && n.th < 99.99)) return false;
+    if (!take()) return false;
+    client.eatAt = now;
+    client.eatTimes.push(now);
+    n.hu = clamp(n.hu+hunger[index]);
+    n.th = clamp(n.th+thirst[index]);
+    if (n.hu > 0 && n.th > 0) n.dmg = 0;
+    send(client.ws, {t:"ate", id:0, ...view(n)});
+    return true;
+  }
+
   function eat(client, m) {
     const [world] = here(client);
     if (!world) return;
@@ -179,5 +201,5 @@ export function createNeeds({ send, ac, here, serverDamage, fire }) {
     return true;
   }
 
-  return { handle, signedIn, entered, left, reset, stamp, values, enabled: ENABLED };
+  return { serve, handle, signedIn, entered, left, reset, stamp, values, enabled: ENABLED };
 }
