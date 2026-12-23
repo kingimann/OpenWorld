@@ -35,11 +35,12 @@ function cleanGrid(raw, k, part) {
     if (!id || id === 16 || id === 46 || id === 47 || id === 65) return null;
     const {a=1, x=0, y=0, r=false, wear=0, loaded=0} = input;
     const gun = (id>=24 && id<=27) || (id>=53 && id<=64);
-    const tool = gun || (id>=21 && id<=23) || [7,8,10,40].includes(id);
+    const tool = gun || (id>=21 && id<=23) || (id>=83 && id<=85) || [7,8,10,40].includes(id);
     if (!bounded(a,10000) || !a || !bounded(x,width-1) || !bounded(y,height-1) ||
         typeof r !== "boolean" || !bounded(wear,tool ? 10000 : 0) ||
         !bounded(loaded,gun ? 32 : 0)) return null;
-    items.push({id,h:wireOf(id),a,x,y,r,wear,loaded});
+    const paint = bounded(input.camo,3) && input.camo>0 ? {camo:input.camo} : {};
+    items.push({id,h:wireOf(id),a,x,y,r,wear,loaded,...paint});
   }
   return validShelfGrid(raw,items,width,height) ? items : null;
 }

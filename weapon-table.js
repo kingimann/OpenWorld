@@ -17,6 +17,9 @@ export const AMMO = [
 ];
 
 export const WEAPONS = [
+  { legacy: 83, name: "weapon/ridge_knife", id: "0384064517f9d25f", kind: "melee", damage: 26, range: .91, interval: 860, pieces: .25 },
+  { legacy: 84, name: "weapon/talon_knife", id: "4707815925304beb", kind: "melee", damage: 28, range: .82, interval: 860, pieces: .2 },
+  { legacy: 85, name: "weapon/harbor_knife", id: "1bc096c4db9b6996", kind: "melee", damage: 24, range: .96, interval: 860, pieces: .3 },
   { legacy: 21, name: "weapon/machete",         id: "18d6904e45d13b94", kind: "melee",   damage: 30, range: 1.1,  interval: 860, pieces: 0.6 },
   { legacy: 22, name: "weapon/crowbar",         id: "90b8b1764e0eb970", kind: "melee",   damage: 24, range: 1.05, interval: 860, pieces: 1.5 },
   { legacy: 23, name: "weapon/ash_bat",         id: "9aa840bbaa5d30d8", kind: "melee",   damage: 18, range: 1.15, interval: 860, pieces: 0.8 },
@@ -55,11 +58,11 @@ export const isSupply = (id) => isKit(id) || isGrenade(id);
 export const isPhone = (id) => Number.isInteger(id) && id >= 66 && id <= 69;
 // No free starter allowance for items the server counts across disconnects.
 export const LOCKPICK = 70;
-export const GUN_PARTS = Array.from({ length: 12 }, (_, i) => 71 + i);
+export const GUN_PARTS = Array.from({ length: 15 }, (_, i) => (i < 12 ? 71 : 74) + i);
 export const isPocketItem = id => GUN_PARTS.includes(id) || isPhone(id) || id === LOCKPICK;
 export const TRACKED_ITEMS = [48, 49, 51, 52, 66, 67, 68, 69, LOCKPICK, ...GUN_PARTS];
 export const isTracked = (id) => TRACKED_ITEMS.includes(id);
-export const isItem = (id) => isTracked(id) || (Number.isInteger(id) && id >= 53 && id <= 64) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
+export const isItem = (id) => isTracked(id) || WEAPONS.some(w => w.legacy === id) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
 
 /** Shotgun pellets lose force with distance: full to 8 m, 40% at full range (StudioWeapons.Falloff). */
 export function falloff(w, metres) {

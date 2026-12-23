@@ -22,7 +22,7 @@ for (const [id, name, buy, sell] of phones) {
   assert.ok(general.stock.has(id));
   assert.deepEqual(table.prices.get(id), {buy, sell});
 }
-for (const id of [65, 66.5, 83, "66"]) assert.ok(!isItem(id));
+for (const id of [65, 66.5, 89, "66"]) assert.ok(!isItem(id));
 const ids = phones.map(p => p[0]);
 const shelf = Array.from({length:32}, (_,i) => ({id:ids[i % 4], x:i % 8, y:i >> 3, r:i % 2 === 1, a:1}));
 assert.ok(validShelfGrid(shelf,shelf), "32 one-cell phones on an 8 by 4 shelf");

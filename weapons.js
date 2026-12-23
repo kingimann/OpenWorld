@@ -25,7 +25,7 @@
 // "weapon", and firing rounds the ledger doesn't have as "items". The numbers
 // live in weapon-table.js (same as Assets/Studio/Weapons/StudioWeapons.cs).
 import * as odhash from "./odhash.js";
-import { WEAPONS, K_MELEE, K_SHOT, weaponById, falloff } from "./weapon-table.js";
+import { GUN_PARTS, WEAPONS, K_MELEE, K_SHOT, weaponById, falloff } from "./weapon-table.js";
 
 export { K_MELEE, K_SHOT, falloff };
 
@@ -83,15 +83,18 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     const w = m.w ? weapon(String(m.w)) : null;
     if (m.w && !w) return ac.malformed(client, "unknown weapon drawn");
     const aim = !!w && m.aim === true;
-    // Four two-bit visual selections. Neither these nor the replay
+    // Five two-bit visual selections. Neither these nor the replay
     // pattern below enter damage, cadence or ammo accounting.
     let mods = w && ["pistol", "rifle", "shotgun"].includes(w.kind) &&
-      Number.isInteger(m.mods) && m.mods >= 0 && m.mods <= 255 ? m.mods : 0;
+      Number.isInteger(m.mods) && m.mods >= 0 && m.mods <= (client.itemCamo ? 262143 : client.gunParts ? 1023 : 255) ? m.mods : 0;
     // Legacy clients have cosmetic presets. Inventory clients must own each selection.
     if (client.gunParts && mods) {
-      for (let slot = 0; slot < 4; slot++) {
+      for (let slot = 0; slot < 5; slot++) {
+        if (slot === 3 && client.itemCamo) continue; // intrinsic receiver paint
         const choice = (mods >> (2 * slot)) & 3;
-        if (choice && !(ac.supplyCount(client, 70 + slot * 3 + choice) > 0)) mods &= ~(3 << (2 * slot));
+        if (choice && !(ac.supplyCount(client, GUN_PARTS[slot * 3 + choice - 1]) > 0)) mods &= ~(3 << (2 * slot));
+        if (client.itemCamo && ((mods >> (2 * slot)) & 3) === 0)
+          mods &= ~(3 << (10 + (slot === 4 ? 6 : 2 * slot)));
       }
     }
     const before = client.arm;

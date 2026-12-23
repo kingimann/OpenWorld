@@ -150,7 +150,7 @@ function cleanItem(raw, depth = 0) {
   // Optional on legacy clients. Non-stackable tools and weapons retain condition
   // through the same item format as nested bag contents and chests.
   if (id === 51 || id === 52) item.a = 1;
-  if (id === 7 || id === 8 || id === 10 || id === 40 || (id >= 21 && id <= 27) || (id >= 53 && id <= 64)) {
+  if (id === 7 || id === 8 || id === 10 || id === 40 || (id >= 21 && id <= 27) || (id >= 53 && id <= 64) || (id >= 83 && id <= 85)) {
     item.a = 1;
     if (Number.isInteger(raw.wear) && raw.wear > 0) item.wear = Math.min(raw.wear, 10_000);
   }
