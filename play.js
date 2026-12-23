@@ -229,6 +229,9 @@ export function createPlay(ctx) {
     resetFire(client);
     client.fireWire = null;
     weapons.left(client);
+    client.vectorTool = false;
+    client.vectorBy = null;
+    client.vectorUntil = client.vectorImmune = client.vectorNext = 0;
     needs.left(client);
     fishing.left(client);
     client.gear = null;
@@ -477,7 +480,47 @@ export function createPlay(ctx) {
 
   // Admins hand items to someone in their server (or themselves). The items go
   // on that player's ledger, so dropping or storing them later is allowed.
+  // Creative-only tool. No permanent inventory entry, damage or teleport.
+  // Only send a short-lived target to the affected player's collision motor.
+  function vector(client, m) {
+    const world = servers.get(client.room);
+    if (!world?.creative || world.id !== m.room || !client.state) return;
+    const now = Date.now();
+    if (m.escape === true) {
+      if (client.vectorUntil > now) client.vectorImmune = now + 3500;
+      client.vectorUntil = 0;
+      return;
+    }
+    const other = world.players.get(m.id);
+    if (!other || other === client || !other.state || other.room !== world.id) return;
+    if (m.stop === true) {
+      if (other.vectorBy === client.id && other.vectorUntil > now) {
+        other.vectorUntil = 0;
+        send(other.ws, {t:"vector",room:world.id,stop:true});
+      }
+      return;
+    }
+    if (!client.vectorTool || client.arm?.id !== "vector" || client.vehicle || other.vehicle ||
+        client.hp <= 0 || other.hp <= 0 || blocks(client,other) || now < client.vectorNext ||
+        now < other.vectorImmune || now < client.vectorUntil || other.vectorUntil > now && other.vectorBy !== client.id) return;
+    const {x,y,z} = m;
+    const distance = p => Math.hypot(p.x-client.state.x,p.y-client.state.y,p.z-client.state.z);
+    if (![x,y,z].every(Number.isFinite) || distance(m)>10 || distance(other.state)>12) return;
+    client.vectorNext = now + 55;
+    other.vectorBy = client.id;
+    other.vectorUntil = now + 300;
+    send(other.ws,{t:"vector",room:world.id,x,y,z});
+  }
+
   function creativeItem(client, m) {
+    if (m.id === 89) {
+      const world = servers.get(client.room);
+      if (!world?.creative || !client.survival || !client.state || m.room !== world.id ||
+          client.hp <= 0 || client.blueprintBusy || m.h || Date.now() < client.nextCreative) return;
+      client.nextCreative = Date.now() + 125;
+      client.vectorTool = true;
+      return send(client.ws,{t:"given",id:89,a:1,from:"Creative",creativeRoom:world.id});
+    }
     const [world] = here(client);
     const id = odhash.itemId(m);
     if (!world?.creative || !client.survival || !client.state || m.room !== world.id ||
@@ -1393,6 +1436,7 @@ export function createPlay(ctx) {
       case "chat": return chat(client, m);
       case "mute": return mute(client, m);
       case "report": return report(client, m);
+      case "vector": return vector(client, m);
       case "creative_item": return creativeItem(client, m);
       case "staff_give": return give(client, m);
       case "staff_heal": return staffHeal(client, m);

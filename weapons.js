@@ -80,7 +80,8 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
   function arm(client, m) {
     const [world] = here(client);
     if (!world) return;
-    const w = m.w ? weapon(String(m.w)) : null;
+    const w = m.w === "vector" && world.creative && client.vectorTool
+      ? {id:"vector",kind:"tool"} : m.w ? weapon(String(m.w)) : null;
     if (m.w && !w) return ac.malformed(client, "unknown weapon drawn");
     const aim = !!w && m.aim === true;
     // Five two-bit visual selections. Neither these nor the replay
