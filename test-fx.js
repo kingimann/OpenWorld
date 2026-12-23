@@ -357,5 +357,33 @@ assert(bounds.variant===152 && bounds.finish===0,"unknown workshop options stay 
     "former host cannot publish a private fire after losing permission");
   drafts.closed(live);
 }
+// Two players share a platter. Only the first valid request receives nutrition.
+{
+  const {createNeeds}=await import("./needs.js");
+  const prev=process.env.NEEDS;
+  process.env.NEEDS="off";
+  const send=(ws,m)=>ws.push(m);
+  const needs=createNeeds({send,here:c=>[servers.get(c.room)]});
+  if (prev===undefined) delete process.env.NEEDS; else process.env.NEEDS=prev;
+  const player=()=>({room:"w1",ws:[],hp:100,state:{x:0,y:0,z:0},needs:{hu:15,th:15,at:0,dmg:0}});
+  const a=player(),b=player();
+  const broadcast=(w,m)=>{send(a.ws,m);send(b.ws,m);};
+  const kitchen=createFX({servers,placed,rank:()=>0,send,broadcast,serve:needs.serve});
+  const id="f31415926",msg={t:"fx_consume",id,variant:150,hu:100};
+  const dish=(variant)=>placed.put(world,{id,cat:"fx",kind:"Workshop",x:1,y:0,z:0,data:JSON.stringify({variant}),state:""});
+  dish(117);b.state.z=12;kitchen.handle(b,msg);b.state.z=0;
+  assert(!store.get(id).state && b.needs.hu===15,"distant player cannot consume");
+  kitchen.handle(a,msg);kitchen.handle(b,msg);
+  assert(a.needs.hu===43 && b.needs.hu===15 && a.ws.some(m=>m.t==="ate") && !b.ws.some(m=>m.t==="ate"),"first player only gets actual baguette nutrition");
+  assert([a,b].every(c=>c.ws.some(m=>m.t==="fx_put" && JSON.parse(m.items[0].state).servingUntil>Date.now())),"both clients see shared cooldown");
+  dish(108);kitchen.handle(b,msg);assert(!store.get(id).state,"cow is not edible");
+  dish(126);kitchen.handle(b,msg);assert(b.needs.th===47,"juice hydrates second player");
+  for(let i=117;i<=152;i++){
+    const c=player();dish(i);kitchen.handle(c,msg);
+    assert(c.needs.hu+c.needs.th>30 && store.get(id).state,"edible workshop variant "+i);
+  }
+  dish(152);const dead=player();dead.hp=0;kitchen.handle(dead,msg);assert(!store.get(id).state,"dead players cannot consume");
+  store.delete(id);
+}
 await import("./test-shelf-storage.js");
 console.log("fx.js: all checks passed");

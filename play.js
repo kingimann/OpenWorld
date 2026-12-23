@@ -1437,7 +1437,7 @@ export function createPlay(ctx) {
     rpc: ctx.blueprintRpc, canSave, craft, ac, playerWrites,
     stamp(c, pack) { stampSupplies(c, pack); shop.stamp(c, pack); needs.stamp(c, pack); }
   }) : null;
-  return { handle, entered, left, closed, craft, transferCargo, blueprint, purchaseConflict, npcImpact: npcs.vehicleImpact, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
+  return { serve: needs.serve, handle, entered, left, closed, craft, transferCargo, blueprint, purchaseConflict, npcImpact: npcs.vehicleImpact, restoreDrops, setDrops, drops: policy, moved, teleported, signedIn, offline, saveAll, touch, respawnSpot, respawnWait, respawned, spawnBag, spawnItem, isMuted, damage,
            weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what),   // build.js and npc.js weapon hits
            charge: (c, coins) => shop.charge(c, coins) };   // the coin purse for other modules (apartments.js)
 }

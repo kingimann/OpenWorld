@@ -526,7 +526,7 @@ const materials = createMaterials({ servers: editServers, send, broadcast: editB
 // XP, levels, perks, lifetime stats and achievements, saved with the secret key (progress.js, Supabase/progression.sql).
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
 const voice = createVoice({ servers, byUser, send, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
-const fx = createFX({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
+const fx = createFX({ serve: play.serve, servers: editServers, send, broadcast: editBroadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
 const terrain = createTerrain({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-shaped ground (terrain.js)
 const voxel = createVoxel({ servers, send, broadcast, placed });   // Voxel land digging (voxel.js)
 const components = createComponents({ servers: editServers, send, broadcast: editBroadcast, rank, ac, placed });   // components, tags and layers on placed objects (components.js)
