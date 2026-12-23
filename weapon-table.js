@@ -55,8 +55,9 @@ export const isSupply = (id) => isKit(id) || isGrenade(id);
 export const isPhone = (id) => Number.isInteger(id) && id >= 66 && id <= 69;
 // No free starter allowance for items the server counts across disconnects.
 export const LOCKPICK = 70;
-export const isPocketItem = id => isPhone(id) || id === LOCKPICK;
-export const TRACKED_ITEMS = [48, 49, 51, 52, 66, 67, 68, 69, LOCKPICK];
+export const GUN_PARTS = Array.from({ length: 12 }, (_, i) => 71 + i);
+export const isPocketItem = id => GUN_PARTS.includes(id) || isPhone(id) || id === LOCKPICK;
+export const TRACKED_ITEMS = [48, 49, 51, 52, 66, 67, 68, 69, LOCKPICK, ...GUN_PARTS];
 export const isTracked = (id) => TRACKED_ITEMS.includes(id);
 export const isItem = (id) => isTracked(id) || (Number.isInteger(id) && id >= 53 && id <= 64) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
 

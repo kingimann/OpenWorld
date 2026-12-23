@@ -350,6 +350,14 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     return false;
   }
 
-  return { moved, teleported, reach, rate, flood, malformed, gained, spend, consume, craft, transferCargo, ownsKit, kitCount, supplyCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
+  // Keep enforcement history, swap just the temporary inventory.
+  function swapLedger(c, next) {
+    const s = score(c), prev = { ledger: s.ledger, pending: pendingCargo.get(c) };
+    s.ledger = next?.ledger ?? new Map();
+    if (next?.pending) pendingCargo.set(c, next.pending);
+    else pendingCargo.delete(c);
+    return prev;
+  }
+  return { swapLedger, moved, teleported, reach, rate, flood, malformed, gained, spend, consume, craft, transferCargo, ownsKit, kitCount, supplyCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
            exempt, vehicleSpeed: VEHICLE_SPEED };
 }

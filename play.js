@@ -43,7 +43,7 @@ import { createNpcs } from "./npc.js";
 import { createBlueprintStore } from "./blueprint-store.js";
 import { createShop } from "./shop.js";
 import { createGrenades } from "./grenades.js";
-import { CASH, CASH_STACK, WEAPONS, isKit, isSupply, isPocketItem, isItem, isTracked, TRACKED_ITEMS } from "./weapon-table.js";
+import { CASH, CASH_STACK, WEAPONS, isKit, isSupply, isPocketItem, isItem, isTracked, TRACKED_ITEMS, GUN_PARTS } from "./weapon-table.js";
 import { fireDamage, fireSnapshot, resetFire } from "./fire.js";
 import { sendFirePatches } from "./fx.js";
 import { createNeeds } from "./needs.js";
@@ -170,6 +170,13 @@ export function createPlay(ctx) {
   // ---------------- Joining and leaving ----------------
 
   function entered(client, world) {
+    if (world.creative) {
+      const { save, saveDirty, hp, coins, initialKitPending } = client;
+      client.survival = { save, saveDirty, hp, coins, needs: client.needs, initialKitPending, stock: ac.swapLedger(client) };
+      Object.assign(client, { save: {}, saveDirty: false, hp: 100, initialKitPending: false });
+      shop.signedIn(client, null);
+      needs.signedIn(client, null);
+    }
     const w = stateOf(world);
     client.fireWire = null;
     ac.teleported(client);   // arrive anywhere
@@ -192,6 +199,18 @@ export function createPlay(ctx) {
       pings: others.map((c) => ({ id: c.id, ms: c.ms || 0 })),
     });
     if (canSeed) { w.seedBy = client.user; w.seedUntil = Date.now() + 15_000; w.seedLeft = STARTER_SET.size; w.seedItems = new Map(STARTER_SET); w.seeded = true; }   // the first player in uploads the starting items (seed: true), once
+    // Seed by the first compatible player's server-selected arrival, once per room.
+    if (client.gunParts && !world.creative && !w.partsSeeded && client.state &&
+        (policy(world).mode !== "save" || world.placedLoaded)) {
+      w.partsSeeded = true;
+      if (![...w.items.values()].some(item => GUN_PARTS.includes(item.id))) {
+        const { x, y, z } = client.state;
+        GUN_PARTS.forEach((id, i) => {
+          const a = i * Math.PI / 6;
+          spawnItem(world, id, 1, { x: x + 2 * Math.sin(a), y: y + .1, z: z + 2 * Math.cos(a) }, "");
+        });
+      }
+    }
     if (w.chat.length) send(client.ws, { t: "chat_history", messages: w.chat });
     if (client.hp !== 100) broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
     npcs.entered(client, world);
@@ -214,6 +233,13 @@ export function createPlay(ctx) {
     npcs.left(client, world);
     wildlife.left(client, world);
     camp.left(client, world);
+    if (client.survival) {
+      const { stock, ...original } = client.survival;
+      ac.swapLedger(client, stock);
+      Object.assign(client, original);
+      delete client.survival;
+      send(client.ws, { t: "wallet", coins: client.coins });
+    }
   }
 
   function closed(world) {
@@ -448,6 +474,24 @@ export function createPlay(ctx) {
 
   // Admins hand items to someone in their server (or themselves). The items go
   // on that player's ledger, so dropping or storing them later is allowed.
+  function creativeItem(client, m) {
+    const [world] = here(client);
+    const id = odhash.itemId(m);
+    if (!world?.creative || !client.survival || !client.state || m.room !== world.id ||
+        !isItem(id) || id === CASH || client.hp <= 0 || client.blueprintBusy) return;
+    const now = Date.now();
+    if (now < (client.nextCreative || 0)) return notice(client.user, "Please wait before requesting another item.");
+    client.nextCreative = now + 100;
+    const a = cleanItem({ id, a: m.a }).a;
+    if (m.spawn === true) {
+      const { x, y, z, h } = client.state;
+      const rad = (h || 0) * Math.PI / 180;
+      return spawnItem(world, id, a, { x: x + 1.5 * Math.sin(rad), y: y + .1, z: z + 1.5 * Math.cos(rad) }, "");
+    }
+    ac.gained(client, id, a);
+    send(client.ws, { t: "given", id, h: odhash.wireOf(id), a, from: "Creative", creativeRoom: world.id });
+  }
+
   function give(client, m) {
     if (rank(client) < 2) return notice(client.user, "Only admins can give items.");
     if (!client.room) return notice(client.user, "Join a server first.");
@@ -946,6 +990,7 @@ export function createPlay(ctx) {
   }
 
   function canSave(client) {
+    if (client.survival) return false;
     return !client.guest && client.token && !String(client.token).startsWith("guest:") &&
       ((!ctx.playerRpc && client.playerLoad === undefined) || (client.playerLoad === "ready" && client.playerOwner === client.user));
   }
@@ -1087,7 +1132,7 @@ export function createPlay(ctx) {
     // Never accept position, health, balances or a purchase fence from a
     // compartment message. Replace only pack fields, including legacy saves.
     const save = {...client.save};
-    for (const key of ["ids","hi","amounts","worn","hw","itemWear","itemLoaded"]) {
+    for (const key of ["ids","hi","amounts","worn","hw","itemWear","itemLoaded","itemParts"]) {
       if (data[key] == null) delete save[key];
       else save[key] = [...data[key]];
     }
@@ -1108,7 +1153,7 @@ export function createPlay(ctx) {
     if (raw.length > 12_000) return;
     // Old clients can send a vitals-only update. Never let that erase an existing inventory.
     if (m.data.ids == null && m.data.hi == null && client.save) {
-      for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded", "v"]) delete m.data[key];
+      for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded", "itemParts", "v"]) delete m.data[key];
       m.data = { ...client.save, ...m.data };
     }
     const totals = packCounts(m.data);
@@ -1148,7 +1193,7 @@ export function createPlay(ctx) {
   // account. Legacy integer IDs, hash-only packs and wallet-only saves are valid.
   function validPlayerSave(data) {
     if (!data || typeof data !== "object" || Array.isArray(data)) return false;
-    for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded"]) {
+    for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded", "itemParts"]) {
       const a = data[key];
       if (a == null) continue;
       if (!Array.isArray(a) || a.length > (key === "hw" || key === "worn" ? 8 : 200)) return false;
@@ -1160,6 +1205,7 @@ export function createPlay(ctx) {
         worn.some(id => !Number.isInteger(id) || id < 11 || id > 15)) return false;
     if (data.amounts?.some(n => !Number.isInteger(n) || n <= 0)) return false;
     if (data.itemLoaded?.some(n => !Number.isInteger(n) || n < 0 || n > 999)) return false;
+    if (data.itemParts?.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
     let conditioned = 0;
     for (const [key, n] of Object.entries(packCounts(data))) {
       const id = +key;
@@ -1342,6 +1388,7 @@ export function createPlay(ctx) {
       case "chat": return chat(client, m);
       case "mute": return mute(client, m);
       case "report": return report(client, m);
+      case "creative_item": return creativeItem(client, m);
       case "staff_give": return give(client, m);
       case "staff_heal": return staffHeal(client, m);
       case "ping": return ping(client, m);

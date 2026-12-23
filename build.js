@@ -197,7 +197,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   // explicitly choose paid play or an authorized world edit, per operation.
   const creative = (c, world) => canBuild(c, world) &&
     (rank(c) >= 1 || world.owner === c.user || (!world.official && allows(world, c, "build", placed)));
-  const noCost = (world, m) => m.mode === "create" || (m.mode === undefined && free(world));
+  const noCost = (world, m) => world.creative === true || m.mode === "create" || (m.mode === undefined && free(world));
 
   function canBuild(c, world) {
     if (c.guest) return false;
@@ -584,7 +584,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       houseReceipts.delete(first);
     }
     const key = c.user + ":" + op;
-    const durable = blueprint && m.mode === "survival";
+    const durable = blueprint && !world.creative && m.mode === "survival";
     const request = JSON.stringify([durable ? placed.keyOf(world) : c.room, m.plan, m.mode, m.x, m.y, m.z, m.ry]);
     const known = houseReceipts.get(key);
     if (known) return known.request === request ? send(c.ws, known.result) : deny("House request changed.");
@@ -598,7 +598,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       houseReceipts.set(key, { request, result, expires: now + 300000 });
       send(c.ws, result);
     };
-    const freePlacement = m.mode === "create";
+    const freePlacement = world.creative === true || m.mode === "create";
     if (String(c.token).startsWith("guest:") || !canBuild(c, world) || (freePlacement && !creative(c, world)))
       return reply(false, "You don't have permission to build here.");
     if (!tx && durable) {

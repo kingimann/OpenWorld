@@ -92,7 +92,7 @@ function client(first) {
 }
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); for (const p of procs) p.kill("SIGKILL"); process.exit(1); } console.log("ok  ", msg); };
 const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
-const guest = async (name) => { const c = client({ t: "hello", token: "guest:" + name, v: 2 }); await c.next((m) => m.t === "lobby"); return c; };
+const guest = async (name, options = {}) => { const c = client({ t: "hello", ...options, token: "guest:" + name, v: 2 }); await c.next((m) => m.t === "lobby"); return c; };
 
 const PISTOL = generate("weapon/wren_pistol"), SHOTGUN = generate("weapon/breaker_shotgun"), MACHETE = generate("weapon/machete");
 const CARBINE = generate("weapon/harrow_carbine"), ARROWS = generate("ammo/arrow");
@@ -226,6 +226,47 @@ ben.say({t:"arm", w:extra[4].id, mods:82});
 await ann.next(m => m.t === "arm" && m.w === extra[4].id);
 shoot(ben, extra[4].id, -1);
 assert((await ann.next(m => m.t==="shot" && m.w===extra[4].id)).seed===31951, "new rifle fires in the other direction");
+// Inventory clients use actual server-owned pickups. Only their temporary
+// Creative room allows grants, even for another player or after switching rooms.
+const caps = { gunParts: 1, creativeVersion: 1 };
+const da = await guest("Dale", caps), el = await guest("Elle", caps);
+da.say({ t: "create", name: "Supply", access: "private" });
+const survival = (await da.next(m => m.t === "welcome")).server;
+assert(!survival.creative, "new servers default to Survival");
+const drops = [];
+for (let i = 0; i < 12; i++) drops.push((await da.next(m => m.t === "item" && m.item.id >= 71)).item);
+assert(new Set(drops.map(p => p.id)).size === 12 && drops.every(p => p.h && p.a === 1), "12 distinct, hashed, single parts");
+el.say({ t: "join", server: survival.id });
+await el.next(m => m.t === "welcome");
+assert((await el.next(m => m.t === "world")).items.filter(p => p.id >= 71).length === 12, "late join sees the same pickups");
+da.say({ t: "creative_item", id: 71, room: survival.id });
+assert(await da.none(m => m.t === "given", 180), "Survival denies creative grants");
+const aim = (c, mods) => c.say({ t: "arm", w: PISTOL, aim: true, mods });
+aim(da, 255);
+assert((await el.next(m => m.t === "arm")).mods === 0, "cannot equip missing parts");
+const dot = drops.find(p => p.id === 71);
+da.say({ t: "take", n: dot.n });
+await da.next(m => m.t === "took" && m.n === dot.n);
+aim(da, 253);
+assert((await el.next(m => m.t === "arm")).mods === 1, "only owned optic relayed");
+el.say({ t: "create", name: "Workshop", creative: true });
+const workshop = (await el.next(m => m.t === "welcome")).server;
+assert(workshop.creative, "creator gets a Creative room");
+da.say({ t: "join", server: workshop.id });
+assert((await da.next(m => m.t === "welcome")).server.creative, "guest joins Creative");
+da.say({ t: "creative_item", id: 82, room: workshop.id, a: 90 });
+assert((await da.next(m => m.t === "given")).a === 1, "Creative gives a single camo");
+aim(da, 193);
+assert((await el.next(m => m.t === "arm")).mods === 192, "Creative cannot see the original inventory");
+el.say({ t: "creative_item", id: 73, room: workshop.id, spawn: true });
+assert((await da.next(m => m.t === "item" && m.item.id === 73)).item.a === 1, "spawn visible to both players");
+da.say({ t: "join", server: survival.id });
+await da.next(m => m.t === "welcome");
+el.say({ t: "join", server: survival.id });
+await el.next(m => m.t === "welcome");
+aim(da, 193);
+assert((await el.next(m => m.t === "arm")).mods === 1, "Survival ledger restored without Creative camo");
+da.ws.close(); el.ws.close();
 for (const p of procs) p.kill("SIGKILL");
 console.log("weapons: all checks passed");
 process.exit(0);
