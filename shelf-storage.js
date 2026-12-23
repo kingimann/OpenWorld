@@ -18,6 +18,8 @@ const width = [0,1,1,1,2,1,1,1,1,1,1,2,2,2,2,3,3,1,1,1,1,3,3,3,1,2,4,4,1,2,1,1,1
 const height = [0,2,1,1,1,1,1,2,1,1,3,2,2,2,2,3,1,2,1,1,1,1,1,1,4,1,2,2,1,1,1,1,2,2,1,1,1,1,1,1,4,1,1,1,2,1,1,1,1,1,3,1,2,1,1,1,1,2,2,2,2,2,2,2,2,0,1,1,1,1,1];
 const limit = [0,1,4,10,5,10,4,1,1,10,1,1,1,1,1,1,1,20,50,90,36,1,1,1,1,1,1,1,4,2,6,6,3,1,4,1,3,1,2,1,1,20,6,6,3,10000,1,1,3,3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,1,1,1,1,1];
 for (const table of [width, height, limit]) table.push(...Array(12).fill(1)); // optics, muzzle, rail, wrap
+width.push(2,2,2); height.push(1,1,1); limit.push(1,1,1); // knives
+for (const table of [width, height, limit]) table.push(1,1,1); // grip sleeves
 const pockets = [[3,2],[4,2],[4,3],[5,4],[7,6]];
 
 // Check before touching the ledger. Dropping invalid entries, clipping counts

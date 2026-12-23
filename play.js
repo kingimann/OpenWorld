@@ -100,17 +100,20 @@ function filtered(msg) {
 // amounts 1-99 (cash, id 45, up to CASH_STACK dollars a stack), bags may carry one level of contents. Games with ODHash name
 // items by hash ("h"); odhash.js refuses unknown or client-forbidden ids, and
 // every item sent back out carries both the hash and the old id.
+const hardware = GUN_PARTS.filter(id => id < 80 || id > 82);
+const paintable = id => hardware.includes(id) || id >= 25 && id <= 27 || id >= 53 && id <= 64;
 function cleanItem(raw, depth = 0) {
   if (!raw || typeof raw !== "object") return null;
   const id = odhash.itemId(raw);
   if (!id) return null;
   const h = odhash.wireOf(id);
   const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, id === CASH ? CASH_STACK : 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
+  if (paintable(id) && Number.isInteger(raw.camo) && raw.camo > 0 && raw.camo <= 3) item.camo = raw.camo;
   if (isPocketItem(id)) { item.a = 1; return item; }
   if (isKit(id)) item.a = 1;
   // Match InventoryModel.HasCondition for online items, including bag contents.
   // Older games omit wear. Conditioned tools and weapons never stack.
-  if (id === 7 || id === 8 || id === 10 || id === 40 || (id >= 21 && id <= 27) || (id >= 53 && id <= 64)) {
+  if (id === 7 || id === 8 || id === 10 || id === 40 || (id >= 21 && id <= 27) || (id >= 53 && id <= 64) || (id >= 83 && id <= 85)) {
     item.a = 1;
     if (Number.isInteger(raw.wear) && raw.wear > 0) item.wear = Math.min(raw.wear, 10000);
   }
@@ -205,8 +208,8 @@ export function createPlay(ctx) {
       w.partsSeeded = true;
       if (![...w.items.values()].some(item => GUN_PARTS.includes(item.id))) {
         const { x, y, z } = client.state;
-        GUN_PARTS.forEach((id, i) => {
-          const a = i * Math.PI / 6;
+        hardware.forEach((id, i) => {
+          const a = i * 2 * Math.PI / hardware.length;
           spawnItem(world, id, 1, { x: x + 2 * Math.sin(a), y: y + .1, z: z + 2 * Math.cos(a) }, "");
         });
       }
@@ -478,7 +481,7 @@ export function createPlay(ctx) {
     const [world] = here(client);
     const id = odhash.itemId(m);
     if (!world?.creative || !client.survival || !client.state || m.room !== world.id ||
-        !isItem(id) || id === CASH || client.hp <= 0 || client.blueprintBusy) return;
+        !isItem(id) || (id >= 80 && id <= 82) || id === CASH || client.hp <= 0 || client.blueprintBusy) return;
     const now = Date.now();
     if (now < (client.nextCreative || 0)) return notice(client.user, "Please wait before requesting another item.");
     client.nextCreative = now + 100;
@@ -640,7 +643,7 @@ export function createPlay(ctx) {
     // The owner chose to destroy dropped items: it left the pack (ledger charged above) and is gone.
     if (!seeding && policy(world).mode === "destroy") return send(client.ws, { t: "item_destroyed", ref: int(m.ref, 0, 1e9, 0) });
     const n = "i" + (nextItem++).toString(36);
-    const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.wear ? { wear: item.wear } : {}), ...(item.inner ? { inner: item.inner } : {}), ...pos, ry: round(num(m.ry, 360)) };
+    const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.camo ? { camo: item.camo } : {}), ...(item.wear ? { wear: item.wear } : {}), ...(item.inner ? { inner: item.inner } : {}), ...pos, ry: round(num(m.ry, 360)) };
     addGround(world, w, placed);
     broadcast(world, { t: "item", item: placed, by: client.id, ref: int(m.ref, 0, 1e9, 0) });
   }
@@ -653,7 +656,7 @@ export function createPlay(ctx) {
     const p = store();
     if (!p || policy(world).mode !== "save") return;
     p.put(world, { id: recId(item.n), cat: DROP_CAT, kind: String(item.id), x: item.x, y: item.y, z: item.z, ry: item.ry,
-                   data: JSON.stringify({ n: item.n, id: item.id, h: item.h, a: item.a, wear: item.wear, inner: item.inner }) });
+                   data: JSON.stringify({ n: item.n, id: item.id, h: item.h, a: item.a, wear: item.wear, camo:item.camo, inner: item.inner }) });
   }
   function forget(world, n) {
     const p = store();
@@ -689,7 +692,7 @@ export function createPlay(ctx) {
       const item = d && cleanItem(d);
       const n = typeof d?.n === "string" && /^i[0-9a-z]{1,16}$/.test(d.n) ? d.n : null;
       if (!item || !n || w.items.has(n)) { if (!item || !n) p.drop(world, r.id); continue; }
-      const back = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.wear ? { wear: item.wear } : {}), ...(item.inner ? { inner: item.inner } : {}),
+      const back = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a, ...(item.camo ? { camo: item.camo } : {}), ...(item.wear ? { wear: item.wear } : {}), ...(item.inner ? { inner: item.inner } : {}),
                      x: round(num(r.x, 5000)), y: round(num(r.y, 5000)), z: round(num(r.z, 5000)), ry: round(num(r.ry, 360)) };
       w.items.set(n, back);
       w.at.set(n, Date.now());
@@ -727,6 +730,7 @@ export function createPlay(ctx) {
     if (!item) return null;
     const n = "i" + (nextItem++).toString(36);
     const placed = { n, id: item.id, ...(item.h ? { h: item.h } : {}), a: item.a,
+                     ...(paintable(id) ? { camo: 1 + Math.floor(Math.random()*3) } : {}),
                      x: round(num(at.x, 5000)), y: round(num(at.y, 5000)), z: round(num(at.z, 5000)), ry: round(Math.random() * 360) };
     addGround(world, w, placed);
     broadcast(world, { t: "item", item: placed, by: by || "" });
@@ -1132,7 +1136,7 @@ export function createPlay(ctx) {
     // Never accept position, health, balances or a purchase fence from a
     // compartment message. Replace only pack fields, including legacy saves.
     const save = {...client.save};
-    for (const key of ["ids","hi","amounts","worn","hw","itemWear","itemLoaded","itemParts"]) {
+    for (const key of ["ids","hi","amounts","worn","hw","itemWear","itemLoaded","itemParts","itemCoats"]) {
       if (data[key] == null) delete save[key];
       else save[key] = [...data[key]];
     }
@@ -1153,7 +1157,7 @@ export function createPlay(ctx) {
     if (raw.length > 12_000) return;
     // Old clients can send a vitals-only update. Never let that erase an existing inventory.
     if (m.data.ids == null && m.data.hi == null && client.save) {
-      for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded", "itemParts", "v"]) delete m.data[key];
+      for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded", "itemParts", "itemCoats", "v"]) delete m.data[key];
       m.data = { ...client.save, ...m.data };
     }
     const totals = packCounts(m.data);
@@ -1193,7 +1197,7 @@ export function createPlay(ctx) {
   // account. Legacy integer IDs, hash-only packs and wallet-only saves are valid.
   function validPlayerSave(data) {
     if (!data || typeof data !== "object" || Array.isArray(data)) return false;
-    for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded", "itemParts"]) {
+    for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded", "itemParts","itemCoats"]) {
       const a = data[key];
       if (a == null) continue;
       if (!Array.isArray(a) || a.length > (key === "hw" || key === "worn" ? 8 : 200)) return false;
@@ -1205,12 +1209,13 @@ export function createPlay(ctx) {
         worn.some(id => !Number.isInteger(id) || id < 11 || id > 15)) return false;
     if (data.amounts?.some(n => !Number.isInteger(n) || n <= 0)) return false;
     if (data.itemLoaded?.some(n => !Number.isInteger(n) || n < 0 || n > 999)) return false;
-    if (data.itemParts?.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+    if (data.itemParts?.some(n => !Number.isInteger(n) || n < 0 || n > 262143)) return false;
+    if (data.itemCoats?.some(n => !Number.isInteger(n) || !hardware.includes(Math.floor(n/4)))) return false;
     let conditioned = 0;
     for (const [key, n] of Object.entries(packCounts(data))) {
       const id = +key;
       if (n > 16384) return false;
-      if ([7, 8, 10, 40].includes(id) || (id >= 21 && id <= 27) || (id >= 53 && id <= 64)) conditioned += n;
+      if ([7, 8, 10, 40].includes(id) || (id >= 21 && id <= 27) || (id >= 53 && id <= 64) || (id >= 83 && id <= 85)) conditioned += n;
     }
     if (conditioned > 199) return false;
     return true;
