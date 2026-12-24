@@ -184,7 +184,7 @@ const server = http.createServer((req, res) => {
     const ok = eac.mode !== "required" || eac.ready;
     res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok, eac, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 153, houseBlueprints: HOUSES.length, vehicleFleet: 3, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, fairPlayRevision: 1, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 153, houseBlueprints: HOUSES.length, vehicleFleet: 3, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -457,7 +457,7 @@ async function secretRpc(fn, body) {
     body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
   return res.ok;
 }
-const ac = createAntiCheat({ byUser, send, notice: (u, msg) => notice(u, msg), rank, leaveServer: (c, why, reason) => leaveServer(c, why, reason),
+const ac = createAntiCheat({ byUser, send, correct: c => send(c.ws, { t:"spawn", reason:"teleport", entity:entity(c) }), notice: (u, msg) => notice(u, msg), rank, leaveServer: (c, why, reason) => leaveServer(c, why, reason),
                              kickOut: (c, msg) => { fail(c.ws, msg); goOffline(c); }, secretRpc });
 const atomicBlueprints = process.env.ATOMIC_BLUEPRINTS === "1" && !HOSTING;
 if (atomicBlueprints && (!SUPABASE_URL || !SUPABASE_SECRET))
@@ -1452,6 +1452,7 @@ wss.on("connection", (ws,req) => {
       case "emote": return emoted(client, m);
       case "s": {
         if (!client.room) return;
+        if ([m.x,m.y,m.z].some(v => v !== undefined && !Number.isFinite(v))) return ac.malformed(client,"invalid position");
         const next = cleanState(m, client.state);
         if (!play.moved(client, next)) return;   // impossible speed: not relayed (play.js)
         // The normal movement checks run before accepting a vault pose.

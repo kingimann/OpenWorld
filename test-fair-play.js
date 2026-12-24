@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { createAntiCheat } from "./anticheat.js";
+import { createWeapons, K_SHOT } from "./weapons.js";
+
+let now = 100000, corrections = 0, shots = 0;
+const clock = Date.now;
+Date.now = () => now;
+const ac = createAntiCheat({rank:()=>0,byUser:new Map(),correct:()=>corrections++});
+const point = (x,y=0,z=0) => ({x,y,z});
+const c = {room:"test",state:point(0),authed:true,name:"fixture"};
+function move(next,ms=0) {
+  now += ms;
+  if (!ac.moved(c,c.state,next)) return false;
+  c.state = next;
+  return true;
+}
+ac.teleported(c);
+assert(!move(point(300)));
+assert(move(point(0,12),4500));
+for (let i=1;i<=50;i++) assert(move(point(i*.4,12),i%5===1?250:0));
+assert(move(point(20,13),50));
+assert(move(point(20,12),50));
+assert(move(point(23,12)));
+assert(!move(point(26,12)));
+assert(!move(point(26,12)));
+assert(!move(point(26,12)));
+assert.equal(corrections,1);
+assert.equal(c.state.x,23);
+assert.equal(c.ac.points,0);
+assert(move(point(26,12),500));
+assert(!move(point(26,-200)));
+assert(!move(point(26,150)));
+assert(move(point(26,0),300));
+c.vehicle = "car";
+assert(move(point(44),500));
+c.vehicle = null;
+c.vehicleUntil = now + 800;
+assert(move(point(62),500));
+assert(!move(point(82),400));
+c.vectorUntil = now+300;
+c.vectorAnchor = point(73);
+assert(move(point(73)));
+assert(!move(point(120)));
+ac.teleported(c);
+assert(move(point(73,2)));
+assert.equal(c.ac.points,0);
+
+const bag = {room:"test"};
+let cash = 15;
+ac.useCash({get:()=>cash,add:(_,n)=>cash+=n});
+ac.gained(bag,48,2);
+assert(!ac.spendAll(bag,[[45,5],[48,2],[48,1]],"test"));
+assert.equal(cash,15);
+assert.equal(ac.supplyCount(bag,48),2);
+assert(ac.spendAll(bag,[[45,5],[48,1],[48,1]],"test"));
+assert.equal(cash,10);
+assert.equal(ac.supplyCount(bag,48),0);
+for(const n of [-1,0,0.5,Infinity,NaN,Number.MAX_SAFE_INTEGER+1]) {
+  assert(!ac.spend(bag,48,n,"test"));
+  assert(!ac.consume(bag,48,n,"test"));
+}
+assert(!ac.allowsPack(bag,{48:-1}));
+assert.equal(ac.supplyCount(bag,48),0);
+
+const w="4013a010fe11cbc5";
+const gun = createWeapons({ac,here:()=>[{}],broadcast:()=>shots++,touch:()=>{}});
+const shooter = {state:point(0),arm:{id:w},room:"test"};
+const shot = {t:"shot",w,x:0,y:1.4,z:0,dx:1,dy:0,dz:0};
+const hit = {w,k:K_SHOT,n:1};
+for(const invalid of [{x:100},{dx:0},{dy:NaN},{x:null}]) gun.handle(shooter,{...shot,...invalid});
+assert.equal(shots,0);
+assert(!shooter.shot);
+gun.handle(shooter,shot);
+assert.equal(shots,1);
+assert.equal(shooter.ac.ledger.get(18),-1);
+assert(!gun.blow(shooter,{state:point(0,0,20)},hit,20));
+assert(gun.blow(shooter,{state:point(20,0,1)},hit,20));
+assert(!gun.blow(shooter,{state:point(20)},hit,20));
+now+=300;
+gun.handle(shooter,shot);
+ac.teleported(shooter);
+assert(!gun.blow(shooter,{state:point(20)},hit,20));
+Date.now=clock;
+console.log("PASS movement credit, resync, vehicles, Vector, atomic inventory and shot checks");

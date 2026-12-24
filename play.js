@@ -261,8 +261,9 @@ export function createPlay(ctx) {
   // Returns false when a move is impossible (anticheat.js decides).
   function moved(client, next) {
     const prev = client.state;
+    if (!ac.moved(client, prev, next)) return false;
     if (next.mx || next.my || (prev && next.f !== prev.f)) touch(client);
-    return ac.moved(client, prev, next);
+    return true;
   }
 
   // The server moved the player (spawn, respawn): the next reports may jump.
@@ -295,7 +296,7 @@ export function createPlay(ctx) {
     if (now - (client.bagAt || 0) < 3000) return ac.rate(client, "dropping death bags too fast");
     client.bagAt = now;
     const items = m.items.slice(0, BAG_ITEMS).map((i) => cleanItem(i)).filter(Boolean)
-      .filter((i) => ac.spend(client, i.id, i.a, "death bag") && (i.inner || []).every((j) => ac.spend(client, j.id, j.a, "death bag")));
+      .filter((i) => ac.spendAll(client, [i,...(i.inner || [])].map(j => [j.id,j.a]), "death bag"));
     const ref = int(m.ref, 0, 1e9, 0);
     if (!items.length) return send(client.ws, { t: "bag", b: "", ref, refused: true });
     const bag = { b: "b" + (nextBag++).toString(36), rev: 1, ...pos, name: `${client.name}'s bag`, owner: client.user, items, until: now + BAG_MS };
@@ -318,7 +319,7 @@ export function createPlay(ctx) {
     const delta = new Map();
     const count = (list, sign) => { for (const i of list) { delta.set(i.id, (delta.get(i.id) || 0) + sign * i.a); for (const j of i.inner || []) delta.set(j.id, (delta.get(j.id) || 0) + sign * j.a); } };
     count(items, 1); count(bag.items, -1);
-    for (const [id, n] of delta) if (n > 0 && !ac.spend(client, id, n, "store in a bag")) return refuse();
+    if (!ac.spendAll(client, [...delta].filter(([,n]) => n > 0), "store in a bag")) return refuse();
     for (const [id, n] of delta) if (n < 0) ac.gained(client, id, -n);
     touch(client);
     if (!items.length) return removeBag(world, w, bag.b);
@@ -508,6 +509,7 @@ export function createPlay(ctx) {
     if (![x,y,z].every(Number.isFinite) || distance(m)>10 || distance(other.state)>12) return;
     client.vectorNext = now + 55;
     other.vectorBy = client.id;
+    other.vectorAnchor = {x,y,z};
     other.vectorUntil = now + 300;
     send(other.ws,{t:"vector",room:world.id,x,y,z});
   }
@@ -682,7 +684,7 @@ export function createPlay(ctx) {
     // initial contents, either loose or inside another item.
     if (seeding && containsTracked(item)) return;
     if (seeding) { w.seedLeft--; w.seedItems.set(item.id, w.seedItems.get(item.id) - item.a); }
-    else if (!ac.spend(client, item.id, item.a, "drop") || !(item.inner || []).every((i) => ac.spend(client, i.id, i.a, "drop in a bag"))) return;
+    else if (!ac.spendAll(client, [item,...(item.inner || [])].map(i => [i.id,i.a]), "drop")) return;
     // The owner chose to destroy dropped items: it left the pack (ledger charged above) and is gone.
     if (!seeding && policy(world).mode === "destroy") return send(client.ws, { t: "item_destroyed", ref: int(m.ref, 0, 1e9, 0) });
     const n = "i" + (nextItem++).toString(36);
