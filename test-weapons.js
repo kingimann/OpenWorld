@@ -82,7 +82,7 @@ async function start(port, env) {
   return proc;
 }
 const PORT = 24000 + Math.floor(Math.random() * 1000);
-await start(PORT, { AC_STARTER_ALLOWANCE: "8" });   // 8 of each item before the ledger runs dry
+await start(PORT, { AC_SPEED:"1000", AC_STARTER_ALLOWANCE: "8" });   // 8 of each item before the ledger runs dry
 
 function client(first) {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);

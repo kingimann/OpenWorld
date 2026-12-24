@@ -48,7 +48,7 @@ const STARTER = env("AC_STARTER_ALLOWANCE", 12);   // of each item, covers the s
 // Points per kind of violation.
 const WEIGHT = { speed: 1, teleport: 4, fly: 2, reach: 2, rate: 1, flood: 1, malformed: 1, items: 5, integrity: 2, weapon: 3 };
 
-export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickOut, secretRpc }) {
+export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickOut, secretRpc, correct }) {
   const log = [];
   const banned = new Map();   // user -> { until, reason }
 
@@ -109,43 +109,45 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
 
   // ---------------- Movement ----------------
 
-  // Returns false when a move is impossible and must not be relayed. Three
-  // reports in a row from the new place count as a teleport.
+  // Only elapsed server time replenishes jitter credit. Rejected samples never
+  // replace the pose used for reach, damage, or progression.
   function moved(c, prev, next) {
-    const now = Date.now();
-    const s = score(c);
-    if (!prev || now < (c.freeMoveUntil || 0)) { c.stateAt = now; c.firstMove = false; s.lowY = [{ y: next.y, at: now }]; return true; }
-    const dt = Math.min(1, Math.max(0.05, (now - (c.stateAt || now)) / 1000));   // waiting earns no extra distance
-    const flat = Math.hypot(next.x - prev.x, next.z - prev.z);
-    const up = next.y - prev.y;
-    const car = !!c.vehicle || now < (c.vehicleUntil || 0);   // seated, or just got out (vehicles.js)
-    // The first report after arriving may come long after the 3 s grace (content
-    // download, a loading screen, a Voxel map holding the player until its ground is
-    // built) and from above or below the server's spawn point (the game puts the
-    // player on its own ground). Accept any height then, but only near the spawn.
-    // Before, players held by a slow Voxel load were flagged and even kicked.
-    if (c.firstMove) {
-      c.firstMove = false;
-      if (flat <= SPEED * dt + 3) { c.stateAt = now; c.suspect = null; s.lowY = [{ y: next.y, at: now }]; return true; }
-    }
-    if (flat <= (car ? VEHICLE_SPEED : SPEED) * dt + 1.5 && up <= (car ? Math.max(CLIMB, 12) : CLIMB) * dt + 1.5) {
+    const now = Date.now(), s = score(c);
+    if (![next.x,next.y,next.z].every(Number.isFinite)) return false;
+    const dt = Math.min(1.5, Math.max(0, (now - (c.stateAt ?? now)) / 1000));
+    const flat = prev ? Math.hypot(next.x-prev.x,next.z-prev.z) : 0;
+    const dy = prev ? next.y-prev.y : 0;
+    const car = !!c.vehicle || now < (c.vehicleUntil || 0);
+    const speed = car ? VEHICLE_SPEED : SPEED;
+    const jitter = car ? 8 : 4;
+    const anchor = c.vectorAnchor;
+    const pulled = now < c.vectorUntil && anchor &&
+      Math.hypot(next.x-anchor.x,next.y-anchor.y,next.z-anchor.z) <= 3;
+    const reset = !prev || (c.firstMove && flat <= SPEED + 3) || pulled || exempt(c);
+    const credit = s.credit;
+    const horizontal = Math.min(jitter, credit?.flat ?? jitter) + speed * dt - flat;
+    const climb = (credit?.up ?? 3) + (car ? Math.max(CLIMB,12) : CLIMB) * dt - Math.max(0,dy);
+    const fall = (credit?.down ?? 8) + 70 * dt - Math.max(0,-dy);
+    if (reset || (horizontal >= 0 && climb >= 0 && fall >= 0)) {
       c.stateAt = now;
+      c.firstMove = false;
       c.suspect = null;
-      if (c.vehicle) s.lowY = [{ y: next.y, at: now }];   // no fly check in a vehicle
+      s.credit = reset ? null : { flat: Math.min(jitter,horizontal), up: Math.min(3,climb), down: Math.min(8,fall) };
+      if (reset || car) s.lowY = [{ y: next.y, at: now }];
       else checkFly(c, s, next, now);
-      return true;
+      return !!c.room;
     }
-    if (exempt(c)) { c.stateAt = now; return true; }
-    flag(c, "speed", `${flat.toFixed(1)} m in ${dt.toFixed(2)} s`, { once: 1000 });
-    const sus = c.suspect;
-    if (sus && Math.hypot(next.x - sus.x, next.z - sus.z) < 3) sus.count++;
-    else c.suspect = { x: next.x, z: next.z, count: 1 };
-    if (c.suspect.count < 3) return false;
-    c.suspect = null;
-    c.stateAt = now;
-    s.lowY = [{ y: next.y, at: now }];
-    flag(c, "teleport", `to ${next.x.toFixed(0)}, ${next.y.toFixed(0)}, ${next.z.toFixed(0)}`);
-    return c.room !== null;   // a kick inside flag() already took them out
+    // Isolated jitter costs no points. Resync only the owner. A correction
+    // never grants a new arrival allowance or resets gameplay state.
+    c.suspect = (c.suspect || 0) + 1;
+    if (c.suspect >= 3 && now >= (s.nextFix || 0)) {
+      s.nextFix = now + 1000;
+      c.suspect = null;
+      if (!car && !(now < c.vectorUntil) && flat > 50 && (dt < 1.5 || c.firstMove))
+        flag(c, "teleport", "repeated distant position", { once: 3000 });
+      if (c.room && !c.vehicle) correct?.(c);
+    }
+    return false;
   }
 
   // Flying: staying more than AC_FLY_HEIGHT above the lowest point of the last
@@ -169,7 +171,9 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   }
 
   function teleported(c) {
-    c.freeMoveUntil = Date.now() + 3000;
+    c.shot = null;
+    c.vectorAnchor = null;
+    if (c.ac) { c.ac.credit = null; c.ac.nextFix = 0; }
     c.firstMove = true;
     c.stateAt = Date.now();
     c.suspect = null;
@@ -209,13 +213,34 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   // exchange. Release the corresponding expectation on a later ledger event.
   const pendingCargo = new WeakMap();
   function gained(c, id, amount) {
+    if (!Number.isSafeInteger(amount) || !isItem(id)) return;
     if (amount) pendingCargo.get(c)?.delete(id);
     if (id === CASH && cash) { if (Number.isInteger(amount) && amount !== 0) cash.add(c, amount); return; }
     const l = ledger(c); l.set(id, (l.get(id) || 0) + amount);
     if (isTracked(id) && c.save) c.saveDirty = true;
   }
+  // Check the complete container before mutating either balance.
+  function spendAll(c, entries, what) {
+    const required = new Map();
+    for (const [id,n] of entries) {
+      if (!isItem(id) || !Number.isSafeInteger(n) || n <= 0) return false;
+      const total = (required.get(id) || 0) + n;
+      if (!Number.isSafeInteger(total)) return false;
+      required.set(id,total);
+    }
+    for (const [id,n] of required) {
+      if (id === CASH && cash ? !cashHas(c,n) : (!exempt(c) || isTracked(id)) && room(c,id) < n) {
+        flag(c,"items",what + ": insufficient stock for " + id, {once:2000,key:"container"});
+        return false;
+      }
+    }
+    for (const [id,n] of required) if (id === CASH || !exempt(c) || isTracked(id)) gained(c,id,-n);
+    return true;
+  }
+
   // Returns false (and flags) when the player tries to put out more than they could have.
   function spend(c, id, amount, what) {
+    if (!isItem(id) || !Number.isSafeInteger(amount) || amount <= 0) return false;
     if (id === CASH && cash) {   // never exempt: money only moves when the purse has it
       if (!Number.isInteger(amount) || amount < 0) return false;
       if (!cashHas(c, amount)) { flag(c, "items", `${what}: $${amount} of cash the purse doesn't hold`, { once: 2000, key: "cash" }); return false; }
@@ -232,6 +257,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   // filled before joining) isn't scored for every use: at most one light flag
   // every ten seconds. `label` names what ran out ("food"); ammo by default.
   function consume(c, id, amount, what, label) {
+    if (!isItem(id) || !Number.isSafeInteger(amount) || amount <= 0) return false;
     if (id === CASH && cash) return spend(c, id, amount, what);
     if (exempt(c) && !isTracked(id)) return true;
     if (room(c, id) < amount) {
@@ -307,6 +333,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     if (pending) for (const [id,n] of pending) if ((counts[id] || 0) !== n) return false;
     const skipOrdinary = exempt(c);
     for (const [id, n] of Object.entries(counts || {})) {
+      if (!isItem(+id) || !Number.isSafeInteger(n) || n < 0) return false;
       if (+id === CASH) continue;   // the server writes the purse into every save; the game matches its cash to it
       if (skipOrdinary && !isTracked(+id)) continue;
       if (n > room(c, +id)) { flag(c, "items", `save holds ${n} of item ${id}, more than the server saw`, { once: 60_000, key: "save" }); return false; }
@@ -358,6 +385,6 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     else pendingCargo.delete(c);
     return prev;
   }
-  return { swapLedger, moved, teleported, reach, rate, flood, malformed, gained, spend, consume, craft, transferCargo, ownsKit, kitCount, supplyCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
+  return { swapLedger, moved, teleported, reach, rate, flood, malformed, gained, spend, spendAll, consume, craft, transferCargo, ownsKit, kitCount, supplyCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
            exempt, vehicleSpeed: VEHICLE_SPEED };
 }

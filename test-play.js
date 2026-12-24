@@ -180,7 +180,12 @@ dee.say({ t: "s", x: 400, y: 0, z: 0 });
 assert(await cal.none((m) => m.t === "s" && m.x === 400), "an impossible jump is not relayed");
 dee.say({ t: "s", x: 400.2, y: 0, z: 0 });
 dee.say({ t: "s", x: 400.4, y: 0, z: 0 });
-assert((await cal.next((m) => m.t === "s" && m.x === 400.4)).id, "staying at the new place is taken as a teleport");
+const correction = await dee.next(m => m.t === "spawn" && m.reason === "teleport");
+assert(correction.entity.id === deeIn.id && correction.entity.x === 0.3, "owner receives last accepted position");
+assert(await cal.none(m => m.t === "s" && m.x > 300 || m.t === "spawn" && m.reason === "teleport"), "no distant movement or resync reaches observers");
+dee.say({t:"s",x:0.4,y:0,z:0});
+assert((await cal.next(m => m.t === "s" && m.x === 0.4)).id === deeIn.id, "ordinary movement resumes");
+
 {
   // A slow arrival (loading screen, Voxel ground): the first report comes after the
   // grace and higher than the spawn point. Accepted near the spawn, not far away.
@@ -203,7 +208,7 @@ assert((await cal.next((m) => m.t === "s" && m.x === 400.4)).id, "staying at the
 // ---- Health and PvP ----
 dee.say({ t: "hp", hp: 61 });
 assert((await cal.next((m) => m.t === "hp")).hp === 61, "health changes reach the server");
-for (let i = 0; i < 3; i++) cal.say({ t: "s", x: 400.6, y: 0, z: 0 });
+for (let i = 0; i < 3; i++) cal.say({ t: "s", x: 0.6, y: 0, z: 0 });
 await pause(200);
 const deeId = deeIn.id;
 cal.say({ t: "hit", id: deeId, k: 1 });
@@ -233,12 +238,12 @@ cal.say({ t: "hit", id: deeId, k: 0 });
 assert(await dee.none((m) => m.t === "hurt"), "a knocked-out player can't be hit again");
 
 // ---- Death bags, sleeping bags and respawn ----
-dee.say({ t: "bed", x: 401, y: 0, z: 1, h: 45 });
+dee.say({ t: "bed", x: 1, y: 0, z: 1, h: 45 });
 const bedOk = await dee.next((m) => m.t === "bed");
-assert(bedOk.bed && bedOk.bed.x === 401 && bedOk.bed.h === 45, "a sleeping bag can be placed next to the player");
+assert(bedOk.bed && bedOk.bed.x === 1 && bedOk.bed.h === 45, "a sleeping bag can be placed next to the player");
 dee.say({ t: "bed", x: 480, y: 0, z: 1, h: 0 });
-assert((await dee.next((m) => m.t === "bed")).bed.x === 401, "a sleeping bag can't be placed far away");
-dee.say({ t: "bag_drop", ref: 3, x: 400.4, y: 0, z: 0.3, items: [{ id: 1, a: 2, x: 0, y: 0 }, { id: 99, a: 1 }] });
+assert((await dee.next((m) => m.t === "bed")).bed.x === 1, "a sleeping bag can't be placed far away");
+dee.say({ t: "bag_drop", ref: 3, x: 0.4, y: 0, z: 0.3, items: [{ id: 1, a: 2, x: 0, y: 0 }, { id: 99, a: 1 }] });
 const bagMine = await dee.next((m) => m.t === "bag");
 const bagSeen = await cal.next((m) => m.t === "bag");
 assert(bagMine.ref === 3 && bagMine.b === bagSeen.b && bagSeen.items.length === 1 && bagSeen.name === "Dee's bag", "a death bag reaches everyone with valid contents and the dropper can match it");
@@ -252,7 +257,7 @@ dee.say({ t: "respawn", at: "bed" });
 assert(await cal.none((m) => m.t === "spawn" && m.reason === "respawn", 1200), "the respawn waits out the short death time");
 assert((await cal.next((m) => m.t === "hp" && m.id === deeId && m.hp === 100, 6000)).hp === 100, "a respawn after a knockout restores full health");
 const reborn = await cal.next((m) => m.t === "spawn" && m.reason === "respawn");
-assert(reborn.entity.x === 401 && reborn.entity.z === 1, "a player can respawn at their sleeping bag");
+assert(reborn.entity.x === 1 && reborn.entity.z === 1, "a player can respawn at their sleeping bag");
 const shield = await cal.next((m) => m.t === "shield" && m.id === deeId);
 assert(shield.s === 8, "a respawned player is protected for a few seconds");
 await pause(150);
@@ -264,7 +269,7 @@ assert((await cal.next((m) => m.t === "shield" && m.id === deeId)).s === 0, "att
 assert((await cal.next((m) => m.t === "hurt")).dmg === 8, "and the attack lands");
 
 // ---- Hatchet on the ground ----
-cal.say({ t: "gear", g: 1, x: 400, y: 0, z: 1, ry: 90 });
+cal.say({ t: "gear", g: 1, x: 0, y: 0, z: 1, ry: 90 });
 const g = await dee.next((m) => m.t === "gear");
 assert(g.g === 1 && g.ry === 90, "a dropped hatchet shows where it lies");
 

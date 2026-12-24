@@ -129,8 +129,9 @@ const s = await a.next((m) => m.t === "s");
 assert(s.id === wb.id && s.x === 5.123 && s.f === 5 && s.r === 4, "state relayed with id, rounding and flags");
 
 b.say({ t: "s", x: 1e9, y: "bad", z: NaN, f: 9999, r: 77, o: 999 });
+b.say({ t:"s", x:5, y:0, z:6, f:9999, r:77, o:999 });
 const s2 = await a.next((m) => m.t === "s");
-assert(s2.x === 5000 && s2.y === 0 && s2.f === 0 && s2.r === -1 && s2.o === 2, "bad values clamped");
+assert(s2.x === 5 && s2.y === 0 && s2.f === 0 && s2.r === -1 && s2.o === 2, "bad values clamped");
 
 const c = client({ t: "hello", token: "not-a-real-token-123", room: "courtyard" });
 const err = await c.next((m) => m.t === "error");
@@ -316,9 +317,9 @@ h2.say({ t: "join", server: sid, password: "pine", x: 2, y: 0, z: 2 });
 const in2 = await h2.next((m) => m.t === "welcome");
 assert(in2.players.length === 1 && in2.players[0].name === "Hana", "the right password joins and sees the owner");
 const j2 = await h1.next((m) => m.t === "join" && m.name === "Ivan");
-h2.say({ t: "s", x: 9, y: 0, z: 9, f: 1 });
+h2.say({ t: "s", x: 2, y: 0, z: 0, f: 1 });
 const rs = await h1.next((m) => m.t === "s" && m.id === in2.id);
-assert(rs.x === 9, "movement is relayed inside a created server");
+assert(rs.x === 2, "movement is relayed inside a created server");
 
 h2.say({ t: "leave_server" });
 const l2 = await h2.next((m) => m.t === "left");
@@ -506,7 +507,7 @@ const seenTia = await sam.next((m) => m.t === "spawn" && m.entity.user === ID.ti
 assert(wt.yourNetId === 2 && seenTia.reason === "join" && seenTia.entity.netId === 2 && seenTia.entity.o === 2, "a new player spawns for the others with netId and outfit");
 assert(wt.snapshot.length === 1 && wt.snapshot[0].netId === 1 && wt.snapshot[0].user === ID.sam && wt.snapshot[0].x === ws1.spawn.x, "a late joiner gets a snapshot of everyone already there");
 assert(spread(ws1.spawn, wt.spawn) > 3, "spawn points are spread away from other players");
-tia.say({ t: "s", x: 7, y: 0, z: 8, h: 30, o: 2, user: ID.sam, netId: 1 });
+tia.say({ t: "s", x: 7, y: 0, z: 0, h: 30, o: 2, user: ID.sam, netId: 1 });
 const ts = await sam.next((m) => m.t === "s" && m.netId === 2);
 assert(ts.id === wt.id && ts.x === 7, "state carries the sender's own netId whatever the client claims");
 tia.say({ t: "respawn" });

@@ -128,6 +128,16 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     const w = weapon(String(m.w || ""));
     if (!w || w.kind === "melee") return ac.malformed(client, "a shot from something that can't shoot");
     if (client.arm?.id !== w.id) return ac.flag(client, "weapon", `fired a ${w.name} that isn't drawn`, { once: 2000 });
+    const at = client.state;
+    if (!at || ![m.x,m.y,m.z,m.dx,m.dy,m.dz].every(Number.isFinite) ||
+        Math.max(Math.abs(m.dx),Math.abs(m.dy),Math.abs(m.dz)) > 1.01)
+      return ac.malformed(client,"invalid shot geometry");
+    if (Math.hypot(m.x-at.x,m.y-at.y,m.z-at.z) > (client.vehicle ? 12 : 5)) return;
+    const o = { x: round(num(m.x, 100000)), y: round(num(m.y, 100000)), z: round(num(m.z, 100000)) };
+    let dx = num(m.dx, 1), dy = num(m.dy, 1), dz = num(m.dz, 1);
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 0.8 || len > 1.2) return ac.malformed(client,"invalid aim");
+    dx /= len; dy /= len; dz /= len;
     const now = Date.now();
     const f = client.fire || (client.fire = { at: 0, times: [] });
     if (now - f.at < w.interval * RATE_SLACK) return ac.rate(client, `firing a ${w.name} faster than it can`);
@@ -136,12 +146,8 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     if (w.ammo && !ac.consume(client, w.ammo, 1, `firing a ${w.name}`)) { client.shot = null; return; }   // no rounds left in the ledger: nothing comes out
     f.at = now;
     f.times.push(now);
-    client.shot = { id: w.id, at: now, left: w.pellets };
+    client.shot = { id: w.id, at: now, left: w.pellets, o, dx, dy, dz };
     touch(client);
-    const o = { x: round(num(m.x, 100000)), y: round(num(m.y, 100000)), z: round(num(m.z, 100000)) };
-    let dx = num(m.dx, 1), dy = num(m.dy, 1), dz = num(m.dz, 1);
-    const len = Math.hypot(dx, dy, dz) || 1;
-    dx /= len; dy /= len; dz /= len;
     const seed = Number.isInteger(m.seed) && m.seed > 0 && m.seed < 2147483647 ? m.seed : 0;
     const cone = seed ? Math.max(0, num(m.cone, 24)) : 0;
     const unit = v => Math.round(v * 1e6) / 1e6;
@@ -153,7 +159,7 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
    * the caller has checked who may be hit. `what` names the target for the
    * anti-cheat log. Returns { dmg, k, w } to apply, or null when refused.
    */
-  function check(client, m, metres, what = "a player") {
+  function check(client, m, metres, what = "a player", target) {
     const k = m.k === K_SHOT ? K_SHOT : K_MELEE;
     const w = weapon(String(m.w || ""));
     if (!w) { ac.malformed(client, "a hit with an unknown weapon"); return null; }
@@ -172,12 +178,22 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     if (!s || s.id !== w.id || now - s.at > SHOT_MS) { ac.flag(client, "weapon", `a ${w.name} hit with no shot`, { once: 2000 }); return null; }
     if (n > s.left) { ac.flag(client, "weapon", `${n} pellets from a ${w.name} shot with ${s.left} left`, { once: 2000 }); return null; }
     if (!ac.reach(client, `shooting ${what} with a ${w.name}`, metres, w.range + RANGE_SLACK)) return null;
+    // Broad plausibility check against the accepted shot, never the client's
+    // cosmetic spread. Allow for body height, replication delay and movement.
+    // Arrows follow a ballistic path and use the normal range/time checks.
+    if (target && w.kind !== "bow") {
+      const p = target.state;
+      const x = p.x-s.o.x, y = p.y+0.9-s.o.y, z = p.z-s.o.z;
+      const along = Math.max(0,x*s.dx + y*s.dy + z*s.dz);
+      const slack = (target.vehicle ? 9 : 4) + along * (w.kind === "shotgun" ? 0.28 : 0.16);
+      if (Math.hypot(x-along*s.dx,y-along*s.dy,z-along*s.dz) > slack) return null;
+    }
     s.left -= n;
     return { dmg: Math.min(MAX_DAMAGE, Math.round(w.damage * n * falloff(w, metres))), k, w: w.id, weapon: w };
   }
 
   // A hit on another player (play.js).
-  const blow = (client, target, m, metres) => check(client, m, metres, "a player");
+  const blow = (client, target, m, metres) => check(client, m, metres, "a player", target);
 
   // Everyone's drawn weapon for a player who just arrived.
   function entered(client, world) {
