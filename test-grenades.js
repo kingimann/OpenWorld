@@ -75,6 +75,24 @@ assert.equal(ac.supplyCount(friend,48),1);
 const chest={t:"chest",c:1,px:0,py:0,pz:0,rev:0,items:[]};
 play.handle(a,{...chest,before:[{id:48,a:1}]});
 assert.equal(a.ws.at(-1).refused,true);
+// Invalid initial claims and partial deposits leave both balances and
+// the revision untouched, even when the first debit alone was affordable.
+for (const before of [[{id:25,a:1}], [{id:19,a:90},{id:19,a:1}],
+                      [{id:5,a:1,inner:[{id:49,a:1}]}], [{id:45,a:10}]]) {
+  play.handle(friend,{...chest,before});
+  assert.equal(friend.ws.at(-1).refused,true);
+}
+for (const items of [[{id:48,a:1},{id:49,a:1}], [{id:48,a:1},{id:99999,a:1}],
+                     [{id:48,a:0}], [{id:14,a:1,inner:[{id:49,a:1.5}]}],
+                     Array(41).fill({id:1,a:1})]) {
+  play.handle(friend,{...chest,items});
+  assert.equal(friend.ws.at(-1).refused,true);
+  assert.equal(ac.supplyCount(friend,48),1);
+  assert.equal(ac.supplyCount(friend,49),0);
+}
+play.handle(friend,{...chest,c:9,before:[{id:19,a:90}]});
+assert.equal(friend.ws.at(-1).refused,true);
+assert.equal(ac.holds(friend,19),false);
 play.handle(friend,{...chest,items:[{id:48,a:1}]});
 assert.equal(ac.supplyCount(friend,48),0);
 play.handle(a,{...chest,rev:1});

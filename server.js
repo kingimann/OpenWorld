@@ -184,7 +184,7 @@ const server = http.createServer((req, res) => {
     const ok = eac.mode !== "required" || eac.ready;
     res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok, eac, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, fairPlayRevision: 2, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 153, houseBlueprints: HOUSES.length, vehicleFleet: 3, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, fairPlayRevision: 3, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 153, houseBlueprints: HOUSES.length, vehicleFleet: 3, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });

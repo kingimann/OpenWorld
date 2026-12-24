@@ -306,6 +306,59 @@ export function createPlay(ctx) {
   }
 
   // Taking from or putting into a bag works like a chest (rev, item ledger).
+  // InventoryLoot.Fill, System.Random(1931), in spawn order. A smaller grid
+  // can omit rolls. Only the first change to a built-in chest can claim them.
+  const seedCaps = [
+    {9:6,30:1,1:1,2:4,6:4}, {5:1,20:36,19:90}, {11:1,1:2,14:1,12:1,13:1},
+    {30:3,32:2,28:2}, {14:1,3:10,23:1}
+  ];
+  function initialContents(c, raw) {
+    const items = readGrid(raw ?? [], 6);
+    if (!items) return null;
+    const left = {...seedCaps[c]};
+    for (const item of items) {
+      if (item.inner?.length || !(left[item.id] >= item.a)) return null;
+      left[item.id] -= item.a;
+    }
+    return items;
+  }
+
+  // Never interpret a partially decoded snapshot as a withdrawal.
+  function readGrid(raw, limit, nested = false) {
+    if (!Array.isArray(raw) || raw.length > limit) return null;
+    const items = [];
+    for (const entry of raw) {
+      const item = cleanItem(entry, 1);
+      if (!item || (entry.a !== undefined && entry.a !== item.a)) return null;
+      if (entry.inner != null) {
+        if (!Array.isArray(entry.inner)) return null;
+        if (entry.inner.length) {
+          if (nested || isPocketItem(item.id) || item.a !== 1) return null;
+          const inner = readGrid(entry.inner, 40, true);
+          if (!inner) return null;
+          item.inner = inner;
+        }
+      }
+      items.push(item);
+    }
+    return items;
+  }
+
+  function exchangeGrid(client, before, after, action) {
+    const delta = new Map();
+    function count(list, sign) {
+      for (const item of list) {
+        delta.set(item.id, (delta.get(item.id) || 0) + sign * item.a);
+        if (item.inner) count(item.inner, sign);
+      }
+    }
+    count(after, 1);
+    count(before, -1);
+    if (!ac.spendAll(client, [...delta].filter(([,n]) => n > 0), action)) return false;
+    for (const [id,n] of delta) if (n < 0) ac.gained(client, id, -n);
+    return true;
+  }
+
   function bagSet(client, m) {
     const [world, w] = here(client);
     if (!world || !Array.isArray(m.items)) return;
@@ -315,12 +368,8 @@ export function createPlay(ctx) {
     if (client.blueprintBusy) return refuse();
     if (int(m.rev, 0, 1e9, -1) !== bag.rev) return refuse();
     if (client.state && !ac.reach(client, "using a bag", dist(bag, client.state), 4)) return refuse();
-    const items = m.items.slice(0, BAG_ITEMS).map((i) => cleanItem(i)).filter(Boolean);
-    const delta = new Map();
-    const count = (list, sign) => { for (const i of list) { delta.set(i.id, (delta.get(i.id) || 0) + sign * i.a); for (const j of i.inner || []) delta.set(j.id, (delta.get(j.id) || 0) + sign * j.a); } };
-    count(items, 1); count(bag.items, -1);
-    if (!ac.spendAll(client, [...delta].filter(([,n]) => n > 0), "store in a bag")) return refuse();
-    for (const [id, n] of delta) if (n < 0) ac.gained(client, id, -n);
+    const items = readGrid(m.items, BAG_ITEMS);
+    if (!items || !exchangeGrid(client, bag.items, items, "store in a bag")) return refuse();
     touch(client);
     if (!items.length) return removeBag(world, w, bag.b);
     bag.items = items;
@@ -821,18 +870,10 @@ export function createPlay(ctx) {
     if (at && client.state && !ac.reach(client, "using a chest", dist(at, client.state), 4)) {
       return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items, refused: true });
     }
-    const before = current.items || (Array.isArray(m.before) ? m.before.slice(0, 40).map((i) => cleanItem(i)).filter(Boolean) : []);
-    if (!current.items && before.some(containsTracked))
-      return send(client.ws, { t: "chest", c, rev: current.rev, items: [], refused: true });
-    const items = m.items.slice(0, 40).map((i) => cleanItem(i)).filter(Boolean);
-    // Items that left the chest went to this player; items that arrived must be theirs to give.
-    const delta = new Map();
-    const count = (list, sign) => { for (const i of list) { delta.set(i.id, (delta.get(i.id) || 0) + sign * i.a); for (const j of i.inner || []) delta.set(j.id, (delta.get(j.id) || 0) + sign * j.a); } };
-    count(items, 1); count(before, -1);
-    for (const [id, n] of delta) if (n > 0 && !ac.spend(client, id, n, "store in a chest")) {
-      return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items, refused: true });
-    }
-    for (const [id, n] of delta) if (n < 0) ac.gained(client, id, -n);
+    const before = current.items || initialContents(c, m.before);
+    const items = readGrid(m.items, 40);
+    if (!before || !items || !exchangeGrid(client, before, items, "store in a chest"))
+      return send(client.ws, { t: "chest", c, rev: current.rev, items: current.items || [], refused: true });
     const next = { rev: current.rev + 1, items, at };
     w.chests.set(c, next);
     broadcast(world, { t: "chest", c, rev: next.rev, items, by: client.id });
@@ -1201,6 +1242,13 @@ export function createPlay(ctx) {
     if (!validPlayerSave(m.data)) return ac.malformed(client, "invalid pack in a save");
     const raw = JSON.stringify(m.data);
     if (raw.length > 12_000) return;
+    // Apply the same capacity, ammo conservation, tool detail and hashed
+    // identity rules as cargo transfers. Keep recovery of old rows separate.
+    if (m.data.ids != null || m.data.hi != null) {
+      const inventory = cargoInventory(m.data, []);
+      if (!inventory || (m.data.itemParts?.length && m.data.itemParts.length !== inventory.tools.length))
+        return;
+    }
     // Old clients can send a vitals-only update. Never let that erase an existing inventory.
     if (m.data.ids == null && m.data.hi == null && client.save) {
       for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded", "itemParts", "itemCoats", "v"]) delete m.data[key];
