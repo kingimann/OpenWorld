@@ -1,3 +1,4 @@
+import {cleanTrial,trialPass,trialMove} from "./monthly-trial.js";
 // Player progression (Unity: Assets/Studio/Progress). Everything here is
 // decided on the server; the game only shows it.
 //
@@ -144,7 +145,7 @@ function fresh() {
 }
 
 // A saved record from Supabase, checked field by field.
-export function clean(raw) {
+export function clean(raw, at=Date.now()) {
   const p = fresh();
   if (!raw || typeof raw !== "object") return p;
   const data = raw.data && typeof raw.data === "object" ? raw.data : raw;
@@ -153,6 +154,7 @@ export function clean(raw) {
   for (const k of PERKS) { const r = int(Number(data.perks?.[k.id]), 0, k.max); if (r) p.perks[k.id] = r; }
   for (const id of STAT_IDS) { const v = int(Number(data.stats?.[id]), 0, 1e12); if (v) p.stats[id] = v; }
   for (const a of ACHIEVEMENTS) { const at = int(Number(data.ach?.[a.id]), 0, 1e10); if (at) p.ach[a.id] = at; }
+  p.monthlyTrial=cleanTrial(data.monthlyTrial,at);
   p.resetAt = int(Number(data.resetAt), 0, 1e13);
   // Perks can't add up to more points than the level gives.
   const points = levelOf(p.xp).level - 1;
@@ -206,7 +208,7 @@ export function createProgress({ servers, byUser, send, secretCall, quests = loa
     } else if (saves(c)) {
       try {
         const raw = await secretCall("progress_load", { target: c.user });
-        rec.p = merge(clean(raw), rec.p);
+        rec.p = merge(clean(raw,now()), rec.p);
         rec.loaded = true;
       } catch (e) {
         console.warn("progress_load failed:", e.message);   // for example before progression.sql ran: nothing is saved then
@@ -231,7 +233,7 @@ export function createProgress({ servers, byUser, send, secretCall, quests = loa
     rec.dirty = false;
     const p = rec.p;
     try {
-      await secretCall("progress_save", { target: user, xp: p.xp, level: levelOf(p.xp).level, data: { v: 1, skills: p.skills, perks: p.perks, stats: p.stats, ach: p.ach, resetAt: p.resetAt } });
+      await secretCall("progress_save", { target: user, xp: p.xp, level: levelOf(p.xp).level, data: { v: 1, skills: p.skills, perks: p.perks, stats: p.stats, ach: p.ach, monthlyTrial:p.monthlyTrial, resetAt: p.resetAt } });
     } catch (e) {
       rec.dirty = true;   // try again on the next round
       console.warn("progress_save failed:", e.message);
@@ -334,6 +336,7 @@ export function createProgress({ servers, byUser, send, secretCall, quests = loa
     const p = rec.p;
     const lv = levelOf(p.xp);
     return {
+      battle: trialPass(c,now()),
       t: "progress", saved: saves(c), loaded: rec.loaded,
       xp: p.xp, level: lv.level, into: lv.into, need: lv.need, points: points(p),
       resetIn: p.resetAt ? Math.max(0, Math.ceil((p.resetAt + RESET_MS - now()) / 1000)) : 0,
@@ -383,6 +386,19 @@ export function createProgress({ servers, byUser, send, secretCall, quests = loa
 
   function handle(c, m) {
     switch (m.t) {
+      case "monthly_preview": {
+        const t=now();
+        if(!c.authed || !saves(c) || !c.prog?.loaded || byUser.get(c.user)!==c ||
+           c.replaced || (c.trialRetry||0)>t)return true;
+        c.trialRetry=t+500;
+        const state=trialPass(c,t);
+        if(m.season===state.season && typeof m.active==="boolean" && m.active!==state.owned){
+          c.prog.p.monthlyTrial.active=m.active;
+          c.prog.dirty=true;
+        }
+        sendRecord(c);
+        return true;
+      }
       case "progress_get": {
         const t = now();
         if (t - recordOf(c).sentAt < 500) return true;
@@ -556,5 +572,5 @@ export function createProgress({ servers, byUser, send, secretCall, quests = loa
     setInterval(() => { saveAll().catch(() => {}); }, SAVE_MS).unref?.();
   }
 
-  return { signedIn, offline, saveAll, handle, sent, seen, award, add, snapshot, minute, kept };
+  return { previewMovement:(c,next)=>trialMove(c,next,now()), signedIn, offline, saveAll, handle, sent, seen, award, add, snapshot, minute, kept };
 }

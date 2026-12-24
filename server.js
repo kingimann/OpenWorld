@@ -1466,6 +1466,7 @@ wss.on("connection", (ws,req) => {
           const pose = coverPose(m.cover);
           if (pose) next.cover = pose;
         }
+        progress.previewMovement(client,next);
         client.state = next;
         broadcast(servers.get(client.room), { t: "s", id: client.id, netId: client.netId, ...client.state }, client);
         break;
