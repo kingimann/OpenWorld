@@ -102,6 +102,17 @@ assert.equal(writes.length, 1);
 assert.equal(writes.at(-1).state.amounts[0], 1350);
 assert.deepEqual(writes.at(-1).state.itemLoaded, [0, 2]);
 assert.deepEqual(writes.at(-1).state.itemWear, [0, 1546]);
+const previous = structuredClone(a.save);
+for (const invalid of [
+  { itemLoaded:[0,13] }, { itemLoaded:[1,0] }, { itemWear:[0,10001] },
+  { itemLoaded:[0,1,1] }, { itemParts:[0,1,1] }, { itemWear:[0,-1] },
+  { ids:[19,25] }, { worn:[12] }, { amounts:[1,1] },
+  { amounts:[3,2],itemWear:[0,0,0],itemLoaded:[0,2,2] }
+]) {
+  keep(a, {...pack(1350), ...invalid});
+  assert.equal(a.saveDirty,false,JSON.stringify(invalid));
+  assert.deepEqual(a.save,previous);
+}
 keep(a, pack(2000), a.user); // excess rounds cannot hide behind the old cap
 assert.equal(a.saveDirty, false);
 keep(a, { hp: 35 });

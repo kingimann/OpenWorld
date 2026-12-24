@@ -246,7 +246,7 @@ assert.equal(questXp(undefined), 100);
     assert.equal(rec.saved, false, "guests aren't saved");
     ann.say({ t: "create", name: "XP test", max: 4 });
     await ann.next((m) => m.t === "welcome");
-    ann.say({ t: "chest", c: 4, rev: 0, items: [] , before: [{ id: 4, a: 2, x: 0, y: 0 }] });
+    ann.say({ t: "chest", c: 4, rev: 0, items: [] , before: [{ id: 3, a: 10, x: 0, y: 0 }] });
     const xp = await ann.next((m) => m.t === "xp");
     assert.equal(xp.why, "Chest", "looting a chest pays XP");
     ann.say({ t: "perk_buy", id: "scholar" });
