@@ -33,7 +33,7 @@ import { allows } from "./perms.js";   // who may build, edit and shape here (se
 const VEH_LIMIT = Math.max(1, Number(process.env.VEH_LIMIT) || 200);   // vehicles kept per server
 const ENTER_RANGE = 7;           // metres from the player to the vehicle
 const CLIMB = 12;                // m/s upwards
-const SLACK = 3;                 // metres allowed on top of speed * time
+const SLACK = 3;                 // maximum banked jitter per vehicle, in metres
 const MIN_GAP_MS = 40;           // reports closer than this are ignored (the game sends up to 20/s)
 const VEHICLE_GRACE_MS = 4000;   // the raised movement limit lasts this long after leaving a seat
 // Keep indices in sync with VehicleKind. Never renumber a saved vehicle.
@@ -438,14 +438,20 @@ export function createVehicles(ctx) {
     const now = Date.now();
     if (now - v.movedAt < MIN_GAP_MS) return false;
     const x = pick(m.x, -5000, 5000, v.x), y = pick(m.y, -5000, 5000, v.y), z = pick(m.z, -5000, 5000, v.z);
-    const dt = Math.min(1, Math.max(0.05, (now - v.movedAt) / 1000));   // waiting earns no extra distance
+    const dt = Math.min(1, (now - v.movedAt) / 1000);   // waiting earns no extra distance
     const flat = Math.hypot(x - v.x, z - v.z);
-    if ((flat > SPEED * dt + SLACK || y - v.y > CLIMB * dt + SLACK) && !(ac.exempt?.(client) ?? !ac.enabled)) {
+    // Carry only unused jitter across updates, including driver/push changes.
+    // An invalid report cannot move the baseline or replenish credit.
+    const travel = SPEED * dt + (v.travelSlack ?? SLACK) - flat;
+    const rise = CLIMB * dt + (v.climbSlack ?? SLACK) - Math.max(0,y-v.y);
+    if ((travel < -0.001 || rise < -0.001) && !(ac.exempt?.(client) ?? !ac.enabled)) {
       ac.flag(client, "speed", `${pushing ? "pushed " : ""}vehicle ${flat.toFixed(1)} m in ${dt.toFixed(2)} s`, { once: 1000 });
       send(client.ws, { t: "veh_fix", id: v.id, ...pose(v) });
       return false;
     }
-    // NPC impacts require a moving driver. A parked car reporting velocity,
+    v.travelSlack = clamp(travel,0,SLACK);
+    v.climbSlack = clamp(rise,0,SLACK);
+    // Player and NPC impacts require a moving driver. A parked car reporting velocity,
     // a push or motion by a previous driver must not count as a collision.
     const vx = r3(pick(m.vx, -200, 200, v.vx)), vz = r3(pick(m.vz, -200, 200, v.vz));
     const speed = Math.hypot(vx, vz);
@@ -622,7 +628,7 @@ export function createVehicles(ctx) {
     return Math.round(base * VEHICLES[v.k].impact);
   }
 
-  function npcContact(v, speed) {
+  function vehicleContact(v, speed) {
     const box = truckBounds[v.k];
     if (!box) {
       const reach = HIT_REACH + Math.min(1.5, speed * .08);
@@ -649,26 +655,28 @@ export function createVehicles(ctx) {
     const speed = v.contactSpeed;
     if (!(speed >= NPC_HIT_MIN_SPEED) || Date.now() - v.movedAt > HIT_FRESH_MS) return;
     const scale = speed / Math.hypot(v.vx, v.vz);
-    ctx.npcImpact(client, m, npcContact(v, speed), impactDamage(v, speed), HIT_COOLDOWN_MS,
+    ctx.npcImpact(client, m, vehicleContact(v, speed), impactDamage(v, speed), HIT_COOLDOWN_MS,
                   { vx: r3(v.vx * scale), vz: r3(v.vz * scale) });
   }
 
   // The driver says their vehicle ran into player m.pid.
   function hitPlayer(client, m) {
     const world = servers.get(client.room);
-    if (!world?.pvp || !client.vehicle || m.id !== client.vehicle) return;
+    if (!world?.pvp || !client.vehicle || m.id !== client.vehicle || (client.hp ?? 100) <= 0) return;
     const v = world.vehicles?.get(client.vehicle);
-    if (!v || v.seats[0] !== client.id) return;
+    if (!v || v.seats[0] !== client.id || (v.k !== BICYCLE && v.holder !== client.id)) return;
     const target = world.players.get(String(m.pid || ""));
     if (!target || target === client || target.vehicle || !target.state || (target.hp ?? 100) <= 0) return;
     const now = Date.now();
     if ((target.shieldUntil || 0) > now) return;   // just respawned: protected
     const hits = client.vehHits || (client.vehHits = new Map());   // target id -> last run-over
     if (now - (hits.get(target.id) || 0) < HIT_COOLDOWN_MS) return;
-    const speed = Math.hypot(v.vx, v.vz);
-    if (speed < HIT_MIN_SPEED || now - v.movedAt > HIT_FRESH_MS) return;
+    const speed = v.contactSpeed;
+    if (!(speed >= HIT_MIN_SPEED) || now - v.movedAt > HIT_FRESH_MS) return;
     const gap = Math.hypot(target.state.x - v.x, target.state.y - v.y, target.state.z - v.z);
-    if (!ac.reach(client, "hitting a player with a vehicle", gap, HIT_REACH + speed * HIT_REACH_PER_SPEED)) return;
+    const box = truckBounds[v.k];
+    const reach = Math.max(HIT_REACH + speed * HIT_REACH_PER_SPEED, box ? Math.max(box.rear,box.front) + 3 : 0);
+    if (!ac.reach(client, "hitting a player with a vehicle", gap, reach) || !vehicleContact(v,speed)(target.state)) return;
     hits.set(target.id, now);
     for (const [id, at] of hits) if (now - at >= HIT_COOLDOWN_MS) hits.delete(id);   // keep the map small
     const dmg = impactDamage(v, speed);

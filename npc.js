@@ -190,7 +190,7 @@ export function createNpcs(ctx) {
     const metres = dist(client.state, target);
     let dmg;
     if (armed) {
-      if (weaponHit) dmg = weaponHit(client, m, metres, "an npc")?.dmg || 0;
+      if (weaponHit) dmg = weaponHit(client, m, metres, "an npc", {state:target})?.dmg || 0;
       else dmg = m.k === K_MELEE ? plainMelee(client, weaponById(String(m.w || "")), metres, ac, "hitting an npc") : 0;
       if (!dmg) return;
     } else {

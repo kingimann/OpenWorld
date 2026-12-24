@@ -160,6 +160,7 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
    * anti-cheat log. Returns { dmg, k, w } to apply, or null when refused.
    */
   function check(client, m, metres, what = "a player", target) {
+    if ((client.hp ?? 100) <= 0 || !Number.isFinite(metres) || metres < 0) return null;
     const k = m.k === K_SHOT ? K_SHOT : K_MELEE;
     const w = weapon(String(m.w || ""));
     if (!w) { ac.malformed(client, "a hit with an unknown weapon"); return null; }
@@ -174,7 +175,8 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     }
     if (w.kind === "melee") { ac.flag(client, "weapon", `shot with a ${w.name}`, { once: 2000 }); return null; }
     const s = client.shot;
-    const n = Number.isInteger(m.n) && m.n >= 1 ? m.n : 1;
+    const n = m.n === undefined ? 1 : m.n;
+    if (!Number.isSafeInteger(n) || n < 1) return null;
     if (!s || s.id !== w.id || now - s.at > SHOT_MS) { ac.flag(client, "weapon", `a ${w.name} hit with no shot`, { once: 2000 }); return null; }
     if (n > s.left) { ac.flag(client, "weapon", `${n} pellets from a ${w.name} shot with ${s.left} left`, { once: 2000 }); return null; }
     if (!ac.reach(client, `shooting ${what} with a ${w.name}`, metres, w.range + RANGE_SLACK)) return null;
@@ -183,6 +185,7 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     // Arrows follow a ballistic path and use the normal range/time checks.
     if (target && w.kind !== "bow") {
       const p = target.state;
+      if (!p || ![p.x,p.y,p.z].every(Number.isFinite)) return null;
       const x = p.x-s.o.x, y = p.y+0.9-s.o.y, z = p.z-s.o.z;
       const along = Math.max(0,x*s.dx + y*s.dy + z*s.dz);
       const slack = (target.vehicle ? 9 : 4) + along * (w.kind === "shotgun" ? 0.28 : 0.16);

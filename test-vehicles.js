@@ -243,14 +243,19 @@ hal.say({ t: "veh_horn", id: "c1" });
 assert((await ivy.next((m) => m.t === "veh_horn")).pid === hal.id, "after 400 ms the horn sounds again");
 
 // ---- Run-overs ----
+await report(hal, "c1", 1, 0);
 await report(hal, "c1", 2, 0, { vx: 10 });
 hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
 assert(await ivy.none(isHurt), "no run-over damage while PvP is off");
 hal.say({ t: "server_settings", pvp: true });
 await ivy.next((m) => m.t === "server" && m.server.pvp);
-await report(hal, "c1", 2, 0, { vx: 2, vz: 1 });
+await report(hal, "c1", 2, 0, { vx: 30 });
+hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
+assert(await ivy.none(isHurt), "stationary vehicles cannot cause impact damage");
+await report(hal, "c1", 2.2, 0, { vx: 2, vz: 1 });
 hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
 assert(await ivy.none(isHurt), "a vehicle slower than 4 m/s does not hurt");
+await report(hal, "c1", 1, 0);
 await report(hal, "c1", 2, 0, { vx: 10 });
 hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
 let hitAt = Date.now();
@@ -261,6 +266,7 @@ assert(!!(await jon.next((m) => m.t === "hp" && m.id === ivy.id && m.hp === 85))
 hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
 assert(await ivy.none(isHurt, 300), "the same player is not hurt again within 800 ms");
 await pause(Math.max(0, hitAt + 850 - Date.now()));
+await report(hal, "c1", 1, 0);
 await report(hal, "c1", 2, 0, { vx: 10 });
 hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
 hitAt = Date.now();
@@ -269,17 +275,20 @@ assert(again.dmg === 15 && again.hp === 70, "after the cooldown the same player 
 
 await place(ivy, 20, 0);
 await pause(Math.max(0, hitAt + 850 - Date.now()));
+await report(hal, "c1", 1, 0);
 await report(hal, "c1", 2, 0, { vx: 10 });
 hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
 assert(await ivy.none(isHurt), "a player too far from the vehicle is not hurt");
 assert(srv2.log.includes("hitting a player with a vehicle"), "a run-over from too far is flagged by the anti-cheat (reach)");
 
 await place(ivy, 4, 0);
-await report(hal, "c1", 2, 0, { vx: 30 });
+await report(hal, "c1", 0, 0);
+await report(hal, "c1", 3, 0, { vx: 30 });
 await pause(1100);
 hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
 assert(await ivy.none(isHurt, 200), "the speed must come from a report of the last second");
-await report(hal, "c1", 2, 0, { vx: 30 });
+await report(hal, "c1", 0, 0);
+await report(hal, "c1", 3, 0, { vx: 30 });
 hal.say({ t: "veh_hit", id: "c1", pid: ivy.id });
 hitAt = Date.now();
 const hard = await ivy.next(isHurt);
@@ -302,7 +311,7 @@ await ivy.next(isVeh("veh_enter", "b1", hal.id));
 jon.say({ t: "veh_enter", id: "b1", k: 2, seat: 1, x: 2, y: 0, z: -1 });
 await ivy.next(isVeh("veh_enter", "b1", jon.id));
 await pause(Math.max(0, hitAt + 850 - Date.now()));
-await report(hal, "b1", 2, -1, { vx: 10 });
+await report(hal, "b1", 3, -1, { vx: 10 });
 jon.say({ t: "veh_hit", id: "b1", pid: ivy.id });
 assert(await ivy.none(isHurt, 300), "a passenger cannot report a run-over");
 hal.say({ t: "veh_hit", id: "b1", pid: ivy.id });
@@ -371,6 +380,7 @@ hal.say({ t: "veh_enter", id: "c1", k: 0, seat: 0, x: 0, y: 0, z: 0 });
 await kim.next(isVeh("veh_enter", "c1", hal.id));
 let kimHp = 100;
 for (let i = 0; i < 3; i++) {
+  await report(hal, "c1", 1, 0);
   await report(hal, "c1", 4, 0, { vx: 30 });
   hal.say({ t: "veh_hit", id: "c1", pid: kim.id });
   kimHp = (await kim.next(isHurt)).hp;
