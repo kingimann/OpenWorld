@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import {createProgress} from "./progress.js";
+let clock=Date.UTC(2026,11,31,12);
+const saves=new Map(),byUser=new Map();
+const make=()=>createProgress({servers:new Map(),byUser,now:()=>clock,timers:false,send(){},
+ secretCall:async(op,p)=>op==="progress_load"?saves.get(p.target):saves.set(p.target,structuredClone(p))});
+const client=user=>({user,token:"account",authed:true,room:"one",ws:{readyState:1,OPEN:1},state:{x:0,z:0}});
+const a=client("first"), b=client("second");
+byUser.set(a.user,a);byUser.set(b.user,b);
+let server=make();
+await server.signedIn(a);await server.signedIn(b);
+function state(c=a){const r=server.snapshot(c);return r.monthlyPreview??r.battle;}
+const send=(c,active,season="2026-12")=>{clock+=600;server.handle(c,{t:"monthly_preview",active,season,tier:10,ms:999999999});};
+assert.equal(state().owned,false);
+a.guest=true;send(a,true);a.guest=false;assert.equal(state().owned,false);
+send(a,true,"2026-11");send(a,"true");assert.equal(state().owned,false);
+send(a,true);send(a,true);assert.equal(state().owned,true);assert.equal(state(b).owned,false);
+const move=(x,mx)=>{clock+=1000;const n={x,z:0,mx}; server.previewMovement(a,n);a.state=n;};
+for(let i=0;i<100;i++)move(0,1);
+assert.equal(state().seasonSeconds,0);
+for(let i=1;i<=1801;i++)move(i,1);
+assert.equal(state().tier,1);assert.equal(state().seasonSeconds,1800);
+send(a,false);assert.equal(state().owned,false);send(a,true);
+await server.saveAll();server=make();
+const fresh=client(a.user);byUser.set(a.user,fresh);await server.signedIn(fresh);
+assert.equal(state(fresh).tier,1);assert.equal(state(fresh).owned,true);
+clock=Date.UTC(2027,0,1);
+assert.equal(state(fresh).owned,false);assert.equal(state(fresh).tier,0);
+send(fresh,true);assert.equal(state(fresh).owned,false);
+assert.equal(state(fresh).season,"2027-01");
+console.log("PASS monthly preview, session isolation, validation, idle time, tiers, persistence, cancel and UTC expiry");
