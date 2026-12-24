@@ -149,7 +149,7 @@ export function createPlay(ctx) {
   // Cash (item 45): its ledger is the purse, so drops, pickups and chests move the balance (anticheat.js).
   ac.useCash?.({ get: (c) => (Number.isInteger(c.coins) ? c.coins : null), add: (c, n) => shop.addCash(c, n) });
   const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE,
-                            weaponHit: (c, m, metres, what) => weapons.check(c, m, metres, what) });   // weapon hits on NPCs (weapons.js)
+                            weaponHit: (c, m, metres, what, target) => weapons.check(c, m, metres, what, target) });   // weapon hits on NPCs (weapons.js)
   const weapons = createWeapons({ send, broadcast, ac, here, touch });   // drawn weapons, shots and weapon hits (weapons.js)
   const wildlife = createWildlife({ servers, send, broadcast, ac, here, downed, touch, spawnItem });   // animals, their loot (wildlife.js)
   const camp = createCamp({ servers, send, broadcast, ac, here, touch, rank });   // campfires and cooking (camp.js)
@@ -916,6 +916,7 @@ export function createPlay(ctx) {
   // `byName` without `by`: knocked out by an NPC (npc.js).
   function downed(world, victim, by, byName = by?.name || "") {
     victim.lastHitBy = null;
+    victim.shot = null;
     victim.downAt = Date.now();
     victim.shieldUntil = 0;
     broadcast(world, { t: "downed", id: victim.id, name: victim.name, by: by?.id || "", byName });

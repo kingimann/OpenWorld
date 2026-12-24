@@ -171,10 +171,12 @@ for (const kinds of [fleetKinds.slice(0,8),fleetKinds.slice(8)]) {
     assert.equal(v.seats[0],owner.id);
     w.pvp=true;
     v.movedAt=Date.now()-100;
-    action(owner,"veh",{x:4,vx:23,fu:82,hp:75});
+    action(owner,"veh",{x:4.6,vx:23,fu:82,hp:75});
+    visitor.state.x=4.6;
     owner.vehHits?.clear();
     action(owner,"veh_hit",{pid:visitor.id});
     assert.equal(damage.at(-1),k===19 ? 20 : [11,12,20].includes(k) ? 40 : 46);
+    visitor.state.x=2;
     w.pvp=false;
     action(owner,"veh_exit");
     assert.equal(v.holder,owner.id);
