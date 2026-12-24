@@ -105,7 +105,8 @@ console.log("ok   vehicle key ownership, alarms, locks, disconnect, bicycles and
 const fleetKinds = [
   [7,"BoxTruck",2], [8,"Flatbed",2], [9,"ServiceTruck",2], [10,"RefrigeratedTruck",2],
   [11,"SUV",4], [12,"TrailSUV",4], [13,"Minivan",3], [14,"CamperVan",3],
-  [15,"TowTruck",2], [16,"Rollback",2], [17,"MovingTruck",2], [18,"HeavyTow",2]
+  [15,"TowTruck",2], [16,"Rollback",2], [17,"MovingTruck",2], [18,"HeavyTow",2],
+  [19,"GolfCart",2], [20,"PatrolSUV",4], [21,"FieldTruck",2]
 ];
 // Keep each garage within the normal per-player placement cap of eight.
 for (const kinds of [fleetKinds.slice(0,8),fleetKinds.slice(8)]) {
@@ -130,7 +131,7 @@ for (const kinds of [fleetKinds.slice(0,8),fleetKinds.slice(8)]) {
   }
   const {owner,visitor,w,placed,vehicles,replies,damage} = await openGarage();
   const prototype = {x:2,y:0,z:1,paint:97,qy:Math.SQRT1_2,qw:Math.SQRT1_2};
-  for (const k of [6,-1,19,8.5,"9",null]) {
+  for (const k of [6,-1,22,8.5,"9",null]) {
     const m = {...prototype,id:"b01234567",k};
     vehicles.handle(owner,{...m,t:"veh_place"});
     vehicles.handle(owner,{...m,t:"veh_enter",seat:0});
@@ -173,7 +174,7 @@ for (const kinds of [fleetKinds.slice(0,8),fleetKinds.slice(8)]) {
     action(owner,"veh",{x:4,vx:23,fu:82,hp:75});
     owner.vehHits?.clear();
     action(owner,"veh_hit",{pid:visitor.id});
-    assert.equal(damage.at(-1),k===11 || k===12 ? 40 : 46);
+    assert.equal(damage.at(-1),k===19 ? 20 : [11,12,20].includes(k) ? 40 : 46);
     w.pvp=false;
     action(owner,"veh_exit");
     assert.equal(v.holder,owner.id);
@@ -198,4 +199,4 @@ for (const kinds of [fleetKinds.slice(0,8),fleetKinds.slice(8)]) {
     assert.deepEqual([row.paint,row.owner,row.lk,row.holder,row.seats],[97,"owner",1,"",Array(seats).fill("")]);
   }
 }
-console.log("ok   twelve fleet kinds, offline loader rejection, seats, locks, permissions, impacts and saved maps");
+console.log("ok   fifteen fleet kinds, offline loader rejection, seats, locks, permissions, impacts and saved maps");

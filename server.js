@@ -32,7 +32,7 @@ import { handleSteamRoutes } from "./steamauth.js";
 import { createProtection, ownsLinkedPlaytest } from "./eac.js";
 import { createPlay } from "./play.js";
 import { createQuests } from "./quests.js";
-import { createHub, supabaseRpc, delegatedRpc } from "./hub.js";
+import { recordPlay, createHub, supabaseRpc, delegatedRpc } from "./hub.js";
 import { createScripts } from "./scripts.js";
 import { createPlaced } from "./placed.js";
 import { createPerms, allows } from "./perms.js";
@@ -184,7 +184,7 @@ const server = http.createServer((req, res) => {
     const ok = eac.mode !== "required" || eac.ready;
     res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok, eac, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 153, houseBlueprints: HOUSES.length, vehicleFleet: 2, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 153, houseBlueprints: HOUSES.length, vehicleFleet: 3, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -538,7 +538,7 @@ const sky = createSky({ servers, send, broadcast, notice: (u, msg) => notice(u, 
 // player-hosted server has no list of its own, so it doesn't serve one either.
 const hubRpc = process.env.MASTER_URL ? null :
   supabaseRpc(SUPABASE_URL, SUPABASE_SECRET) ?? delegatedRpc(SUPABASE_URL, SUPABASE_KEY, process.env.COMMUNITY_GATE);
-const hub = createHub({ rpc: hubRpc, verify });
+const hub = createHub({ rpc: hubRpc, verify, worlds: () => servers.values() });
 
 for (const name of OFFICIAL) {
   const title = cleanTitle(name);
@@ -792,12 +792,13 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
   }
   client.radioChannel = 0;
   world.players.set(client.id, client);
+  recordPlay(hubRpc, world, client, reason);
   client.enteredAt = Date.now();
   world.emptySince = 0;
   const snapshot = [...world.players.values()].filter((c) => c !== client).map((c) => entity(c))
     .concat([...world.ghosts.values()].map(ghostEntity));
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
-  send(client.ws, { t: "welcome", phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, vehicleFleet: 2, vehicleStorage: 1, vehicleTowing: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
+  send(client.ws, { t: "welcome", phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, vehicleFleet: 3, vehicleStorage: 1, vehicleTowing: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, map: world.map || "city", seed: world.seed || DEFAULT_SEED, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)

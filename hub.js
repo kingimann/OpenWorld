@@ -150,7 +150,7 @@ export function delegatedRpc(url, key, gate) {
   if (!url || !key || !gate?.trim()) return null;
   return async (fn, body, token) => {
     const { p_user, p_name, ...args } = body;
-    const publicRead = fn === "hub_get" || fn === "hub_thumb" || (fn === "hub_list" && args.p_scope === "live");
+    const publicRead = (fn === "hub_activity" && ["stats","feed","join"].includes(args.p_op)) || fn === "hub_get" || fn === "hub_thumb" || (fn === "hub_list" && args.p_scope === "live");
     if (!p_user || !token || token.startsWith("guest:")) {
       if (!publicRead) throw new Error("Account required");
       token = null;
@@ -161,7 +161,15 @@ export function delegatedRpc(url, key, gate) {
 
 // rpc(fn, body, verifiedBearer): a Supabase adapter or test double.
 // verify(token): the player behind a token ({id, name, role, guest}) or null.
-export function createHub({ rpc, verify }) {
+// Count sessions only once admitted to the world. A reconnect reclaims
+// the existing session. Keep this off the HTTP router.
+export function recordPlay(rpc, world, client, reason) {
+  if (!rpc || !idOk(world.template) || reason === "rejoin") return;
+  return rpc("hub_activity", {p_user: null, p_op: "join", p_ids: [world.template], p_body: "", p_page: 0}, null)
+    .catch(() => console.warn("Community play count unavailable"));
+}
+
+export function createHub({ rpc, verify, worlds = () => [] }) {
   const enabled = !!rpc;
   const seen = new Map();       // sha256(token) -> { user, until }
   const lastPublish = new Map();   // user id -> time
@@ -318,12 +326,39 @@ export function createHub({ rpc, verify }) {
       state: x.state, open: Number(x.open_reports) || 0, reasons: x.reasons || "", details: x.details || "", latest: Date.parse(x.latest) || 0 })) });
   }
 
+  async function activity(req, res, url, user, op) {
+    const ids = [...new Set((url.searchParams.get("ids") || "").split(","))];
+    if (ids.length > (op === "feed" ? 1 : PAGE) || !ids.every(idOk))
+      return reply(res, 400, {error:"Invalid selection."});
+    const r = await call(req, res, "hub_activity", { p_user:user?.id ?? null, p_ids:ids, p_op:op,
+      p_body:"", p_page:Math.max(0, Math.min(500, Number(url.searchParams.get("page")) | 0)) });
+    if (!r.ok) return;
+    if (op === "feed") return reply(res, 200, r.data);
+    const counts = new Map();
+    for (const world of worlds()) {
+      if (world.template && ids.includes(world.template))
+        counts.set(world.template, (counts.get(world.template) || 0) + world.players.size);
+    }
+    reply(res, 200, {items:r.data.map(x => ({...x, playing:counts.get(x.id) || 0}))});
+  }
+
   async function serve(req, res, url) {
     if (limited(req)) return reply(res, 429, { error: "Too many requests. Slow down a little." });
     if (!enabled) return reply(res, 503, { error: "Community sharing isn't set up on this server." });
     const path = url.pathname;
     const user = realUser(await who(req));
     const get_ = req.method === "GET", post = req.method === "POST";
+    if (get_ && path === "/hub/stats") return activity(req,res,url,user,"stats");
+    if (get_ && path === "/hub/feed") return activity(req,res,url,user,"feed");
+    if (post && path === "/hub/comment") return simple(req,res,user,"hub_activity",(me,m) => {
+      const body = typeof m.body === "string" && clean(m.body,321);
+      if (!body || body.length>320) return "Write a comment of up to 320 characters.";
+      return {p_user:me.id,p_ids:[m.id],p_op:"post",p_body:body,p_page:0};
+    });
+    if (post && path === "/hub/remove-comment") return simple(req,res,user,"hub_activity",(me,m) => {
+      if (typeof m.comment !== "string" || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(m.comment)) return "Invalid comment.";
+      return {p_user:me.id,p_ids:[m.id],p_op:"remove",p_body:m.comment,p_page:0};
+    });
     if (get_ && path === "/hub/list") return list(req, res, url, user);
     if (get_ && path.startsWith("/hub/get/")) return get(req, res, path.slice(9), user);
     if (get_ && path.startsWith("/hub/thumb/")) return thumb(req, res, path.slice(11), user);
