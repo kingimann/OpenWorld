@@ -57,6 +57,9 @@ const VEHICLES = [
   { name: "Rollback", seats: 2, impact: 1.15 },
   { name: "MovingTruck", seats: 2, impact: 1.15 },
   { name: "HeavyTow", seats: 2, impact: 1.15 },
+  { name: "GolfCart", seats: 2, impact: .5 },
+  { name: "PatrolSUV", seats: 4, impact: 1 },
+  { name: "FieldTruck", seats: 2, impact: 1.15 },
 ];
 const vehicleKind = k => Number.isInteger(k) && VEHICLES[k] ? k : -1;
 const BICYCLE = 5;               // takes no fuel
@@ -68,7 +71,9 @@ const NPC_HIT_MIN_SPEED = 2.5;   // pedestrians, corroborated by actual travel
 // the cab. Front is centre.z + size.z/2, rear is size.z/2 - centre.z.
 const freight = { halfWidth: 1.04, front: 2.51, rear: 3.43 };
 const truckBounds = {
-  7: freight, 8: freight, 9: freight, 10: freight,
+  7: freight, 8: freight, 9: freight, 10: freight, 21: freight,
+  19: { halfWidth: .598, front: 1.225, rear: 1.225 },
+  20: { halfWidth: .86, front: 2.21, rear: 2.58 },
   15: { halfWidth: 1.11, front: 2.51, rear: 4.23 },
   16: { halfWidth: 1.16, front: 2.51, rear: 6.78 },
   17: { halfWidth: 1.18, front: 2.51, rear: 6.03 },
@@ -469,6 +474,8 @@ export function createVehicles(ctx) {
     11: { nose: 2.1, axle: 1.35, center: -.1 },
     12: { nose: 2.1, axle: 1.35, center: -.24 },
     13: van, 14: van, 15: commercial, 16: commercial, 17: commercial,
+    19: { nose: 1.225, axle: .827, center: 0 },
+    20: { nose: 2.21, axle: 1.35, center: -.185 }, 21: commercial,
   };
   const towHeading = v => Math.atan2(2 * (v.qw * v.qy + v.qx * v.qz), 1 - 2 * (v.qy * v.qy + v.qx * v.qx));
   const level = (v, min) => 1 - 2 * (v.qx ** 2 + v.qz ** 2) >= min;

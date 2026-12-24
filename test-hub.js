@@ -4,7 +4,7 @@
 // without credentials and with a loopback-only Supabase stand-in.
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { createHub, checkPayload, cleanTags, HUB_LIMITS, delegatedRpc, supabaseRpc } from "./hub.js";
+import { recordPlay, createHub, checkPayload, cleanTags, HUB_LIMITS, delegatedRpc, supabaseRpc } from "./hub.js";
 
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); process.exit(1); } console.log("ok  ", msg); };
 
@@ -49,9 +49,16 @@ const users = { tokA: { id: "u-a", name: "Ava", role: "player" }, tokB: { id: "u
 const roleOf = (id) => Object.values(users).find((u) => u.id === id)?.role;
 const fail = (msg) => { const e = new Error("rpc"); e.friendly = msg; throw e; };
 let n = 0;
+let lastActivity;
+const rooms=[];
 async function rpc(fn, b) {
   const c = db.creations.get(b.p_id);
   switch (fn) {
+    case "hub_activity":
+      lastActivity=b;
+      if(b.p_op==="stats")return b.p_ids.map(id=>({id,plays:8,comments:1}));
+      if(b.p_op==="feed")return {comments:[],updates:[{version:2}]};
+      return true;
     case "hub_publish": {
       if (b.p_replace) { const o = db.creations.get(b.p_replace); if (!o || o.owner !== b.p_user) fail("That creation isn't yours, or it was removed."); Object.assign(o, { title: b.p_title, payload: b.p_payload, version: o.version + 1 }); return o.id; }
       const id = "c" + String(++n).padStart(12, "0");
@@ -92,7 +99,7 @@ async function rpc(fn, b) {
   throw new Error("unknown rpc " + fn);
 }
 
-const hub = createHub({ rpc, verify: async (tok) => users[tok] || null });
+const hub = createHub({ rpc, worlds:()=>rooms, verify: async (tok) => users[tok] || null });
 const server = http.createServer((req, res) => { if (!hub.route(req, res)) { res.writeHead(404); res.end(); } });
 await new Promise((ok) => server.listen(0, ok));
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -116,6 +123,21 @@ assert(r.status === 400 && /PNG/.test(r.body.error), "pictures must be PNGs");
 r = await pub("tokA");
 assert(r.status === 200 && /^c\d{12}$/.test(r.body.id), "a signed-in player publishes a model");
 const chair = r.body.id;
+rooms.push({template:chair,players:new Set([1,2])},{template:chair,players:new Set([3])},{template:"other",players:new Set([4])});
+assert((await ask("/hub/stats?ids="+chair)).body.items[0].playing===3,"aggregate rooms without exposing users");
+rooms[0].players.delete(2);
+assert((await ask("/hub/stats?ids="+chair)).body.items[0].playing===2,"leaving changes live counts");
+assert((await ask("/hub/feed?ids="+chair)).body.updates[0].version===2,"release history");
+assert((await ask("/hub/comment",{body:{id:chair,body:"text"}})).status===401,"account required");
+assert((await ask("/hub/comment",{token:"tokA",body:{id:chair,body:"  "}})).status===400,"empty comment");
+await ask("/hub/comment",{token:"tokA",body:{id:chair,body:"Hi!",p_op:"join",p_user:"u-b"}});
+assert(lastActivity.p_op==="post" && lastActivity.p_user==="u-a","verified commenter");
+assert((await ask("/hub/join",{token:"tokA",body:{id:chair}})).status===404,"no public play counter");
+await recordPlay(rpc,rooms[0],{},"rejoin");
+assert(lastActivity.p_op==="post","rejoin ignored");
+await recordPlay(rpc,rooms[0],{},"join");
+assert(lastActivity.p_op==="join" && lastActivity.p_ids[0]===chair,"room join counts");
+
 assert(db.creations.get(chair).meta.faces >= 1 && JSON.stringify(db.creations.get(chair).tags) === '["furniture","wood"]', "the server stores checked metadata and tags");
 r = await pub("tokA", { title: "Second" });
 assert(r.status === 429, "one publish every few seconds per player");
@@ -286,6 +308,8 @@ for (const [action, token] of [["like", player], ["report", player], ["delete", 
   assert(resp.status === 200 && calls.at(-1).fn === "community_" + action && calls.at(-1).auth === "Bearer " + token,
          "delegated " + action + " uses the verified session");
 }
+await request("/hub/comment",{token:player,body:{id:chair,body:"Hello!",p_user:"spoofed"}});
+assert(calls.at(-1).fn==="community_activity" && calls.at(-1).auth==="Bearer "+player,"verified delegated write");
 const failed = await request("/hub/list?q=test-error");
 assert(failed.status === 502 && !JSON.stringify(failed.body).includes(gate) && !app.logs.join("").includes(gate), "upstream errors never disclose the gate");
 assert(calls.every(x => x.method === "POST" && x.headers.apikey === key && x.headers["x-openworld-community"] === gate &&

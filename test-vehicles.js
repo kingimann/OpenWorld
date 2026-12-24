@@ -64,7 +64,7 @@ const cal = await player("Cal");
 assert(Array.isArray(ann.all.list) && ann.all.list.length === 0, "veh_all comes right after the welcome (empty at first)");
 
 const health = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json();
-assert(health.vehicleFleet === 2 && health.vehicleStorage === 1 && [ann, ben, cal].every(c => c.welcome.vehicleFleet === 2 && c.welcome.vehicleStorage === 1),
+assert(health.vehicleFleet === 3 && health.vehicleStorage === 1 && [ann, ben, cal].every(c => c.welcome.vehicleFleet === 3 && c.welcome.vehicleStorage === 1),
        "health and all clients' welcome packets advertise the vehicle fleet");
 
 const V = "p1_2_0";
@@ -585,6 +585,27 @@ const driver = await joiner("Drew", arena);
 const rider = await joiner("Finn", arena);
 await place(driver, 50, 10);
 await place(rider, 50, 11);
+// Reuse the same two connected players, including both transitions
+// back to walking. Every model gets its own server-side key and last seat.
+for (const [k,seat] of [[19,1],[20,3],[21,1]]) {
+  const unit = { id: "b000abc"+k, k, x:50, y:0, z:10, paint:7 };
+  const {id}=unit;
+  driver.say({t:"veh_place",...unit});
+  assert((await rider.next(isVeh("veh_place",id))).k===k,"new vehicle "+k+" arrives at passenger");
+  driver.say({t:"veh_key",op:"take",...unit});
+  driver.say({t:"veh_enter",...unit,seat:0});
+  await rider.next(isVeh("veh_enter",id,driver.id));
+  rider.say({t:"veh_enter",...unit,seat});
+  assert((await driver.next(isVeh("veh_enter",id,rider.id))).seat===seat,"last passenger seat "+k);
+  await pause(150);
+  driver.say({...step,id,x:50.4,y:0,z:10,vx:3});
+  const move=await rider.next(isVeh("veh",id,driver.id));
+  assert(close(move.x,50.4) && move.vx===3, "driver movement reaches passenger "+k);
+  rider.say({t:"veh_exit",id});
+  await driver.next(isVeh("veh_exit",id,rider.id));
+  driver.say({t:"veh_exit",id});
+  await rider.next(isVeh("veh_exit",id,driver.id));
+}
 const suv = { id: "b000abcde", k: 12, x: 50, y: 0, z: 10, paint: 81 };
 driver.say({ t: "veh_place", ...suv });
 assert((await rider.next(isVeh("veh_place", suv.id))).k === 12, "a placed trail SUV reaches other clients");
