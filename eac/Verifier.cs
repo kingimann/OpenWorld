@@ -18,9 +18,10 @@ sealed class Verifier : IDisposable
     const string Live="77e80117732548f0a5b0b6781465a903", Game="xyza78912fvi8l9bUToVOm7KfBejIzHw";
     sealed class Peer {
         internal ProductUserId user;
+        internal AntiCheatCommonClientPlatform platform;
         internal bool verified,registered,remote,failed;
     }
-    sealed record Command(string op,long id,string user,string proof,string data);
+    sealed record Command(string op,long id,string user,string proof,string data,int platform=1,bool openworld=false);
     readonly Dictionary<long,Peer> peers=new();
     readonly Channel<Command> commands=Channel.CreateBounded<Command>(512);
     PlatformInterface platform;
@@ -102,6 +103,8 @@ sealed class Verifier : IDisposable
             var x=peers[id]=new Peer();
             try
             {
+                if(c.platform is <1 or >3 || (!c.openworld && c.platform!=1)){Reject(id);return;}
+                x.platform=(AntiCheatCommonClientPlatform)c.platform;
                 var uid=ProductUserId.FromString(c.user);
                 if(uid==null||!uid.IsValid()){Reject(id);return;}
                 var token=new Connect.IdToken{ProductUserId=uid,JsonWebToken=c.proof};
@@ -109,11 +112,11 @@ sealed class Verifier : IDisposable
                 string expected=c.user;
                 platform.GetConnectInterface().VerifyIdToken(ref check,null,(ref Connect.VerifyIdTokenCallbackInfo r)=>{
                     if(!peers.TryGetValue(id,out var current)||x!=current||x.failed)return;
-                    if(r.ResultCode!=Result.Success || !r.IsAccountInfoPresent || r.AccountIdType!=ExternalAccountType.Steam ||
+                    if(r.ResultCode!=Result.Success || !r.IsAccountInfoPresent || r.AccountIdType!=(c.openworld ? ExternalAccountType.Openid : ExternalAccountType.Steam) ||
                        r.ProductId?.ToString()!=Product || r.SandboxId?.ToString()!=Sandbox || r.DeploymentId?.ToString()!=Live ||
                        r.ClientId?.ToString()!=Game || r.ProductUserId?.ToString()!=expected || r.AccountId==null)
                     {Reject(id);return;}
-                    x.user=uid;x.verified=true;Emit("verified",id,r.AccountId.ToString());
+                    x.user=uid;x.verified=true;Emit(c.openworld?"openid":"verified",id,r.AccountId.ToString());
                 });
             }
             catch(Exception){Reject(id);}
@@ -123,7 +126,7 @@ sealed class Verifier : IDisposable
         if(c.op=="register" && p.verified && !p.registered)
         {
             var reg=new RegisterClientOptions{ClientHandle=new IntPtr(id),UserId=p.user,
-                ClientPlatform=AntiCheatCommonClientPlatform.Windows,ClientType=AntiCheatCommonClientType.ProtectedClient};
+                ClientPlatform=p.platform,ClientType=AntiCheatCommonClientType.ProtectedClient};
             p.registered=true;
             if(ac.RegisterClient(ref reg)!=Result.Success){p.registered=false; Reject(id);}
         }

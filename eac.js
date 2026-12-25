@@ -1,3 +1,4 @@
+import { epicSubject } from "./eac-openworld.js";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -66,7 +67,7 @@ export function launchVerifier() {
 
 // Wait before restoring saves or replacing a previous login. A fresh server handle
 // belongs to exactly one socket for its lifetime, including after entering a world.
-export function createProtection({mode="off", worker, verify, send, fail, timeout=95000}) {
+export function createProtection({mode="off", worker, identity, verify, send, fail, timeout=95000}) {
   if(!["off","staged","required"].includes(mode))throw Error("Invalid EAC mode");
   const enabled=mode!=="off";
   if(enabled)worker??=launchVerifier();
@@ -76,6 +77,7 @@ export function createProtection({mode="off", worker, verify, send, fail, timeou
   function remove(ws){
     const p=sockets.get(ws);
     if(!p)return;
+    identity?.revoke(p);
     peers.delete(p.id);sockets.delete(ws);clearTimeout(p.timer);
     p.resolve(false);
     if(worker.ready && p.submitted)worker.write({op:"close",id:p.id});
@@ -89,14 +91,18 @@ export function createProtection({mode="off", worker, verify, send, fail, timeou
     if(!worker.write({op,id:p.id,...fields}))reject(p,unavailable);
   }
   function start(ws,user,version) {
-    if(!enabled || (mode==="staged" && version!==1))return true;
-    if(version!==1 || user.guest || !/^[a-f0-9-]{36}$/i.test(user.id)){fail(ws,plain);return false;}
+    const itch=version===2 || version===3 || version===4;
+    if(itch && (!enabled || !identity?.enabled(user))){
+      fail(ws,"Protected itch.io multiplayer is unavailable for this account.");return false;
+    }
+    if(!enabled || (mode==="staged" && !itch && version!==1))return true;
+    if((!itch && version!==1) || user.guest || !/^[a-f0-9-]{36}$/i.test(user.id)){fail(ws,plain);return false;}
     if(!worker.ready || peers.size>=512 || sockets.has(ws)){fail(ws,unavailable);return false;}
     return new Promise(resolve=>{
-      const p={id:++seq,user:user.id,ws,resolve,stage:"challenge",chunks:[],budget:256,at:Date.now()};
+      const p={id:++seq,user:user.id,ws,itch,platform:itch?version-1:1,resolve,stage:"challenge",chunks:[],budget:256,at:Date.now()};
       p.timer=setTimeout(()=>reject(p,"Easy Anti-Cheat timed out. Restart the game through Steam."),timeout);
       peers.set(p.id,p);sockets.set(ws,p);
-      send(ws,{t:"eac_challenge"});
+      send(ws,itch?{t:"eac_challenge",ticket:identity.issue(p)}:{t:"eac_challenge"});
     });
   }
   function handle(ws,m){
@@ -105,11 +111,16 @@ export function createProtection({mode="off", worker, verify, send, fail, timeou
     const now=Date.now();
     p.budget=Math.min(256,p.budget+(now-p.at)*0.12);p.at=now;
     if(--p.budget<0)return reject(p);
+    if(m.t==="eac_renew" && p.itch && p.stage==="ready"){
+      if(p.lastRenew && now-p.lastRenew<30000)return reject(p);
+      p.lastRenew=now;
+      send(ws,{t:"eac_ticket",ticket:identity.issue(p)});return;
+    }
     if(m.t==="eac_proof" && p.stage==="challenge"){
       if(typeof m.user!=="string" || !/^[0-9a-f]{32}$/i.test(m.user) || typeof m.proof!=="string" ||
          !/^[A-Za-z0-9_.-]{32,14000}$/.test(m.proof))return reject(p);
       p.stage="verifying";p.submitted=true;
-      return post(p,"verify",{user:m.user,proof:m.proof});
+      return post(p,"verify",{user:m.user,proof:m.proof,platform:p.platform,openworld:p.itch});
     }
     if(m.t==="eac_begin" && p.stage==="verified"){
       p.stage="registered";return post(p,"register");
@@ -129,7 +140,11 @@ export function createProtection({mode="off", worker, verify, send, fail, timeou
   worker?.on("event",async m=>{
     const p=peers.get(m.id);
     if(!p||!current(p))return;
-    if(m.op==="verified" && p.stage==="verifying" && typeof m.data==="string" && /^\d{17}$/.test(m.data)){
+    if(m.op==="openid" && p.itch && p.stage==="verifying" && m.data===epicSubject(p.user)){
+      identity.revoke(p);
+      p.stage="verified";send(p.ws,{t:"eac_verified"});return;
+    }
+    if(m.op==="verified" && !p.itch && p.stage==="verifying" && typeof m.data==="string" && /^\d{17}$/.test(m.data)){
       p.stage="account";
       let ok;
       try {ok=await verify(p.user,m.data);}catch{return reject(p,unavailable);}

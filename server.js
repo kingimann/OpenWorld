@@ -29,6 +29,7 @@ import { readEdit, sendText, fullFor, occupancy } from "./transfer.js";
 import { WebSocketServer } from "ws";
 import { handleAuthRoutes } from "./auth.js";
 import { handleSteamRoutes } from "./steamauth.js";
+import { openWorldIdentity } from "./eac-openworld.js";
 import { createProtection, ownsLinkedPlaytest } from "./eac.js";
 import { createPlay } from "./play.js";
 import { createQuests } from "./quests.js";
@@ -170,7 +171,9 @@ const byUser = new Map();    // Supabase user id -> client (one live session per
 const parties = new Map();   // party id -> { id, leader, members: Map(user -> { name, timer }), invites: Map(user -> { from, until }) }
 const partyOf = new Map();   // user id -> party id, kept while a dropped member is in their grace minute
 
+const itchIdentity = openWorldIdentity({allow:process.env.ITCH_EAC_ACCOUNTS ?? "confirmed"});
 const server = http.createServer((req, res) => {
+  if (itchIdentity.route(req,res)) return;
   if (!ADMIN_PORT && admin?.route(req, res)) return;   // /admin: the server dashboard (admin.js)
   if (handleAuthRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/login, /confirmed
   if (handleSteamRoutes(req, res, { url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET })) return;   // /auth/steam (steamauth.js)
@@ -182,6 +185,7 @@ const server = http.createServer((req, res) => {
     let players = 0;
     for (const s of servers.values()) players += s.players.size;
     const eac = protection.health();
+    eac.openWorldIdentity = 1;
     const ok = eac.mode !== "required" || eac.ready;
     res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok, eac, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
@@ -194,7 +198,7 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 16384 });
 const protection = createProtection({
-  mode: process.env.EAC_MODE || "off", send, fail,
+  mode: process.env.EAC_MODE || "off", send, fail, identity:itchIdentity,
   verify: (user, steamId) => ownsLinkedPlaytest({ url: SUPABASE_URL, key: SUPABASE_KEY, secret: SUPABASE_SECRET }, user, steamId)
 });
 
@@ -381,7 +385,7 @@ async function verify(token) {
       role = cleanRole(rows[0].role);
     }
     // name is what everyone sees (tags, lists, notices); username is the unique handle.
-    return { id: user.id, name: cleanDisplay(display, username), username, role };
+    return { id: user.id, confirmed:!!user.email_confirmed_at, name: cleanDisplay(display, username), username, role };
   } catch (err) {
     console.warn("Supabase check failed:", err.message);
     return null;
