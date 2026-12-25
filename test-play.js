@@ -30,6 +30,7 @@ await new Promise((ok) => mock.listen(0, "127.0.0.1", ok));
 const SUPA = `http://127.0.0.1:${mock.address().port}`;
 
 const procs = [];
+process.on("exit",()=>{for(const p of procs)if(!p.killed)p.kill();});
 async function start(port, env) {
   const proc = spawn(process.execPath, ["server.js"], { env: { ...process.env, PORT: String(port), ALLOW_GUESTS: "1", SUPABASE_URL: SUPA, SUPABASE_KEY: "k", ...env },
                                                        stdio: ["ignore", "pipe", "inherit"] });
@@ -97,6 +98,39 @@ assert(w1.seed === true && w1.items.length === 0, "the first player in a new ser
 const w2 = await dee.next((m) => m.t === "world");
 assert(w2.seed === false, "later players are not");
 const at = quiet.spawn || { x: 0, y: 0, z: 0 };   // drops happen next to the player
+// Real sockets, distinct accounts, exact style and item conservation.
+dee.say({t:"s",x:at.x+1,y:at.y,z:at.z});
+cal.say({t:"wear_init",shoes:570,hat:574});
+dee.say({t:"wear_init",shoes:184,hat:571});
+await pause(120);
+cal.say({t:"wear_trade",action:"offer",to:dee.lobby.user,id:570});
+const sent=await cal.next(m=>m.t==="wear_offer"||m.t==="wear_closed");
+assert(sent.action==="wait","send nearby offer "+JSON.stringify(sent));
+const offer=await dee.next(m=>m.t==="wear_offer");
+assert(offer.want===570 && offer.action==="counter","shoe style is visible to the other player");
+dee.say({t:"wear_trade",action:"counter",id:571,seq:offer.seq});
+const bid=await cal.next(m=>m.t==="wear_offer" && m.action==="accept");
+assert(bid.want===571 && bid.id===570,"hat counteroffer still requires owner confirmation");
+cal.say({t:"wear_trade",action:"accept",seq:bid.seq,id:570,want:571});
+assert((await cal.next(m=>m.t==="wear_done")).want===571 && (await dee.next(m=>m.t==="wear_done")).want===570,"both sides receive the exact agreed items");
+cal.say({t:"wear_trade",action:"accept",seq:bid.seq,id:570,want:571});
+await cal.next(m=>m.t==="wear_closed");
+cal.say({t:"wear_init",shoes:570,hat:574});
+const dropWear=(p,id,ref)=>p.say({t:"drop",id,ref,a:99,x:at.x,y:at.y,z:at.z,inner:[{id:1,a:20}]});
+dropWear(cal,570,80);
+assert(await dee.none(m=>m.t==="item" && m.ref===80),"replaying starter issue cannot duplicate traded shoes");
+dropWear(dee,570,81);
+const pair=await cal.next(m=>m.t==="item" && m.ref===81);
+await dee.next(m=>m.t==="item" && m.ref===81);
+assert(pair.item.a===1 && !pair.item.inner && pair.item.id===570,"a dropped pair is one non-container item");
+cal.say({t:"take",n:pair.item.n});await cal.next(m=>m.t==="took" && m.n===pair.item.n);
+await dee.next(m=>m.t==="item_gone" && m.n===pair.item.n);
+dropWear(cal,571,82);
+const cap=await dee.next(m=>m.t==="item" && m.ref===82);
+await cal.next(m=>m.t==="item" && m.ref===82);
+dee.say({t:"take",n:cap.item.n});await dee.next(m=>m.t==="took" && m.n===cap.item.n);
+await cal.next(m=>m.t==="item_gone" && m.n===cap.item.n);
+assert(cap.item.id===571,"a second player loots the correct helmet");
 cal.say({ t: "drop", ref: 3, id: 3, a: 3, x: at.x + 1, y: at.y, z: at.z, seed: true });
 const seeded = await dee.next((m) => m.t === "item");
 await cal.next((m) => m.t === "item" && m.ref === 3);
@@ -315,7 +349,12 @@ assert(pm.server === found.server || follow?.server === pm.server, "the party is
 const sam = client({ t: "hello", token: "tok-sam", v: 2 });
 const loaded = await sam.next((m) => m.t === "saved");
 assert(loaded.data?.pos?.Courtyard?.[3] === 90, "saved progress is loaded at sign-in");
-sam.say({ t: "save", data: { ids: [5, 2], amounts: [3, 1], worn: [11], hp: 70 } });
+sam.say({t:"create",name:"Gear save",access:"private"});
+await sam.next(m=>m.t==="welcome");
+sam.say({t:"wear_init",shoes:185,hat:573});
+sam.say({ t: "save", data: { ids: [5, 2, 573], amounts: [3, 1, 1], worn: [11,185], hp: 70 } });
+await pause(100);
+sam.say({ t:"save", data:{ ids:[], amounts:[],worn:[11,185,186], hp:1 } });
 await pause(100);
 sam.say({ t: "save", data: { ids: [3], amounts: [500], hp: 100 } });   // more than the server ever saw: refused
 await pause(150);
@@ -323,6 +362,7 @@ sam.ws.close();
 await pause(400);
 assert(lastSave?.hp === 70 && lastSave.ids[0] === 5, "progress is written to Supabase when the player leaves");
 assert(lastSave?.amounts?.[0] === 3, "a save holding items the player never had is not kept");
+assert(lastSave.apparel===true && lastSave.worn.includes(185) && !lastSave.ids.includes(185) && lastSave.ids.includes(573),"save distinguishes equipped shoes and packed helmet");
 // The purse is the server's: a cash drop is written even when the game never sends a save
 // (otherwise the cash came back at the next sign-in while someone else kept it).
 lastSave = null;

@@ -154,9 +154,12 @@ const dee = await player("Dee");
 const known = dee.all.list.find((v) => v.id === V);
 assert(known && known.k === 0 && close(known.x, step.x) && known.hp === 80 && known.fu === 85 && known.e === 0 && known.seats.length === 4 && known.seats.every((s) => s === ""),
        "veh_all tells a new arrival about driven vehicles");
+// Random spawn offsets can put the newcomer more than 12 m from the car.
+// Approach in two legal steps before testing key transfer and seat ownership.
+moveTo(dee, { x: (dee.at.x + step.x)/2, y: step.y, z: (dee.at.z + step.z)/2 });
+await pause(1100);
 moveTo(dee, { x: step.x, y: step.y, z: step.z });
 await pause(100);
-await pause(1100);
 moveTo(ann, { x: step.x, y: step.y, z: step.z });
 ann.say({ t: "veh_key", op: "return", id: V, k: 0 });
 await dee.next(m => m.t === "veh_key" && m.id === V && m.holder === "");
