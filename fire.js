@@ -98,7 +98,10 @@ function step(world, placed, now, old) {
     const i = dataOf(r)?.variant;
     if (!Number.isInteger(i)) continue;
     const spec = r.kind === "Workshop" ? (i === 8 ? wood : null)
-      : i >= 9 && i <= 11 ? grass : i >= 6 && i <= 8 ? bush : i >= 0 && i <= 2 ? tree : null;
+      : (i >= 9 && i <= 11) || (i >= 44 && i <= 63) || i === 68 || i === 69 || i === 71 ? grass
+      : (i >= 6 && i <= 8) || (i >= 36 && i <= 43) || i === 76 ? bush
+      : i >= 64 && i <= 67 ? wood
+      : (i >= 0 && i <= 2) || (i >= 12 && i <= 23) ? tree : null;
     if (spec) flammable.push({r,spec});
   }
   for (const r of placed.list(world,"build")) {

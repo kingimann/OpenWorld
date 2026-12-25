@@ -9,6 +9,9 @@ import { createPlaced } from "./placed.js";
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); process.exit(1); } console.log("ok  ", msg); };
 
 // ---- checkSettings ----
+assert(Array.from({length:84},(_,variant)=>variant).every(variant=>
+  checkSettings("Nature",JSON.stringify({variant})).parsed.variant===variant),"all 84 nature ids survive validation");
+assert(checkSettings("Nature",'{"variant":84}').parsed.variant===83,"nature variant upper bound");
 let r = checkSettings("Light", JSON.stringify({ name: "Lamp", type: "Spot", color: "#ff8800", intensity: 99, range: -4, angle: 400, shadows: true, when: "Night" }));
 assert(!r.error && r.parsed.type === "Spot" && r.parsed.color === "#FF8800" && r.parsed.intensity === 8 && r.parsed.range === 0.5 && r.parsed.angle === 160
        && r.parsed.shadows === true && r.parsed.when === "Night", "light settings are clamped and cleaned");

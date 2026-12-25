@@ -145,7 +145,7 @@ console.log("ok   server snapshot matches damage, delayed chain ignition, ramp, 
 
 {
   const fx = [blaze({wind:1,spreadRate:2}), plant("east",2),plant("west",-2),
-    plant("rock",1,4),plant("tree",1,0),plant("shrub",1,8),plant("bogus",1,13),
+    plant("rock",1,4),plant("tree",1,0),plant("shrub",1,8),plant("bogus",1,84),plant("boulder",1,25),
     {...plant("rack",1,8),kind:"Workshop"}, {...plant("metal",1,7),kind:"Workshop"},
     {...plant("high",1),y:2.6}, {...plant("low",1),y:-.7}, {...plant("off",1),data:'{"variant":9,"on":false}'}];
   const timbers = ["Storage box","Large box","Workbench","Claim post","Wall","Half wall","Low wall",

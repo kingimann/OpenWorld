@@ -97,7 +97,7 @@ export function checkSettings(kind, raw) {
     if (kind === "Shelving") Object.assign(s, {
       variant: index(d.variant, 0, 9), finish: index(d.finish, 0, 5), stocked: bool(d.stocked, false)
     });
-    if (kind === "Nature") Object.assign(s, {variant:index(d.variant,0,11), sway:num(d.sway,0,2,1)});
+    if (kind === "Nature") Object.assign(s, {variant:index(d.variant,0,83), sway:num(d.sway,0,2,1)});
     if (kind === "Range") Object.assign(s, {
       variant: index(d.variant,0,2), radius: num(d.radius,.18,.6,.34), travel:num(d.travel,1,10,3),
       reset:num(d.reset,.5,6,2), speed:num(d.speed,.25,3,1)
