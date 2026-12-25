@@ -1,3 +1,5 @@
+import { FIRST_SHOE, APPAREL_END } from "./weapon-table.js";
+
 // Shelving keeps its transform and finish in fx.data, and its contents in
 // server-owned fx.state. Older keepers could submit arbitrary FX states.
 export const isShelf = (r) => r?.cat === "fx" && r.kind === "Shelving";
@@ -20,6 +22,7 @@ const limit = [0,1,4,10,5,10,4,1,1,10,1,1,1,1,1,1,1,20,50,90,36,1,1,1,1,1,1,1,4,
 for (const table of [width, height, limit]) table.push(...Array(12).fill(1)); // optics, muzzle, rail, wrap
 width.push(2,2,2); height.push(1,1,1); limit.push(1,1,1); // knives
 for (const table of [width, height, limit]) table.push(1,1,1); // grip sleeves
+for (let id = FIRST_SHOE; id < APPAREL_END; id++) { width[id] = height[id] = 2; limit[id] = 1; }
 const pockets = [[3,2],[4,2],[4,3],[5,4],[7,6]];
 
 // Check before touching the ledger. Dropping invalid entries, clipping counts

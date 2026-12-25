@@ -61,7 +61,10 @@ export const LOCKPICK = 70;
 export const GUN_PARTS = Array.from({ length: 15 }, (_, i) => (i < 12 ? 71 : 74) + i);
 export const isPocketItem = id => GUN_PARTS.includes(id) || isPhone(id) || id === LOCKPICK;
 export const TRACKED_ITEMS = [48, 49, 51, 52, 66, 67, 68, 69, LOCKPICK, ...GUN_PARTS];
-export const isTracked = (id) => TRACKED_ITEMS.includes(id);
+// Variant numbers are the same immutable values as InventoryModel and ODStudioContent.
+export const FIRST_SHOE = 184, FIRST_HAT = 571, APPAREL_END = 575;
+export const isApparel = id => Number.isInteger(id) && id >= FIRST_SHOE && id < APPAREL_END;
+export const isTracked = (id) => isApparel(id) || TRACKED_ITEMS.includes(id);
 export const isItem = (id) => isTracked(id) || WEAPONS.some(w => w.legacy === id) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
 
 /** Shotgun pellets lose force with distance: full to 8 m, 40% at full range (StudioWeapons.Falloff). */

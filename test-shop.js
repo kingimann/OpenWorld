@@ -111,6 +111,13 @@ const first = await ann.next((x) => x.t === "shop_result" && x.r === r - 1);
 const second = await ann.next((x) => x.t === "shop_result" && x.r === r);
 assert(first.ok && !second.ok && /Slow down/.test(second.why), "trades too close together are refused");
 coins = first.coins;
+ann.say({t:"wear_init",shoes:555,hat:574});
+res = await trade({ n: id, ...near, sell: [555,1,574,1] });
+assert(res.ok && res.coins===coins+15,"an owned pair of shoes and helmet sell for their actual prices");
+coins = res.coins;
+ann.say({t:"wear_init",shoes:555,hat:574});
+res = await trade({ n: id, ...near, sell: [555,1] });
+assert(!res.ok && res.coins===coins,"the initial outfit cannot be claimed and sold twice");
 
 // Knock the shopkeeper out (npc.js), then try again.
 const down = keeper(39);

@@ -29,7 +29,7 @@
 // in step.
 
 import { readFileSync } from "node:fs";
-import { isItem } from "./weapon-table.js";
+import { isItem, FIRST_SHOE, FIRST_HAT, APPAREL_END } from "./weapon-table.js";
 import { isTeller } from "./bank.js";   // bank tellers never run a shop
 
 const CELL = 64;                     // StudioCityGen.Cs
@@ -53,8 +53,14 @@ export function loadShops(path = new URL("./shops.json", import.meta.url)) {
       if (!isItem(id)) continue;
       out.prices.set(id, { buy: clampInt(p.buy, 0, 100_000, 0), sell: clampInt(p.sell, 0, 100_000, 0) });
     }
+    for (let i=FIRST_SHOE; i<APPAREL_END; i++)
+      out.prices.set(i, i<FIRST_HAT ? {buy:15,sell:5} : {buy:30,sell:10});
     for (const s of Array.isArray(file?.shops) ? file.shops : []) {
       const stock = (Array.isArray(s?.stock) ? s.stock : []).map(Number).filter((id) => out.prices.get(id)?.buy > 0);
+      if (s?.key === "outfitter") {
+        stock.push(FIRST_SHOE,FIRST_SHOE+1,FIRST_SHOE+2);
+        for (let i=FIRST_HAT; i<APPAREL_END; i++) stock.push(i);
+      }
       out.shops.push({ key: String(s?.key ?? ""), name: String(s?.name ?? ""), stock: new Set(stock) });
     }
   } catch (e) {

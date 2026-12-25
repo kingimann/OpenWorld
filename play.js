@@ -43,7 +43,7 @@ import { createNpcs } from "./npc.js";
 import { createBlueprintStore } from "./blueprint-store.js";
 import { createShop } from "./shop.js";
 import { createGrenades } from "./grenades.js";
-import { CASH, CASH_STACK, WEAPONS, isKit, isSupply, isPocketItem, isItem, isTracked, TRACKED_ITEMS, GUN_PARTS } from "./weapon-table.js";
+import { CASH, CASH_STACK, WEAPONS, isKit, isSupply, isPocketItem, isItem, isTracked, isApparel, FIRST_SHOE, FIRST_HAT, APPAREL_END, TRACKED_ITEMS, GUN_PARTS } from "./weapon-table.js";
 import { fireDamage, fireSnapshot, resetFire } from "./fire.js";
 import { sendFirePatches } from "./fx.js";
 import { createNeeds } from "./needs.js";
@@ -109,7 +109,7 @@ function cleanItem(raw, depth = 0) {
   const h = odhash.wireOf(id);
   const item = { id, ...(h ? { h } : {}), a: int(raw.a, 1, id === CASH ? CASH_STACK : 99, 1), x: int(raw.x, 0, 15, 0), y: int(raw.y, 0, 15, 0), r: raw.r === true };
   if (paintable(id) && Number.isInteger(raw.camo) && raw.camo > 0 && raw.camo <= 3) item.camo = raw.camo;
-  if (isPocketItem(id)) { item.a = 1; return item; }
+  if (isPocketItem(id) || isApparel(id)) { item.a = 1; return item; }
   if (isKit(id)) item.a = 1;
   // Match InventoryModel.HasCondition for online items, including bag contents.
   // Older games omit wear. Conditioned tools and weapons never stack.
@@ -190,7 +190,7 @@ export function createPlay(ctx) {
     // Saved ground items may still be loading: they include the starting items, so don't seed twice.
     const canSeed = !w.seeded && !(policy(world).mode === "save" && !world.placedLoaded);
     send(client.ws, {
-      t: "world", kits: true, grenades: true, supplyOps: true, pvp: !!world.pvp, seed: canSeed, drops: policy(world).mode, dropMinutes: policy(world).minutes,
+      t: "world", apparel: true, kits: true, grenades: true, supplyOps: true, pvp: !!world.pvp, seed: canSeed, drops: policy(world).mode, dropMinutes: policy(world).minutes,
       items: [...w.items.values()],
       chests: [...w.chests.entries()].map(([c, v]) => ({ c, rev: v.rev, items: v.items })),
       bags: [...w.bags.values()].map(bagNote),
@@ -230,6 +230,7 @@ export function createPlay(ctx) {
     client.fireWire = null;
     weapons.left(client);
     client.vectorTool = false;
+    cancelWear(client);
     client.vectorBy = null;
     client.vectorUntil = client.vectorImmune = client.vectorNext = 0;
     needs.left(client);
@@ -333,7 +334,7 @@ export function createPlay(ctx) {
       if (entry.inner != null) {
         if (!Array.isArray(entry.inner)) return null;
         if (entry.inner.length) {
-          if (nested || isPocketItem(item.id) || item.a !== 1) return null;
+          if (nested || isPocketItem(item.id) || isApparel(item.id) || item.a !== 1) return null;
           const inner = readGrid(entry.inner, 40, true);
           if (!inner) return null;
           item.inner = inner;
@@ -1093,8 +1094,19 @@ export function createPlay(ctx) {
     if (!data || typeof data !== "object" || Array.isArray(data)) return;
     const hashed = !!odhash.current() && Array.isArray(data.hi) && data.hi.length > 0;
     const ids = hashed ? data.hi.map(odhash.savedItem) : Array.isArray(data.ids) ? data.ids : [];
-    const supplies = TRACKED_ITEMS;
-    const counts = supplies.map((id) => ac.supplyCount(client, id));
+    // The same tracked style may be in a grid and on the body. Reserve one
+    // for each worn slot before writing loose counts. Never reissue sold gear.
+    const hasHW = !!odhash.current() && !!data.hw?.length;
+    const worn = hasHW ? data.hw.map(odhash.savedItem) : data.worn || [];
+    const supplies = [...TRACKED_ITEMS];
+    if(client.save?.apparel === true) data.apparel = true;
+    for(let id=FIRST_SHOE;id<APPAREL_END;id++)
+      if(ac.supplyCount(client,id)>0) supplies.push(id);
+    if(worn.some(isApparel)){
+      data.worn = worn.filter(id => !isApparel(id) || ac.supplyCount(client,id)>0);
+      if(hasHW) data.hw=data.worn.map(id => odhash.wireOf(id));
+    }
+    const counts = supplies.map(id => ac.supplyCount(client,id) - (isApparel(id) && data.worn?.includes(id) ? 1 : 0));
     if (!counts.some(Boolean) && !ids.some(isTracked)) return;
     const next = [], amounts = [], hashes = [];
     ids.forEach((id, i) => {
@@ -1254,6 +1266,9 @@ export function createPlay(ctx) {
       for (const key of ["ids", "hi", "amounts", "worn", "hw", "itemWear", "itemLoaded", "itemParts", "itemCoats", "v"]) delete m.data[key];
       m.data = { ...client.save, ...m.data };
     }
+    // Only the server's initial issue can advance this marker.
+    if(client.save?.apparel===true)m.data.apparel=true;
+    else delete m.data.apparel;
     const totals = packCounts(m.data);
     if (!ac.allowsPack(client, totals)) return;
     // Only credit a fresh kit once Unity has actually initialized and saved
@@ -1300,7 +1315,9 @@ export function createPlay(ctx) {
     const ids = odhash.current() && data.hi?.length ? data.hi.map(odhash.savedItem) : data.ids ?? [];
     const worn = odhash.current() && data.hw?.length ? data.hw.map(odhash.savedItem) : data.worn ?? [];
     if ((data.amounts?.length ?? 0) !== ids.length || ids.some(id => !odhash.itemId({ id })) ||
-        worn.some(id => !Number.isInteger(id) || id < 11 || id > 15)) return false;
+        worn.some(id => !isApparel(id) && (!Number.isInteger(id) || id < 11 || id > 15))) return false;
+    const slots = worn.map(id => isApparel(id) ? (id < FIRST_HAT ? "shoes" : "hat") : Math.min(14,id));
+    if (new Set(slots).size !== slots.length) return false;
     if (data.amounts?.some(n => !Number.isInteger(n) || n <= 0)) return false;
     if (data.itemLoaded?.some(n => !Number.isInteger(n) || n < 0 || n > 999)) return false;
     if (data.itemParts?.some(n => !Number.isInteger(n) || n < 0 || n > 262143)) return false;
@@ -1473,6 +1490,74 @@ export function createPlay(ctx) {
     }
   }
 
+  // A new or legacy pack claims its selected outfit only once. The marker
+  // survives empty slots, sales, transfers, death and subsequent sign-ins.
+  function outfit(client,m) {
+    if (!client.room || !client.save || client.save.apparel === true || client.blueprintBusy ||
+        (m.shoes!==0 && !(isApparel(m.shoes) && m.shoes<FIRST_HAT)) ||
+        (m.hat!==0 && !(isApparel(m.hat) && m.hat>=FIRST_HAT))) return;
+    const saved = packCounts(client.save);
+    client.save.apparel = true;
+    client.saveDirty = true;
+    if (!Object.keys(saved).some(id=>isApparel(+id)))
+      for (const id of [m.shoes,m.hat]) if (id) ac.gained(client,id,1);
+  }
+
+  // One short-lived exchange per participant. No escrow or ownership change
+  // until both have approved the exact pair in the same room and within reach.
+  let serial = 0;
+  function cancelWear(c) {
+    const o=c.wearDeal;
+    if (!o) return;
+    for(const peer of [o.a,o.b]) if(peer.wearDeal===o){
+      peer.wearDeal=null;
+      if(peer!==c)send(peer.ws,{t:"wear_closed",seq:o.seq});
+    }
+  }
+  function apparelTrade(c,m){
+    const now=Date.now();
+    const fail=msg=>send(c.ws,{t:"wear_closed",seq:m.seq||0,msg});
+    if (!c.room || !c.state || !c.authed || c.hp<=0 || c.blueprintBusy) return fail("Cannot trade right now.");
+    let o=c.wearDeal;
+    if(o && now>=o.until){cancelWear(c);o=null;}
+    if(m.action==="cancel" && o && m.seq===o.seq){cancelWear(c);return fail("Trade cancelled.");}
+    if(m.action==="offer"){
+      if (typeof m.to!=="string" || now<(c.wearNext||0))return fail("Wait before sending another offer.");
+      c.wearNext=now+2000;
+      const b=sameServer(c,m.to);
+      if(!b || b===c || !b.state || b.hp<=0 || b.blueprintBusy || dist(c.state,b.state)>4 ||
+         !isApparel(m.id) || ac.supplyCount(c,m.id)<1) return fail("Stand closer and check your item.");
+      if(b.wearDeal && now>=b.wearDeal.until)cancelWear(b);
+      if(o || b.wearDeal)return fail("Finish the current trade first.");
+      o=c.wearDeal=b.wearDeal={a:c,b,first:m.id,second:0,room:c.room,seq:++serial,until:now+30000};
+    }else{
+      if(!o || m.seq!==o.seq)return fail("That trade expired.");
+      const {a,b,room,first,second}=o;
+      if(a.room!==room || b.room!==room || sameServer(a,b.user)!==b || !a.state || !b.state ||
+         a.hp<=0 || b.hp<=0 || a.blueprintBusy || b.blueprintBusy || dist(a.state,b.state)>4 ||
+         ac.supplyCount(a,first)<1 || (second && ac.supplyCount(b,second)<1)){
+        cancelWear(c);return fail("Trade ended. Check both items and stand close.");
+      }
+      if(m.action==="counter" && c===b && !second && isApparel(m.id) && m.id!==first && ac.supplyCount(b,m.id)>0){
+        o.second=m.id;o.until=now+30000;
+      }else if(m.action==="accept" && c===a && second && m.id===first && m.want===second){
+        a.wearDeal=b.wearDeal=null;
+        for(const [peer,give,receive] of [[a,first,second],[b,second,first]]){
+          ac.gained(peer,give,-1);ac.gained(peer,receive,1);
+          if(peer.save)stampSupplies(peer,peer.save);
+        }
+        send(a.ws,{t:"wear_done",seq:o.seq,id:first,want:second});
+        send(b.ws,{t:"wear_done",seq:o.seq,id:second,want:first});
+        return;
+      }else return fail("Check the item offered.");
+    }
+    for(const peer of [o.a,o.b]){
+      const start=peer===o.a;
+      send(peer.ws,{t:"wear_offer",seq:o.seq,from:(start?o.b:o.a).name,id:start?o.first:o.second,want:start?o.second:o.first,
+        action:start?(o.second?"accept":"wait"):(o.second?"wait":"counter")});
+    }
+  }
+
   function handle(client, m) {
     if (purchaseConflict(client,m)) return;
     if (npcs.handle(client, m)) return;   // npc_* messages (npc.js)
@@ -1483,6 +1568,8 @@ export function createPlay(ctx) {
     if (fishing.handle(client, m)) return;   // fish_cast, fish_reel, fish_cancel (fishing.js)
     if (camp.handle(client, m)) return;   // fire_build, fire_out, cook, cooked (camp.js)
     switch (m.t) {
+      case "wear_init": return outfit(client,m);
+      case "wear_trade": return apparelTrade(client,m);
       case "waypoint": return waypoint(client, m);
       case "chat": return chat(client, m);
       case "mute": return mute(client, m);
