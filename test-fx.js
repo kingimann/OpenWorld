@@ -9,9 +9,9 @@ import { createPlaced } from "./placed.js";
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); process.exit(1); } console.log("ok  ", msg); };
 
 // ---- checkSettings ----
-assert(Array.from({length:84},(_,variant)=>variant).every(variant=>
-  checkSettings("Nature",JSON.stringify({variant})).parsed.variant===variant),"all 84 nature ids survive validation");
-assert(checkSettings("Nature",'{"variant":84}').parsed.variant===83,"nature variant upper bound");
+assert(Array.from({length:96},(_,variant)=>variant).every(variant=>
+  checkSettings("Nature",JSON.stringify({variant})).parsed.variant===variant),"all 96 nature ids survive validation");
+assert(checkSettings("Nature",'{"variant":96}').parsed.variant===95,"nature variant upper bound");
 let r = checkSettings("Light", JSON.stringify({ name: "Lamp", type: "Spot", color: "#ff8800", intensity: 99, range: -4, angle: 400, shadows: true, when: "Night" }));
 assert(!r.error && r.parsed.type === "Spot" && r.parsed.color === "#FF8800" && r.parsed.intensity === 8 && r.parsed.range === 0.5 && r.parsed.angle === 160
        && r.parsed.shadows === true && r.parsed.when === "Night", "light settings are clamped and cleaned");
@@ -159,6 +159,7 @@ assert(badLamp.flickerMode==="Classic" && badLamp.flickerSpeed===.1 && badLamp.f
 store.clear();
 reset();
 const p=[{x:0,y:0,z:0},{x:0,y:1,z:8},{x:5,y:1,z:20}];
+for(const surface of [2,3,4,5])assert(checkSettings("Road",JSON.stringify({points:p,variant:6,surface})).parsed.surface===surface,"country road surface "+surface);
 const env=[field("f98100001","Range",{variant:2}), field("f98100002","Road",{points:p,lanes:4,surface:1}),
   field("f98100003","Water",{width:5000,color:"#aadd77"}),field("f98100004","Blaze",{damage:false}),
   field("f98100005","Nature",{variant:11}),field("f98100006","Roadside",{variant:6,light:false})];
@@ -281,7 +282,7 @@ assert(packet?.t==="fx_put" && packet.items.length===tools.length && tools.every
   const d=JSON.parse(data);
   return d.variant===i && d.finish===i%6 && d.stocked===undefined && d.inventory===undefined;
 }),"all nine workshop props replicate as scenery with saved finishes");
-for(let start=9;start<153;start+=9){
+for(let start=9;start<171;start+=9){
   reset();
   const group=Array.from({length:9},(_,j)=>field("fc0000"+String(start+j).padStart(3,"0"),"Workshop",
     {variant:start+j,finish:j%6,owner:"other",notes:"private",messages:["secret"]}));
@@ -305,7 +306,7 @@ const after=JSON.parse(store.get(tool).data);
 assert(after.variant===7 && after.finish===5 && sent.at(-1).items[0].data===store.get(tool).data,
   "workshop finish and model changes reach other players");
 const bounds=checkSettings("Workshop",JSON.stringify({variant:500,finish:-3})).parsed;
-assert(bounds.variant===152 && bounds.finish===0,"unknown workshop options stay in range");
+assert(bounds.variant===170 && bounds.finish===0,"unknown workshop options stay in range");
 // Simulate two live sockets plus an editor, a joining editor and a stale
 // membership. Fire patches are complete replacements, never map edits.
 {

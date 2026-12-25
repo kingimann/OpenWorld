@@ -34,7 +34,8 @@ const sharedBuild = (kind, data) => checkPayload("area", doc("area", { items: [{
 assert(!sharedBuild("Post and beam","4").error && !sharedBuild("Skylight roof","7").error &&
        !sharedBuild("Garage door","8").error && !sharedBuild("Nature",'{"variant":2}').error,
        "shared areas distinguish structural grades from door styles and scenery settings");
-assert(["8","-1","1.5","4e0","{}"].every(data => /grade/.test(sharedBuild("Slit wall",data).error)),
+assert(!sharedBuild("Wall","11").error, "weathering steel survives area sharing");
+assert(["12","-1","1.5","4e0","{}"].every(data => /grade/.test(sharedBuild("Slit wall",data).error)),
        "invalid shared building grades are refused");
 const t = checkPayload("template", doc("template", { items: [item(900)], max: 500, pvp: true, mode: "Race" }));
 assert(!t.error && t.meta.max === 64 && t.meta.pvp && t.meta.mode === "Race", "templates keep their settings, clamped");

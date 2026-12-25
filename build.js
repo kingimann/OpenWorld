@@ -36,6 +36,8 @@
 const FIREWOOD = 4, STONE = 5, TWINE = 9;
 // Keep in step with StudioBase.Kinds in Assets/Studio/Base/StudioBase.cs.
 export const KINDS = {
+  "Triangle foundation": { slot: "cell", hp: 420, cost: [FIREWOOD, 2, STONE, 1] },
+  "Triangle floor": { slot: "cell", hp: 260, cost: [FIREWOOD, 2] },
   "Foundation": { slot: "cell", hp: 500, cost: [FIREWOOD, 4, STONE, 2] },
   "Wall": { slot: "edge", hp: 400, cost: [FIREWOOD, 3] },
   "Doorway": { slot: "edge", hp: 350, cost: [FIREWOOD, 3] },
@@ -105,6 +107,10 @@ const GRADES = [
   { tier: 1, cost: [STONE, 4] },                   // Red brick
   { tier: 2, cost: [FIREWOOD, 1, STONE, 2, TWINE, 1] }, // Galvanized
   { tier: 3, cost: [STONE, 6, TWINE, 1] },         // Cast concrete
+  { tier: 1, cost: [FIREWOOD, 4] }, // Board and batten
+  { tier: 1, cost: [STONE, 3, TWINE, 1] }, // Limestone
+  { tier: 2, cost: [STONE, 3, TWINE, 1] }, // Slate tiles
+  { tier: 3, cost: [STONE, 5, TWINE, 2] }, // Weathering steel
 ];
 export const BUILD_FEATURES = { buildingGrades: GRADES.length, constructionKit: 1 };
 // Garage doors occupy an edge but use door finishes instead of structural grades.
