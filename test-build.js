@@ -42,7 +42,7 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   assert([["Half wall",225,2],["Low wall",150,1],["Wide window",275,3],["Archway",325,3],["Railing",175,2],["Ramp",300,4]]
     .every(([name,hp,n]) => KINDS[name].slot === (name === "Ramp" ? "stairs" : "edge") &&
       KINDS[name].hp === hp && KINDS[name].cost.join() === "4," + n), "all six modules have the expected slot, HP and cost");
-  assert(place(8).t === "build_error" && place(1, "Storage box").t === "build_error" && store.size === 0,
+  assert(place(12).t === "build_error" && place(1, "Storage box").t === "build_error" && store.size === 0,
     "unknown grades and non-structural grades do not place");
   assert(place(3).t === "build_error" && funds() === "20,20,0" && store.size === 0 && !events.length,
     "insufficient twine rolls back a graded placement including the base cost");
@@ -112,6 +112,7 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
     ["Slit wall","edge",375,[4,3,5,1]], ["Cross brace","edge",310,[4,3,9,1]],
     ["Balustrade","edge",200,[4,2,9,1]], ["Wide stairs","stairs",350,[4,5,5,1]],
     ["Grate floor","cell",330,[4,2,5,2]], ["Hip roof","cell",335,[4,4,9,1]],
+    ["Triangle foundation","cell",420,[4,2,5,1]], ["Triangle floor","cell",260,[4,2]],
     ["Skylight roof","cell",285,[4,3,5,1,9,1]]
   ];
   for (const [kind,slot,hp,cost] of kit) {
@@ -330,7 +331,7 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
     return msg;
   }
   check.deepEqual(KINDS["Gable roof"],{slot:"cell",hp:320,cost:[4,3]});
-  check.deepEqual(HOUSES.map(p=>p.key),["pine","cott","lodge","kiosk","hall","fort"]);
+  check.deepEqual(HOUSES.map(p=>p.key),["pine","cott","lodge","kiosk","hall","fort","bay","watch","studio"]);
   stock(21,1,1);
   const short=refuse({});
   stock(21,2,1);
@@ -359,7 +360,8 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
     ()=>check.fail("charged for conflicting ids")),null);
   for (const [key,n,wood,stone,twine,style] of [
     ["pine",7,21,2,1,1], ["cott",11,34,4,1,3], ["lodge",19,60,8,1,6],
-    ["kiosk",6,33,2,6], ["hall",22,92,40,14], ["fort",17,62,71,9,4]
+    ["kiosk",6,33,2,6], ["hall",22,92,40,14], ["fort",17,62,71,9,4],
+    ["bay",8,38,22,4], ["watch",7,32,52,17,4], ["studio",17,87,46,12,3]
   ]) {
     const plan = HOUSES.find(p=>p.key===key);
     stock(wood,stone,twine-1);
@@ -375,7 +377,7 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
       const part = plan.parts[i], grade = part.grade ?? 0;
       check.equal(r.kind,part.kind);
       check.deepEqual([r.x,r.y,r.z,r.ry],[9+part.z,part.y,0-part.x,(part.yaw+90)%360]);
-      check.equal(JSON.parse(r.state).hp,KINDS[r.kind].hp*[1,2,3,4,2,2,3,4][grade]);
+      check.equal(JSON.parse(r.state).hp,KINDS[r.kind].hp*[1,2,3,4,2,2,3,4,2,2,3,4][grade]);
       check.deepEqual(JSON.parse(r.data || "{}"),part.kind==="Door" ? {doorStyle:style} : grade ? {grade} : {});
     }
     check.equal(events.filter(m=>m.piece.kind==="Door").length,style ? 1 : 0);
@@ -445,8 +447,8 @@ async function start() {
 const first = await start();
 const health = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json();
 assert(health.garageDoors === 1, "public health reports garage doors");
-const kitAdvertised = m => m.buildingGrades === 8 && m.constructionKit === 1;
-assert(kitAdvertised(health) && health.houseBlueprints === 6, "health reports all finishes, kit and six blueprints");
+const kitAdvertised = m => m.buildingGrades === 12 && m.constructionKit === 1;
+assert(kitAdvertised(health) && health.houseBlueprints === 9, "health reports all finishes, kit and nine blueprints");
 
 function client(hello) {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);

@@ -92,12 +92,12 @@ export function checkSettings(kind, raw) {
     if (kind === "Roadside") Object.assign(s,{variant:index(d.variant,0,8),light:bool(d.light,true)});
     // Workshop scenery owns no inventory. Variant IDs follow WorkshopKit.Names.
     if (kind === "Workshop") Object.assign(s, {
-      variant: index(d.variant, 0, 152), finish: index(d.finish, 0, 5)
+      variant: index(d.variant, 0, 170), finish: index(d.finish, 0, 5)
     });
     if (kind === "Shelving") Object.assign(s, {
       variant: index(d.variant, 0, 9), finish: index(d.finish, 0, 5), stocked: bool(d.stocked, false)
     });
-    if (kind === "Nature") Object.assign(s, {variant:index(d.variant,0,83), sway:num(d.sway,0,2,1)});
+    if (kind === "Nature") Object.assign(s, {variant:index(d.variant,0,95), sway:num(d.sway,0,2,1)});
     if (kind === "Range") Object.assign(s, {
       variant: index(d.variant,0,2), radius: num(d.radius,.18,.6,.34), travel:num(d.travel,1,10,3),
       reset:num(d.reset,.5,6,2), speed:num(d.speed,.25,3,1)
@@ -115,7 +115,7 @@ export function checkSettings(kind, raw) {
       }
       Object.assign(s,{variant:index(d.variant,0,6), points, width:num(d.width,2,16,6), shoulder:num(d.shoulder,0,3.5,.45),
         smooth:num(d.smooth,0,1,.72), thickness:num(d.thickness,.03,1,.14), lines:bool(d.lines,true),
-        lanes:index(d.lanes,1,4,2), surface:index(d.surface,0,2)});
+        lanes:index(d.lanes,1,4,2), surface:index(d.surface,0,5)});
     }
   } else {
     s = { v: 1, name: name(d.name, "Empty"), parent: parentOf(d.parent) };

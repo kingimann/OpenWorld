@@ -172,5 +172,31 @@ export function createVoxel({ servers, send, broadcast, placed }) {
     else if (m.t === "vox_op") op(c, world, m);
   }
 
-  return { handle, LIMITS: V };
+  // Kind 7 is created here only. Never accept it through the shovel decoder.
+  function mine(world,c,m,terrain){
+    const x=Math.round(m.x*4),y=Math.round(m.y*4),z=Math.round(m.z*4);
+    const point={x:x/4,y:y/4,z:z/4};
+    if(!isVoxel(world) || Math.max(Math.abs(x),Math.abs(y),Math.abs(z))>4000000 ||
+        !mayDig(world,c.user,point) || !terrain.stone(point.x,point.y,point.z))return false;
+    const l=listOf(world);
+    if(l.count>=V.maxOps)return false;
+    // A 30 cm cut empties its centre and the six adjacent 25 cm samples.
+    // Rebuild from the persistent operation stream once, including on restart.
+    const key=(a,b,d)=>a+","+b+","+d;
+    if(!l.cuts){
+      l.cuts=new Set();
+      for(let i=0;i<l.count*OP;i+=OP)if(l.buf[i]===7)
+        l.cuts.add(key(l.buf.readFloatLE(i+4)*4,l.buf.readFloatLE(i+8)*4,l.buf.readFloatLE(i+12)*4));
+    }
+    for (const [a,b,d] of [[0,0,0],[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]])
+      if(l.cuts.has(key(x+a,y+b,z+d)))return false;
+    const bytes=Buffer.alloc(OP);
+    bytes[0]=7;bytes.writeUInt16LE(300,2);
+    bytes.writeFloatLE(point.x,4);bytes.writeFloatLE(point.y,8);bytes.writeFloatLE(point.z,12);
+    const q=append(world,bytes);
+    l.cuts.add(key(x,y,z));
+    broadcast(world,{t:"vox_op",q,by:c.id,n:-1,o:bytes.toString("base64")});
+    return true;
+  }
+  return { handle, mine, mayDig, LIMITS: V };
 }

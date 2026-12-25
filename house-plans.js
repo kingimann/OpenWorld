@@ -93,5 +93,43 @@ export const HOUSES = [
     {"kind": "Floor", "x": -1.5, "y": 3, "z": 1.5, "yaw": 0, "grade": 1},
     {"kind": "Floor", "x": 1.5, "y": 3, "z": -1.5, "yaw": 0, "grade": 1},
     {"kind": "Floor", "x": 1.5, "y": 3, "z": 1.5, "yaw": 0, "grade": 1}
+  ]},
+  {"key":"bay","title":"Open motor bay","width":6,"depth":3,"parts":[
+    {"kind":"Foundation","x":-1.5,"y":0,"z":0,"yaw":0,"grade":9},
+    {"kind":"Post and beam","x":-1.5,"y":0,"z":1.5,"yaw":0,"grade":8},
+    {"kind":"Post and beam","x":-1.5,"y":0,"z":-1.5,"yaw":180,"grade":8},
+    {"kind":"Roof","x":-1.5,"y":3,"z":0,"yaw":0,"grade":10},
+    {"kind":"Foundation","x":1.5,"y":0,"z":0,"yaw":0,"grade":9},
+    {"kind":"Post and beam","x":1.5,"y":0,"z":1.5,"yaw":0,"grade":8},
+    {"kind":"Post and beam","x":1.5,"y":0,"z":-1.5,"yaw":180,"grade":8},
+    {"kind":"Roof","x":1.5,"y":3,"z":0,"yaw":0,"grade":10}
+  ]},
+  {"key":"watch","title":"Steel watch post","width":3,"depth":3,"parts":[
+    {"kind":"Foundation","x":0,"y":0,"z":0,"yaw":0,"grade":7},
+    {"kind":"Doorway","x":0,"y":0,"z":-1.5,"yaw":180,"grade":11},
+    {"kind":"Slit wall","x":0,"y":0,"z":1.5,"yaw":0,"grade":11},
+    {"kind":"Slit wall","x":-1.5,"y":0,"z":0,"yaw":270,"grade":11},
+    {"kind":"Slit wall","x":1.5,"y":0,"z":0,"yaw":90,"grade":11},
+    {"kind":"Door","x":0,"y":0,"z":-1.5,"yaw":180,"style":4},
+    {"kind":"Hip roof","x":0,"y":3,"z":0,"yaw":0,"grade":10}
+  ]},
+  {"key":"studio","title":"Daylight workshop","width":6,"depth":6,"parts":[
+    {"kind":"Foundation","x":-1.5,"y":0,"z":-1.5,"yaw":0,"grade":9},
+    {"kind":"Foundation","x":-1.5,"y":0,"z":1.5,"yaw":0,"grade":9},
+    {"kind":"Foundation","x":1.5,"y":0,"z":-1.5,"yaw":0,"grade":9},
+    {"kind":"Foundation","x":1.5,"y":0,"z":1.5,"yaw":0,"grade":9},
+    {"kind":"Doorway","x":-1.5,"y":0,"z":-3,"yaw":180,"grade":8},
+    {"kind":"Shopfront","x":1.5,"y":0,"z":-3,"yaw":180,"grade":8},
+    {"kind":"Wall","x":-1.5,"y":0,"z":3,"yaw":0,"grade":8},
+    {"kind":"Wide window","x":-3,"y":0,"z":-1.5,"yaw":270,"grade":8},
+    {"kind":"Wide window","x":-3,"y":0,"z":1.5,"yaw":270,"grade":8},
+    {"kind":"Wall","x":1.5,"y":0,"z":3,"yaw":0,"grade":8},
+    {"kind":"Wide window","x":3,"y":0,"z":-1.5,"yaw":90,"grade":8},
+    {"kind":"Wide window","x":3,"y":0,"z":1.5,"yaw":90,"grade":8},
+    {"kind":"Door","x":-1.5,"y":0,"z":-3,"yaw":180,"style":3},
+    {"kind":"Skylight roof","x":-1.5,"y":3,"z":-1.5,"yaw":0,"grade":10},
+    {"kind":"Roof","x":-1.5,"y":3,"z":1.5,"yaw":0,"grade":10},
+    {"kind":"Skylight roof","x":1.5,"y":3,"z":-1.5,"yaw":0,"grade":10},
+    {"kind":"Roof","x":1.5,"y":3,"z":1.5,"yaw":0,"grade":10}
   ]}
 ];

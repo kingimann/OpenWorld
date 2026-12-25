@@ -54,6 +54,7 @@ import { createFX } from "./fx.js";
 import { createMaterials, checkMaterial, hasImage } from "./materials.js";
 import { createTerrain } from "./terrain.js";
 import { createVoxel } from "./voxel.js";
+import { createHarvest } from "./harvest.js";
 import { replaceablePose, standingState, vaultPose, coverPose } from "./movement.js";
 import { createComponents } from "./components.js";
 import { createMedia } from "./media.js";
@@ -184,7 +185,7 @@ const server = http.createServer((req, res) => {
     const ok = eac.mode !== "required" || eac.ready;
     res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok, eac, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, fairPlayRevision: 3, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 153, natureVariants: 84, houseBlueprints: HOUSES.length, vehicleFleet: 3, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, fairPlayRevision: 3, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 171, natureVariants: 96, sharedHarvest: 1, houseBlueprints: HOUSES.length, vehicleFleet: 3, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -528,7 +529,9 @@ const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_UR
 const voice = createVoice({ servers, byUser, send, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
 const fx = createFX({ serve: play.serve, servers: editServers, send, broadcast: editBroadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
 const terrain = createTerrain({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-shaped ground (terrain.js)
-const voxel = createVoxel({ servers, send, broadcast, placed });   // Voxel land digging (voxel.js)
+const voxel = createVoxel({ servers, send, broadcast, placed });
+const harvest = createHarvest({ servers, send, ac, placed, voxel });
+setInterval(harvest.tick, 1000).unref();
 const components = createComponents({ servers: editServers, send, broadcast: editBroadcast, rank, ac, placed });   // components, tags and layers on placed objects (components.js)
 const media = createMedia({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-made sounds and animations (media.js)
 const community = createCommunity({ servers, byUser, rank, notice: (u, msg) => notice(u, msg), cleanTitle, info: (w) => info(w),
@@ -850,6 +853,7 @@ function leaveServer(client, why, reason = why === null ? "disconnected" : "left
   client.room = null;
   if (world && world.players.get(client.id) === client) {
     world.players.delete(client.id);
+    harvest.leave(client);
     play.left(client, world);
     vehicles.left(client, world);   // frees the seat, veh_exit (vehicles.js)
     if ((reason === "disconnected" || reason === "timeout") && client.user && client.state) {
@@ -1546,6 +1550,7 @@ wss.on("connection", (ws,req) => {
         if (client.room && drafts.run(client, () => fx.handle(client, m))) return;   // lights, emitters and empties (fx.js)
         if (client.room && drafts.run(client, () => materials.handle(client, m))) return;   // player materials, paint and images (materials.js)
         if (client.room && drafts.run(client, () => terrain.handle(client, m))) return;   // player-shaped ground (terrain.js)
+        if (harvest.handle(client, m)) return;
         if (voxel.handle(client, m)) return;   // vox_* Voxel land digging (voxel.js)
         if (client.room && drafts.run(client, () => components.handle(client, m))) return;   // components, tags, layers, shared physics (components.js)
         if (client.room && drafts.run(client, () => media.handle(client, m))) return;   // player-made sounds and animations (media.js)
