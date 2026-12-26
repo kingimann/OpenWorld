@@ -88,8 +88,8 @@ function client(index,url) {
       p.seen=m;
       return;
     }
-    if(["error","script_error","comp_error","server_error","join_error"].includes(m.t))failure=m.msg || m.t;
-    if(["lobby","welcome","placed_world","script_thing","comp_set","comp_live","spawn","despawn"].includes(m.t))p.events.push(m);
+    if(["error","script_error","comp_error","fx_error","server_error","join_error"].includes(m.t))failure=m.msg || m.t;
+    if(["veh_key","veh_garage","item","took","take_denied","fx_put","fx_gone","lobby","welcome","placed_world","script_thing","comp_set","comp_live","spawn","despawn"].includes(m.t))p.events.push(m);
   });
   p.send=async m=>{if(delay)await wait(delay);ws.send(JSON.stringify(m));};
   p.next=async (t,ok=()=>true)=>{
@@ -106,6 +106,7 @@ async function join(index,url) {
   await p.next("lobby");
   await p.send(room?{t:"join",server:room}:{t:"create",name:"Local playtest",access:"private",max:clients});
   const entry=await p.next("welcome");
+  if(process.argv.includes("--garage"))assert(entry.garageService>=3);
   room=entry.server.id;
   p.online=true;p.id=entry.id;p.netId=entry.yourNetId;p.snapshot=entry.snapshot;
   await p.send({t:"script_hello"});
@@ -169,6 +170,102 @@ async function leave(p){
   p.leaving=true;
   const closed=once(p.ws,"close");p.ws.terminate();await closed;
 }
+async function garageCheck(a,b) {
+  trace("step","Placing an air gun, a battery gun and a compressor");
+  for(const p of [a,b])await p.send({t:"s",x:0,y:0,z:0,h:0,f:0,r:-1});
+  const tools=[153,216,5,153].map((variant,i)=>({id:"f0000000"+i,kind:"Workshop",x:i===3?6:.6,y:0,z:.25*i,
+    sx:1,sy:1,sz:1,data:JSON.stringify({variant})}));
+  await a.send({t:"fx_place",items:tools});
+  for(const p of [a,b])assert.equal((await p.next("fx_put")).items.length,4);
+  let serial=0;
+  async function pickup(p,index){
+    const request=(++serial).toString(16).padStart(32,"0");
+    await p.send({t:"veh_garage",op:"pickup",room,station:tools[index].id,tool:579,request});
+    return p.next("veh_garage",m=>m.request===request);
+  }
+  async function equip(p,tool,slot,ok=true) {
+    await p.send({t:"veh_garage",op:"equip",tool,slot,confirm:true});
+    const r=await p.next("veh_garage",m=>m.op!=="held");
+    assert.equal(r.op,ok?"equipped":"error",JSON.stringify(r));
+    if(ok){assert.equal(r.tool,tool);assert.equal(r.slot,slot);}
+  }
+  assert.equal((await pickup(b,2)).op,"pickupDenied");
+  assert.equal((await pickup(b,3)).op,"pickupDenied");
+  trace("step","Both players reach for the same battery gun");
+  const results=await Promise.all([pickup(a,0),pickup(b,0)]);
+  assert.deepEqual(results.map(r=>r.op).sort(),["picked","pickupDenied"],JSON.stringify(results));
+  const i=results.findIndex(r=>r.op==="picked");
+  assert.equal(results[i].tool,578);
+  const winner=peers[i], other=peers[1-i];
+  for(const p of [a,b])assert.deepEqual((await p.next("fx_gone")).ids,[tools[0].id]);
+  await equip(other,578,1,false);
+  await equip(winner,578,0);
+  assert.equal((await pickup(other,1)).tool,579);
+  for(const p of [a,b])assert.deepEqual((await p.next("fx_gone")).ids,[tools[1].id]);
+  await equip(other,579,1);
+  for(const [p,peer,id] of [[winner,other,579],[other,winner,578]]){
+    const view=await p.next("veh_garage",m=>m.op==="held" && m.pid===peer.id);
+    assert.equal(view.tool,id);
+    assert.equal(view.netId,peer.netId);
+  }
+  trace("check","One winner per tool, both equipped. Invalid and distant pickups refused");
+  for(const [from,to,id] of [[winner,other,578],[other,winner,579]]){
+    trace("step","Drop and transfer "+id);
+    await from.send({t:"drop",ref:id,id,a:1,x:0,y:0,z:0});
+    const item=(await to.next("item",m=>m.item.id===id)).item;
+    await equip(from,id,0,false);
+    await to.next("veh_garage",m=>m.op==="held" && m.pid===from.id && m.tool===0);
+    await to.send({t:"take",n:item.n});
+    await to.next("took",m=>m.n===item.n);
+    await from.send({t:"take",n:item.n});
+    await from.next("take_denied",m=>m.n===item.n);
+    await equip(to,id,0);await equip(to,id,1);
+    await equip(from,id,0,false);
+  }
+  assert(!failure,failure);
+  trace("check","Both players dropped, picked up and equipped both tools. Duplicate takes rejected");
+  trace("step","Two players watch one wheel on the same lift");
+  const lift={...tools[0],id:"f00000010",x:0,y:0,z:0,data:JSON.stringify({variant:207})};
+  await a.send({t:"fx_place",items:[lift]});
+  for(const p of [a,b])await p.next("fx_put",m=>m.items[0].id===lift.id);
+  await equip(other,578,0);
+  const vehicle={id:"service",k:0,x:0,y:0,z:0,qw:1,qx:0,qy:0,qz:0,ry:0};
+  await other.send({t:"veh_key",op:"take",...vehicle});
+  const key=await other.next("veh_key",m=>m.id===vehicle.id);
+  assert.equal(key.holder,other.id,key.msg);
+  const job=(p,op,lug)=>p.send({t:"veh_garage",id:vehicle.id,station:lift.id,op,tool:578,corner:0,lug});
+  async function shared(op) {
+    const updates=[];
+    for(const p of [other,winner]){
+      const receipt=await p.next("veh_garage",m=>m.op===op || m.op==="error");
+      assert.equal(receipt.op,op,receipt.msg);
+      updates.push(receipt);
+    }
+    assert.equal(updates[0].op,op,JSON.stringify(updates[0]));
+    assert.deepEqual(updates[0],updates[1]);
+    return updates[0];
+  }
+  await job(other,"raise");
+  await shared("raise");
+  await wait(1000);
+  await job(winner,"wheel",0);
+  await winner.next("veh_garage",m=>m.op==="error");
+  for(let n=0;n<5;n++){
+    await job(other,"wheel",n);
+    const update=await shared(n===4?"wheel":"lug");
+    assert.deepEqual(update.lugs,[n===4?0:n+1,0,0,0]);
+    assert.equal(update.parts.length,n===4?1:0);
+    if(n===4)assert.equal(update.parts[0].held,true);
+    else await wait(340);
+  }
+  await wait(800);
+  await other.send({t:"veh_garage",op:"fit",id:vehicle.id,station:lift.id,corner:0,target:vehicle.id,dest:0});
+  assert.equal((await shared("fit")).parts.length,0);
+  await job(other,"lower");
+  await shared("lower");
+  assert(!failure,failure);
+  trace("done","Both players saw all five strokes, wheel release, refit and lowering");
+}
 async function run(){
   assert(replaceablePose({t:"s",f:2,r:9}));
   for(const bit of [4,8,16])assert(!replaceablePose({t:"s",f:bit,r:-1}));
@@ -180,6 +277,7 @@ async function run(){
   await Promise.all(Array.from({length:clients-1},(_,i)=>join(i+1,url)));
   const b=peers[1];
   trace("check",clients+" test players connected");
+  if(process.argv.includes("--garage"))return garageCheck(a,b);
   trace("step","Linking a plate to a door");
   await link();
   await verify(false,"All players see the closed door");

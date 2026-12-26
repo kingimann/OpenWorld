@@ -64,7 +64,7 @@ const cal = await player("Cal");
 assert(Array.isArray(ann.all.list) && ann.all.list.length === 0, "veh_all comes right after the welcome (empty at first)");
 
 const health = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json();
-assert(health.vehicleFleet === 3 && health.vehicleStorage === 1 && [ann, ben, cal].every(c => c.welcome.vehicleFleet === 3 && c.welcome.vehicleStorage === 1),
+assert(health.vehicleFleet === 4 && health.vehicleStorage === 1 && [ann, ben, cal].every(c => c.welcome.vehicleFleet === 4 && c.welcome.vehicleStorage === 1),
        "health and all clients' welcome packets advertise the vehicle fleet");
 
 const V = "p1_2_0";
@@ -488,13 +488,10 @@ ned.say({ t: "veh_repair", id: "pc1" });
 assert(await ned.none(isState("pc1")), "a player more than 5 m away cannot repair");
 await place(ned, 113, 3);
 ned.say({ t: "veh_repair", id: "pc1" });
-const fixed = await lea.next(isState("pc1", ned.id));
-assert(fixed.hp === 75 && close((await ned.next(isState("pc1"))).hp, 75), "a repair on foot adds 35 hp, veh_state to everyone");
-ned.say({ t: "veh_repair", id: "pc1" });
-assert(await lea.none(isState("pc1")), "one repair per 3 s per player");
+assert(await lea.none(isState("pc1")), "nearby player cannot repair without a kit");
 await place(max, 114, 2);
 max.say({ t: "veh_repair", id: "pc1" });
-assert((await lea.next(isState("pc1", max.id))).hp === 100, "another player can repair at once; hp stops at 100");
+assert(await lea.none(isState("pc1")), "second player cannot repair without a kit");
 ned.say({ t: "veh_repair", id: "nope1" });
 assert(await lea.none((m) => m.t === "veh_state"), "unknown ids are ignored");
 
@@ -579,8 +576,7 @@ const dented = (await joiner("Sam", arena)).all.list.find((v) => v.id === "b0000
 assert(dented && dented.dn.length === 8 && dented.lk === 1, "veh_all carries the dents and the lock");
 await place(pia, 200, 6);
 pia.say({ t: "veh_repair", id: "b00000090" });
-const unDented = await quin.next((m) => m.t === "veh_state" && m.id === "b00000090");
-assert(unDented.fix === 1 && unDented.hp === 85, "a repair clears the dents (fix 1)");
+assert(await quin.none(isState("b00000090")), "a bare repair cannot clear dents");
 pia.say({ t: "veh_lock", id: "b00000090", on: 0 });
 await quin.next((m) => m.t === "veh_lock" && m.id === "b00000090" && m.on === 0);
 await place(pia, 200, 0);
@@ -589,7 +585,7 @@ const listed = rex.all.list.find((v) => v.id === "b0000000a");
 assert(listed && listed.k === 3 && close(listed.x, 214) && listed.owner && listed.paint === 7 && rex.all.list.some((v) => v.id === "b00000090")
        && !rex.all.list.some((v) => v.id === "b00000020"), "placed vehicles (moved, removed, placed again) are in veh_all with owner and paint");
 const repaired = rex.all.list.find((v) => v.id === "b00000090");
-assert(repaired && repaired.dn.length === 0 && repaired.lk === 0, "after the repair and unlock: no dents, unlocked");
+assert(repaired && repaired.dn.length === 8 && repaired.lk === 0, "dents survive unlocking without a kit");
 for (const c of [pia, quin, rex]) c.ws.close();
 
 // A second client boards the last seat of a new fleet type. Later joins
@@ -600,7 +596,8 @@ await place(driver, 50, 10);
 await place(rider, 50, 11);
 // Reuse the same two connected players, including both transitions
 // back to walking. Every model gets its own server-side key and last seat.
-for (const [k,seat] of [[19,1],[20,3],[21,1]]) {
+for (const [k,seat] of [[19,1],[20,3],[21,1],[22,1],[23,3],[24,3],
+    [25,1],[26,1],[27,1],[28,1],[29,1],[30,1],[31,1],[32,3],[33,3],[34,3],[35,3],[36,3],[37,3],[38,3],[39,3],[40,1],[41,3],[42,3],[43,3],[44,3]]) {
   const unit = { id: "b000abc"+k, k, x:50, y:0, z:10, paint:7 };
   const {id}=unit;
   driver.say({t:"veh_place",...unit});
@@ -618,6 +615,10 @@ for (const [k,seat] of [[19,1],[20,3],[21,1]]) {
   await driver.next(isVeh("veh_exit",id,rider.id));
   driver.say({t:"veh_exit",id});
   await rider.next(isVeh("veh_exit",id,driver.id));
+  // Free each garage slot before testing the next model.
+  driver.say({t:"veh_remove",id});
+  await rider.next(m=>m.t==="veh_gone" && m.id===id);
+  await pause(400);
 }
 const suv = { id: "b000abcde", k: 12, x: 50, y: 0, z: 10, paint: 81 };
 driver.say({ t: "veh_place", ...suv });
@@ -636,8 +637,8 @@ driver.ws.close();
 rider.ws.close();
 const pc1 = oli.all.list.find((v) => v.id === "pc1");
 const vn1 = oli.all.list.find((v) => v.id === "vn1");
-assert(pc1 && pc1.k === 4 && pc1.sr === 1 && pc1.seats.length === 4 && pc1.hp === 100 && pc1.fu > 50 && vn1 && vn1.seats.length === 3 && vn1.sr === 0,
-       "veh_all carries sr, the new kinds' seats and repaired/refuelled state");
+assert(pc1 && pc1.k === 4 && pc1.sr === 1 && pc1.seats.length === 4 && pc1.hp === 40 && pc1.fu > 50 && vn1 && vn1.seats.length === 3 && vn1.sr === 0,
+       "veh_all carries sr, the new kinds' seats and damaged/refuelled state");
 for (const c of [lea, max, ned, oli]) c.ws.close();
 
 for (const p of procs) p.kill("SIGKILL");

@@ -60,6 +60,24 @@ const deny = reply => {
   assert.equal(reply.ok,false);
   assert.deepEqual([reply.rev,reply.items],[0,[]],"denials must not leak a revision or contents");
 };
+{
+  const {a,b,ask,placed,w}=await garage("city",845,"rack");
+  const rack={id:"rackcar",part:3};
+  deny(ask(a,"open",rack));
+  a.state=b.state={x:1.3,y:0,z:0};
+  assert.equal(ask(a,"open",rack).ok,true);
+  assert.equal(ask(b,"open",rack).ok,true);
+  const item={id:4,h:wireOf(4),x:4,y:0,r:false,a:1,wear:0,loaded:0};
+  assert.equal(ask(a,"set",{...rack,rev:0,items:[{...item,x:6}]}).ok,false);
+  assert.equal(ask(a,"set",{...rack,rev:0,items:[item]}).ok,true);
+  assert.equal(b.ws.at(-1).items[0].id,4);
+  assert.equal(ask(b,"set",{...rack,rev:0,items:[]}).ok,false);
+  assert.deepEqual(ask(a,"open",{...rack,part:1}).items,[]);
+  assert.deepEqual(ask(a,"open",rack).items,[item]);
+  a.vehicle=rack.id; a.seat=0;
+  deny(ask(a,"open",rack));
+  console.log("ok   roof opening, limits, isolation, revisions and second viewer");
+}
 const gun = {id:25,h:wireOf(25),x:0,y:0,r:false,a:1,wear:371,loaded:9};
 const wood = {id:4,h:wireOf(4),x:2,y:0,r:true,a:3,wear:0,loaded:0};
 
@@ -75,7 +93,7 @@ const wood = {id:4,h:wireOf(4),x:2,y:0,r:true,a:3,wear:0,loaded:0};
   w.placedLoaded=false; deny(ask(a,"open")); w.placedLoaded=true;
   w.players.delete(a.id); deny(ask(a,"open")); w.players.set(a.id,a);
   for (const k of [2,5,6,19,-1,3.5]) deny(ask(a,"open",{k}));
-  for (const part of [3,-1,1.5]) deny(ask(a,"open",{part}));
+  for (const part of [4,-1,1.5]) deny(ask(a,"open",{part}));
   const fake={id:"b01234567",k:0,x:0,y:0,z:0};
   for (const t of ["veh","veh_enter","veh_key"]) post(a,{...fake,t,seat:0,op:"take"});
   deny(ask(a,"open",fake));
@@ -192,13 +210,21 @@ console.log("ok   owner lock, no private update after locking, seated cabin acce
   for (const [k,width,height,rear] of [
     [0,6,4,2],[1,8,6,2.6],[3,8,8,2.5],[4,6,4,2.45],[7,8,12,3.3],[8,8,10,3.3],
     [9,6,9,3.3],[10,8,12,3.3],[11,6,6,2.3],[12,6,6,2.3],[13,8,7,2.5],[14,8,6,2.5],
-    [15,6,4,4.1],[16,8,12,6.65],[17,8,16,5.9],[18,6,4,4.1]
+    [15,6,4,4.1],[16,8,12,6.65],[17,8,16,5.9],[18,6,4,4.1],[20,6,6,2.3],[21,8,10,3.3],
+    [22,6,4,2],[23,6,4,2],[24,6,6,2.3],
+    ...Array.from({length:20},(_,i)=>i<14?[25+i,6,4,2]:[25+i,6,6,2.3])
   ]) {
     const truck={id:"t"+String(k).padStart(39,"0"),k,ry:90};
     a.state={x:-rear-1.9,y:0,z:0}; deny(ask(a,"open",truck));
     a.state.x=-rear-1.8;
     assert.ok(ask(a,"open",truck).ok,"rear access "+k);
-    if (k>=15) assert.equal(w.vehicles.get(truck.id).seats.length,2);
+    if (k>=15) assert.equal(w.vehicles.get(truck.id).seats.length,[20,23,24].includes(k) || (k>=32 && k!==40) ? 4 : 2);
+    if ([22,25,26].includes(k)) {
+      a.state.x=0;
+      deny(ask(a,"open",{...truck,part:3}));
+      a.state.x=-rear-1.8;
+      assert.ok(ask(a,"open",truck).ok,"roadster trunk reopens after denied rack access");
+    }
     const edge={id:3,x:width-1,y:height-1};
     assert.ok(!ask(a,"set",{...truck,rev:0,items:[{...edge,y:height}]}).ok);
     const items=k===17 ? Array.from({length:128},(_,i)=>({id:3,x:i%8,y:Math.floor(i/8)})) : [edge];

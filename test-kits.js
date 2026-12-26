@@ -130,13 +130,14 @@ assert.equal(use(aid), true);
 assert.equal(c.hp, 100);
 assert.equal(ac.ownsKit(c, aid), false);
 c.kitAt = 0;
-for (const change of [{ e: 1 }, { seats: ["other"] }, { x: 20 }, { vx: 4 }, { hp: 100 }, { k: 5 }]) {
+for (const change of [{ e: 1 }, { seats: ["other"] }, { x: 20 }, { vx: 4 }, { hp: 100, dents: [] }, { k: 5 }]) {
   const before = { ...v };
   Object.assign(v, change);
   assert.equal(use(repair), false, JSON.stringify(change));
   assert.equal(ac.ownsKit(c, repair), true);
   Object.assign(v, before);
 }
+v.systems={wheels:546,glass:16,oil:2,coolant:3,heat:.8,dash:8,belt:0};
 const repairOp = c.id + ":" + "e".repeat(32);
 assert.equal(use(repair, { op: repairOp }), true);
 play.handle(c, { t: "kit_use", r: serial, id: repair, h: wireOf(repair), vehicle: v.id, op: repairOp });
@@ -145,6 +146,7 @@ assert.equal(events.filter(m => m.t === "veh_state" && m.kit === 1).length, 1);
 assert.equal(v.hp, 100);
 assert.equal(v.fu, 10);
 assert.equal(v.dents.length, 0);
+assert.equal(v.systems.wheels+v.systems.glass+v.systems.oil+v.systems.coolant,0);
 assert.ok(events.some((m) => m.t === "veh_state" && m.id === v.id && m.kit === 1));
 assert.equal(ac.ownsKit(c, repair), false);
 await play.saveAll();

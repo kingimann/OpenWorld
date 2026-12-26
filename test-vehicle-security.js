@@ -73,6 +73,7 @@ assert.equal(world.vehicles.get("cycle").seats[0], a.id);
 post(a, "veh_exit", { id: "cycle" });
 
 const fix = () => service.repairFromKit(a, car.id);
+v().dents = []; // remove the earlier alarm damage for the intact-vehicle negative control
 assert.equal(fix(), false);
 v().hp = 32;
 v().e = 1;
@@ -106,10 +107,17 @@ const fleetKinds = [
   [7,"BoxTruck",2], [8,"Flatbed",2], [9,"ServiceTruck",2], [10,"RefrigeratedTruck",2],
   [11,"SUV",4], [12,"TrailSUV",4], [13,"Minivan",3], [14,"CamperVan",3],
   [15,"TowTruck",2], [16,"Rollback",2], [17,"MovingTruck",2], [18,"HeavyTow",2],
-  [19,"GolfCart",2], [20,"PatrolSUV",4], [21,"FieldTruck",2]
+  [19,"GolfCart",2], [20,"PatrolSUV",4], [21,"FieldTruck",2],
+  [22,"Roadster",2], [23,"Fastback",4], [24,"Estate",4],
+  [25,"ClubSpyder",2], [26,"ClassicCabrio",2], [27,"Berlinetta",2], [28,"MuscleCoupe",2],
+  [29,"CircuitGT",2], [30,"GrandTourer",2], [31,"StreetCoupe",2], [32,"RallySpecial",4],
+  [33,"MetroCompact",4], [34,"TurboHatch",4], [35,"Executive",4], [36,"SportSaloon",4],
+  [37,"CityCab",4], [38,"Heritage",4], [39,"SportWagon",4], [40,"ShootingBrake",2],
+  [41,"Allroad",4], [42,"CoupeSUV",4], [43,"Summit",4], [44,"FamilySUV",4]
 ];
 // Keep each garage within the normal per-player placement cap of eight.
-for (const kinds of [fleetKinds.slice(0,8),fleetKinds.slice(8)]) {
+for (let start=0;start<fleetKinds.length;start+=8) {
+  const kinds=fleetKinds.slice(start,start+8);
   const saved = new Map();
   async function openGarage() {
     const owner = client("owner"), visitor = client("visitor");
@@ -131,7 +139,7 @@ for (const kinds of [fleetKinds.slice(0,8),fleetKinds.slice(8)]) {
   }
   const {owner,visitor,w,placed,vehicles,replies,damage} = await openGarage();
   const prototype = {x:2,y:0,z:1,paint:97,qy:Math.SQRT1_2,qw:Math.SQRT1_2};
-  for (const k of [6,-1,22,8.5,"9",null]) {
+  for (const k of [6,-1,45,8.5,"9",null]) {
     const m = {...prototype,id:"b01234567",k};
     vehicles.handle(owner,{...m,t:"veh_place"});
     vehicles.handle(owner,{...m,t:"veh_enter",seat:0});
@@ -175,7 +183,7 @@ for (const kinds of [fleetKinds.slice(0,8),fleetKinds.slice(8)]) {
     visitor.state.x=4.6;
     owner.vehHits?.clear();
     action(owner,"veh_hit",{pid:visitor.id});
-    assert.equal(damage.at(-1),k===19 ? 20 : [11,12,20].includes(k) ? 40 : 46);
+    assert.equal(damage.at(-1),k===19 ? 20 : ([11,12,20].includes(k) || k>=22) ? 40 : 46);
     visitor.state.x=2;
     w.pvp=false;
     action(owner,"veh_exit");
@@ -201,4 +209,4 @@ for (const kinds of [fleetKinds.slice(0,8),fleetKinds.slice(8)]) {
     assert.deepEqual([row.paint,row.owner,row.lk,row.holder,row.seats],[97,"owner",1,"",Array(seats).fill("")]);
   }
 }
-console.log("ok   fifteen fleet kinds, offline loader rejection, seats, locks, permissions, impacts and saved maps");
+console.log("ok   38 fleet kinds, offline loader rejection, seats, locks, permissions, impacts and saved maps");
