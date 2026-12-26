@@ -105,6 +105,34 @@ async function login(id){
 }
 const A=await login(a),B=await login(b);
 const trade=(p,action,id,args)=>play.handle(p,{t:'wear_trade',action,id,...args});
+// An ignored, blocked or expired exchange must never reach the commit adapter.
+const offer=()=>{A.wearNext=0;trade(A,"offer",570,{to:b});return A.ws.msg.at(-1).seq;};
+function closed(seq){
+  for(const p of [A,B]){
+    assert(!p.wearDeal);
+    assert.equal(p.ws.msg.at(-1).t,"wear_closed");
+    assert.equal(p.ws.msg.at(-1).seq,seq);
+    assert.deepEqual(p.save.ids,packs.get(p.user).ids);
+  }
+  assert.equal(requests,0);
+}
+for(const [blocker,target] of [[A,b],[B,a]]){
+  blocker.blocked=new Set([target]);
+  const before=B.ws.msg.length;
+  offer();assert.equal(A.ws.msg.at(-1).t,"wear_closed");
+  assert.equal(B.ws.msg.length,before);assert(!A.wearDeal && !B.wearDeal);
+  blocker.blocked.clear();
+}
+const declined=offer();trade(B,"cancel",571,{seq:declined});closed(declined);
+const expired=offer();A.wearDeal.until=Date.now()-1;trade(B,"counter",571,{seq:expired});closed(expired);
+// The normal five-second server sweep must release both idle players too.
+const unattended=offer();A.wearDeal.until=Date.now()-1;
+for(let i=0;i<65 && A.wearDeal;i++)await new Promise(done=>setTimeout(done,100));
+closed(unattended);
+const blocked=offer();trade(B,"counter",571,{seq:blocked});B.blocked.add(a);
+trade(A,"accept",570,{seq:blocked,want:571});closed(blocked);B.blocked.clear();
+const wrong=offer();trade(B,"counter",570,{seq:wrong});closed(wrong);
+A.wearNext=0;
 trade(A,"offer",570,{to:b});
 const seq=A.ws.msg.at(-1).seq;
 trade(B,"counter",571,{seq});

@@ -192,11 +192,11 @@ export function createPlay(ctx) {
     // Saved ground items may still be loading: they include the starting items, so don't seed twice.
     const canSeed = !w.seeded && !(policy(world).mode === "save" && !world.placedLoaded);
     send(client.ws, {
-      t: "world", apparel: true, kits: true, grenades: true, supplyOps: true, pvp: !!world.pvp, seed: canSeed, drops: policy(world).mode, dropMinutes: policy(world).minutes,
+      t: "world", bedFixtures: true, apparel: true, kits: true, grenades: true, supplyOps: true, pvp: !!world.pvp, seed: canSeed, drops: policy(world).mode, dropMinutes: policy(world).minutes,
       items: [...w.items.values()],
       chests: [...w.chests.entries()].map(([c, v]) => ({ c, rev: v.rev, items: v.items })),
       bags: [...w.bags.values()].map(bagNote),
-      bed: w.beds.get(client.user) || null,
+      bed: currentBed(world, client.user),
       shields: others.filter((c) => (c.shieldUntil || 0) > Date.now()).map((c) => ({ id: c.id, s: Math.ceil((c.shieldUntil - Date.now()) / 1000) })),
       doors: [...w.doors.keys()], doorStates: [...w.doors.values()].map((d) => d.s),   // parallel arrays (Unity JsonUtility)
       gear: others.filter((c) => c.gear).map((c) => ({ id: c.id, ...c.gear })),
@@ -387,15 +387,49 @@ export function createPlay(ctx) {
     broadcast(world, { t: "bag_gone", b });
   }
 
-  // One sleeping bag per player in each server; placing another moves it.
+  // Personal checkpoints belong to one player in one room. A furniture
+  // checkpoint also depends on the placed object still occupying this spot.
+  function doubleBed(world, id) {
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(id)) return null;
+    const f = store()?.get(world,id);
+    if (f?.cat !== "fx" || f.kind !== "Workshop" ||
+        ![f.sx,f.sy,f.sz].every(n => Math.abs(n-1)<.02) ||
+        !(Math.cos(f.rx*Math.PI/180)*Math.cos(f.rz*Math.PI/180) > .94)) return null;
+    try { return JSON.parse(f.data).variant === 13 ? f : null; } catch { return null; }
+  }
+
+  function currentBed(world, user) {
+    const beds = stateOf(world).beds;
+    const b = beds.get(user);
+    if (!b?.fixture) return b || null;
+    const f = doubleBed(world,b.fixture);
+    if (f && dist(f,b.anchor)<.05 && f.ry === b.anchor.ry) return b;
+    beds.delete(user);
+    return null;
+  }
+
   function bed(client, m) {
     const [world, w] = here(client);
     if (!world) return;
-    if (m.remove === true) { w.beds.delete(client.user); return send(client.ws, { t: "bed", bed: null }); }
-    const pos = { set: true, x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)), h: round(num(m.h, 360)) };
-    if (client.state && !ac.reach(client, "placing a sleeping bag", dist(pos, client.state), 4)) return send(client.ws, { t: "bed", bed: w.beds.get(client.user) || null });
-    w.beds.set(client.user, pos);
-    send(client.ws, { t: "bed", bed: pos });
+    const reply = () => send(client.ws, {t:"bed",bed:currentBed(world,client.user)});
+    if (!client.state || client.vehicle || client.draft || client.draftJoining || (client.hp ?? 100) <= 0) return reply();
+    if (m.remove === true) {
+      const old = currentBed(world,client.user);
+      if (old && dist(old.anchor || old,client.state) < 3) w.beds.delete(client.user);
+      return reply();
+    }
+    if (![m.x,m.y,m.z,m.h].every(Number.isFinite) || [m.x,m.y,m.z].some(v=>Math.abs(v)>5000)) return reply();
+    const pos = {set:true,x:round(m.x),y:round(m.y),z:round(m.z),h:round(num(m.h,360))};
+    if (!ac.reach(client,"setting a respawn point",dist(pos,client.state),4)) return reply();
+    if (m.fixture != null && m.fixture !== "") {
+      const f = doubleBed(world,m.fixture);
+      if (!f || dist(f,client.state)>2.8 || dist(pos,client.state)>1 || dist(pos,f)>2.5 ||
+          Math.abs(pos.y-f.y)>.95 || store().lockedFor?.(world,m.fixture,null)) return reply();
+      pos.fixture = m.fixture;
+      pos.anchor = {x:f.x,y:f.y,z:f.z,ry:f.ry};
+    }
+    w.beds.set(client.user,pos);
+    reply();
   }
 
   // Where a respawn should put the player when they picked a place (server.js
@@ -407,9 +441,10 @@ export function createPlay(ctx) {
       if (home) return home;
     }
     if (m?.at === "bed") {
-      const b = w.beds.get(client.user);
+      const b = currentBed(world,client.user);
       if (b) return { x: b.x, y: b.y + 0.05, z: b.z, h: b.h, near: "bed" };
-      notice(client.user, "Your sleeping bag is gone. You woke at a spawn point.");
+      send(client.ws,{t:"bed",bed:null});
+      notice(client.user, "Your bed or sleeping bag is gone. You woke at a spawn point.");
     }
     if (m?.at === "party") {
       const party = parties.get(partyOf.get(client.user));
@@ -1434,6 +1469,12 @@ export function createPlay(ctx) {
       const list = [];
       for (const c of world.players.values()) {
         list.push({ id: c.id, ms: c.ms || 0 });
+        if (world.play?.beds.get(c.user)?.fixture && !currentBed(world,c.user))
+          send(c.ws,{t:"bed",bed:null});
+        // Close both menus even if neither player sends another trade request.
+        const deal=c.wearDeal;
+        if(deal && (now>=deal.until || blocks(deal.a,deal.b)))
+          cancelWear(c,now>=deal.until?"Trade expired.":"Trade ended.");
         if (!AFK_MS || !c.activeAt) continue;
         const idle = now - c.activeAt;
         if (idle > AFK_MS) leaveServer(c, "You were moved to the server list for being idle.");
@@ -1532,12 +1573,12 @@ export function createPlay(ctx) {
   // One short-lived exchange per participant. No escrow or ownership change
   // until both have approved the exact pair in the same room and within reach.
   let serial = 0;
-  function cancelWear(c) {
+  function cancelWear(c,reason) {
     const o=c.wearDeal;
     if (!o) return;
     for(const peer of [o.a,o.b]) if(peer.wearDeal===o){
       peer.wearDeal=null;
-      if(peer!==c)send(peer.ws,{t:"wear_closed",seq:o.seq});
+      if(peer!==c || reason)send(peer.ws,{t:"wear_closed",seq:o.seq,msg:reason});
     }
   }
   // Both save queues share this operation, including disconnect saves.
@@ -1600,21 +1641,25 @@ export function createPlay(ctx) {
     const fail=msg=>send(c.ws,{t:"wear_closed",seq:m.seq||0,msg});
     if (!c.room || !c.state || !c.authed || c.hp<=0 || c.blueprintBusy) return fail("Cannot trade right now.");
     let o=c.wearDeal;
-    if(o && now>=o.until){cancelWear(c);o=null;}
+    if(o && now>=o.until){
+      cancelWear(c,"Trade expired.");
+      if(m.action!=="offer")return;
+      o=null;
+    }
     if(m.action==="cancel" && o && m.seq===o.seq){cancelWear(c);return fail("Trade cancelled.");}
     if(m.action==="offer"){
       if (typeof m.to!=="string" || now<(c.wearNext||0))return fail("Wait before sending another offer.");
       c.wearNext=now+2000;
       const b=sameServer(c,m.to);
-      if(!b || b===c || !b.state || b.hp<=0 || b.blueprintBusy || dist(c.state,b.state)>4 ||
+      if(!b || b===c || blocks(c,b) || !b.state || b.hp<=0 || b.blueprintBusy || dist(c.state,b.state)>4 ||
          !isApparel(m.id) || ac.supplyCount(c,m.id)<1) return fail("Stand closer and check your item.");
-      if(b.wearDeal && now>=b.wearDeal.until)cancelWear(b);
+      if(b.wearDeal && now>=b.wearDeal.until)cancelWear(b,"Trade expired.");
       if(o || b.wearDeal)return fail("Finish the current trade first.");
       o=c.wearDeal=b.wearDeal={a:c,b,first:m.id,second:0,room:c.room,seq:++serial,until:now+30000};
     }else{
       if(!o || m.seq!==o.seq)return fail("That trade expired.");
       const {a,b,room,first,second}=o;
-      if(a.room!==room || b.room!==room || sameServer(a,b.user)!==b || !a.state || !b.state ||
+      if(blocks(a,b) || a.room!==room || b.room!==room || sameServer(a,b.user)!==b || !a.state || !b.state ||
          a.hp<=0 || b.hp<=0 || a.blueprintBusy || b.blueprintBusy || dist(a.state,b.state)>4 ||
          ac.supplyCount(a,first)<1 || (second && ac.supplyCount(b,second)<1)){
         cancelWear(c);return fail("Trade ended. Check both items and stand close.");
@@ -1624,7 +1669,7 @@ export function createPlay(ctx) {
       }else if(m.action==="accept" && c===a && second && m.id===first && m.want===second){
         a.wearDeal=b.wearDeal=null;
         return commitWear(o);
-      }else return fail("Check the item offered.");
+      }else return cancelWear(c,"Trade ended. Check the item offered.");
     }
     for(const peer of [o.a,o.b]){
       const start=peer===o.a;

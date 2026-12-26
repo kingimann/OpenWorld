@@ -244,6 +244,30 @@ assert((await cal.next(m => m.t === "s" && m.x === 0.4)).id === deeIn.id, "ordin
   gil.ws.close(); hank.ws.close();
 }
 
+// ---- Respawn choices must be made while alive ----
+assert(w2.bedFixtures,"room advertises support for furniture checkpoints");
+cal.say({t:"fx_place",items:[{id:"f00000bed",kind:"Workshop",x:1.5,y:0,z:0,sx:1,sy:1,sz:1,data:JSON.stringify({variant:13})}]});
+await dee.next(m=>m.t==="fx_put" && m.items.some(f=>f.id==="f00000bed"));
+const bedside={t:"bed",fixture:"f00000bed",x:.3,y:0,z:0,h:90};
+dee.say(bedside);
+assert((await dee.next(m=>m.t==="bed")).bed?.fixture===bedside.fixture,"second player uses a placed double bed");
+cal.say({t:"bed",remove:true});
+assert(!(await cal.next(m=>m.t==="bed")).bed,"each player has an independent checkpoint");
+dee.say({...bedside,fixture:"missing"});
+assert((await dee.next(m=>m.t==="bed")).bed?.fixture===bedside.fixture,"unknown object cannot replace checkpoint");
+cal.say({t:"fx_remove",ids:[bedside.fixture]});
+await dee.next(m=>m.t==="fx_gone" && m.ids.includes(bedside.fixture));
+assert(!(await dee.next(m=>m.t==="bed",6500)).bed,"removing furniture clears its checkpoint");
+dee.say({ t: "bed", x: 1, y: 0, z: 1, h: 45 });
+const bedOk = await dee.next((m) => m.t === "bed");
+assert(bedOk.bed && bedOk.bed.x === 1 && bedOk.bed.h === 45, "a sleeping bag can be placed next to the player");
+dee.say({ t: "bed", x: 480, y: 0, z: 1, h: 0 });
+assert((await dee.next((m) => m.t === "bed")).bed.x === 1, "a sleeping bag can't be placed far away");
+dee.say({t:"bed",remove:true});
+assert(!(await dee.next(m=>m.t==="bed")).bed,"pickup clears a personal bag");
+dee.say({ t: "bed", x: 1, y: 0, z: 1, h: 45 });
+await dee.next(m=>m.t==="bed" && m.bed?.x===1);
+
 // ---- Health and PvP ----
 dee.say({ t: "hp", hp: 61 });
 assert((await cal.next((m) => m.t === "hp")).hp === 61, "health changes reach the server");
@@ -277,11 +301,8 @@ cal.say({ t: "hit", id: deeId, k: 0 });
 assert(await dee.none((m) => m.t === "hurt"), "a knocked-out player can't be hit again");
 
 // ---- Death bags, sleeping bags and respawn ----
-dee.say({ t: "bed", x: 1, y: 0, z: 1, h: 45 });
-const bedOk = await dee.next((m) => m.t === "bed");
-assert(bedOk.bed && bedOk.bed.x === 1 && bedOk.bed.h === 45, "a sleeping bag can be placed next to the player");
-dee.say({ t: "bed", x: 480, y: 0, z: 1, h: 0 });
-assert((await dee.next((m) => m.t === "bed")).bed.x === 1, "a sleeping bag can't be placed far away");
+dee.say({t:"bed", x:0, y:0, z:0, h:0});
+assert((await dee.next(m=>m.t==="bed")).bed.x===1,"a knocked-out player cannot move their checkpoint");
 dee.say({ t: "bag_drop", ref: 3, x: 0.4, y: 0, z: 0.3, items: [{ id: 1, a: 2, x: 0, y: 0 }, { id: 99, a: 1 }] });
 const bagMine = await dee.next((m) => m.t === "bag");
 const bagSeen = await cal.next((m) => m.t === "bag");
