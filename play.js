@@ -129,10 +129,9 @@ function cleanItem(raw, depth = 0) {
 // Never cash. The spare pack (15) may hold only its usual contents. Before, a seed
 // could be any item (cash too), so the first player in a new server could make
 // items and money from nothing (two-client test).
-// STARTER_ITEMS "id=amount,..." replaces it (tests; a server with its own starting set).
+// Empty by default. Only a deliberately configured host supplies demo loot.
 const parseStarters = (v) => new Map(String(v).split(",").map((p) => p.split("=").map(Number)).filter(([id, a]) => id > 0 && id !== 45 && a > 0));
-export const STARTER_SET = process.env.STARTER_ITEMS ? parseStarters(process.env.STARTER_ITEMS)
-  : new Map([[2, 2], [3, 3], [4, 2], [9, 1], [5, 2], [13, 1], [15, 1], [24, 1], [17, 12], [25, 1], [18, 12], [21, 1]]);
+export const STARTER_SET = parseStarters(process.env.STARTER_ITEMS || "");
 const STARTER_BAG = new Map([[2, 4], [1, 1], [6, 2]]);
 const starterLeft = (w, item) => (w.seedItems?.get(item.id) ?? 0) >= item.a &&
   (item.inner || []).every((i) => (STARTER_BAG.get(i.id) ?? 0) >= i.a);
@@ -190,7 +189,7 @@ export function createPlay(ctx) {
     client.hp = client.hp ?? 100;
     const others = [...world.players.values()].filter((c) => c !== client);
     // Saved ground items may still be loading: they include the starting items, so don't seed twice.
-    const canSeed = !w.seeded && !(policy(world).mode === "save" && !world.placedLoaded);
+    const canSeed = STARTER_SET.size > 0 && !w.seeded && !(policy(world).mode === "save" && !world.placedLoaded);
     send(client.ws, {
       t: "world", bedFixtures: true, apparel: true, kits: true, grenades: true, supplyOps: true, pvp: !!world.pvp, seed: canSeed, drops: policy(world).mode, dropMinutes: policy(world).minutes,
       items: [...w.items.values()],
@@ -205,7 +204,7 @@ export function createPlay(ctx) {
     });
     if (canSeed) { w.seedBy = client.user; w.seedUntil = Date.now() + 15_000; w.seedLeft = STARTER_SET.size; w.seedItems = new Map(STARTER_SET); w.seeded = true; }   // the first player in uploads the starting items (seed: true), once
     // Seed by the first compatible player's server-selected arrival, once per room.
-    if (client.gunParts && !world.creative && !w.partsSeeded && client.state &&
+    if (process.env.DEMO_GUN_PARTS === "1" && client.gunParts && !world.creative && !w.partsSeeded && client.state &&
         (policy(world).mode !== "save" || world.placedLoaded)) {
       w.partsSeeded = true;
       if (![...w.items.values()].some(item => GUN_PARTS.includes(item.id))) {
