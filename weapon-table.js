@@ -51,22 +51,24 @@ export const ITEM_MAX = 45;   // 34-39 fish, 40 fishing rod, 41 bait worms (fish
 /** Cash (bank notes). One unit is $1. Its ledger is the purse (shop.js / anticheat.js), stacks hold up to CASH_STACK. */
 export const CASH = 45, CASH_STACK = 10_000;
 // Frag and smoke share the strict inventory ledger with the two kits.
-export const isGrenade = (id) => id === 48 || id === 49;
+export const isGrenade = (id) => id === 48 || id === 49 || id === 577;
 export const isKit = (id) => id === 51 || id === 52;
 export const isSupply = (id) => isKit(id) || isGrenade(id);
-// Phones occupy one cell each. ID 65 is the solo shovel.
+// Phones occupy one cell each. Shovels and flashlights carry condition.
 export const isPhone = (id) => Number.isInteger(id) && id >= 66 && id <= 69;
 // No free starter allowance for items the server counts across disconnects.
 export const LOCKPICK = 70;
 export const GUN_PARTS = Array.from({ length: 15 }, (_, i) => (i < 12 ? 71 : 74) + i);
 export const IMPACT_TOOLS = [578, 579];
 export const isPocketItem = id => IMPACT_TOOLS.includes(id) || GUN_PARTS.includes(id) || isPhone(id) || id === LOCKPICK;
-export const TRACKED_ITEMS = [48, 49, 51, 52, 66, 67, 68, 69, LOCKPICK, ...GUN_PARTS, ...IMPACT_TOOLS];
+export const TRACKED_ITEMS = [48, 49, 577, 51, 52, 66, 67, 68, 69, LOCKPICK, ...GUN_PARTS, ...IMPACT_TOOLS];
 // Variant numbers are the same immutable values as InventoryModel and ODStudioContent.
 export const FIRST_SHOE = 184, FIRST_HAT = 571, APPAREL_END = 575;
 export const isApparel = id => Number.isInteger(id) && id >= FIRST_SHOE && id < APPAREL_END;
 export const isTracked = (id) => isApparel(id) || TRACKED_ITEMS.includes(id);
-export const isItem = (id) => isTracked(id) || WEAPONS.some(w => w.legacy === id) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
+export const isFieldGear = id => id === 65 || id === 92;
+export const needsGearSupport = id => isFieldGear(id) || id === 577;
+export const isItem = (id) => isFieldGear(id) || isTracked(id) || WEAPONS.some(w => w.legacy === id) || (Number.isInteger(id) && id >= 1 && id <= ITEM_MAX && id !== 16);
 
 /** Shotgun pellets lose force with distance: full to 8 m, 40% at full range (StudioWeapons.Falloff). */
 export function falloff(w, metres) {

@@ -84,7 +84,7 @@ export function createPerms({ placed, send, broadcast, rank, outranks, notice, l
   const isOwner = (c, world) => !!(c?.user && !c.guest && (world.owner === c.user || creatorOf(world) === c.user));
 
   function everyoneFlags(world, t = table(world)) {
-    const list = t.everyone ? t.everyone.filter((f) => FLAGS.includes(f)) : [...DEFAULT_EVERYONE];
+    const list = t.everyone ? t.everyone.filter((f) => FLAGS.includes(f)) : (world.studio ? [...DEFAULT_EVERYONE, "edit"] : [...DEFAULT_EVERYONE]);
     // "build" for everyone is the old scripts switch.
     const legacy = placed.meta(world, LEGACY_EVERYONE);
     const set = new Set(list);

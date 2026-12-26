@@ -26,7 +26,7 @@
 // Online staff get an alert for each action and can read the recent log
 // ({t:"ac_log"}). Everything is also printed to the server log.
 
-import { isItem, isKit, isTracked } from "./weapon-table.js";
+import { isFieldGear, isItem, isKit, isTracked } from "./weapon-table.js";
 
 const env = (name, fallback) => (process.env[name] === undefined || process.env[name] === "" ? fallback : Number(process.env[name]));
 const ENABLED = process.env.AC_ENABLED !== "0";
@@ -52,9 +52,24 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   const log = [];
   const banned = new Map();   // user -> { until, reason }
 
+  // Only enforcement survives a reconnect. Never retain the connection,
+  // movement credits, cargo, or inventory here. No timers per account.
+  const recent = new Map();
+  function remember(c,s,now){
+    if(!c.user || c.guest)return;
+    recent.delete(c.user);
+    if(recent.size>=8192)recent.delete(recent.keys().next().value);
+    recent.set(c.user,{points:s.points,at:now,last:{...s.last},warned:s.warned,kicks:[...s.kicks]});
+  }
   function score(c) {
     const now = Date.now();
-    const s = c.ac || (c.ac = { points: 0, at: now, last: {}, ledger: new Map(), lowY: [], warned: 0, kicks: [] });
+    if(!c.ac){
+      const history=c.authed && !c.guest && c.user && recent.get(c.user);
+      c.ac={ points:0, at:now, last:{}, ledger:new Map(), lowY:[], warned:0, kicks:[] };
+      if(history && now-history.at<600_000)
+        Object.assign(c.ac,history,{last:{...history.last},kicks:[...history.kicks]});
+    }
+    const s=c.ac;
     s.points = Math.max(0, s.points - (now - s.at) / 1000 / DECAY);
     s.at = now;
     return s;
@@ -79,6 +94,8 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     if (log.length > LOG_KEEP) log.shift();
     console.log(`[anticheat] ${c.name} ${kind} (${entry.points}) ${entry.detail}${entry.action ? " -> " + entry.action : ""}`);
     if (entry.action) act(c, s, entry);
+    if(entry.action==="ban")recent.delete(c.user);
+    else remember(c,s,now);
   }
 
   function act(c, s, entry) {
@@ -123,7 +140,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     const anchor = c.vectorAnchor;
     const pulled = now < c.vectorUntil && anchor &&
       Math.hypot(next.x-anchor.x,next.y-anchor.y,next.z-anchor.z) <= 3;
-    const reset = !prev || (c.firstMove && flat <= SPEED + 3) || pulled || exempt(c);
+    const reset = !prev || (c.firstMove && flat <= SPEED + 3 && Math.abs(dy)<=12) || pulled || exempt(c);
     const credit = s.credit;
     const horizontal = Math.min(jitter, credit?.flat ?? jitter) + speed * dt - flat;
     const climb = (credit?.up ?? 3) + (car ? Math.max(CLIMB,12) : CLIMB) * dt - Math.max(0,dy);
@@ -143,7 +160,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     if (c.suspect >= 3 && now >= (s.nextFix || 0)) {
       s.nextFix = now + 1000;
       c.suspect = null;
-      if (!car && !(now < c.vectorUntil) && flat > 50 && (dt < 1.5 || c.firstMove))
+      if (!car && !(now < c.vectorUntil) && (flat > 50 || dy > 50) && (dt < 1.5 || c.firstMove))
         flag(c, "teleport", "repeated distant position", { once: 3000 });
       if (c.room && !c.vehicle) correct?.(c);
     }
@@ -174,6 +191,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     c.shot = null;
     c.vectorAnchor = null;
     if (c.ac) { c.ac.credit = null; c.ac.nextFix = 0; }
+    c.trail = null;
     c.firstMove = true;
     c.stateAt = Date.now();
     c.suspect = null;
@@ -205,7 +223,7 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   }
   // No starting kits, grenades or phones, even on servers with scoring disabled. Only purchases,
   // validated transfers, grants and saved holdings can fund a supply action.
-  const room = (c, id) => (isTracked(id) ? 0 : STARTER) + (ledger(c).get(id) || 0);
+  const room = (c, id) => (isTracked(id) || isFieldGear(id) ? 0 : STARTER) + (ledger(c).get(id) || 0);
   const supplyCount = (c, id) => isTracked(id) ? room(c, id) : 0;
   const kitCount = (c, id) => isKit(id) ? supplyCount(c, id) : 0;
   const ownsKit = (c, id) => kitCount(c, id) >= 1;
@@ -344,9 +362,11 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
 
   // ---------------- Integrity reports from the game ----------------
 
+  const knownIntegrity = new Set(["timescale","physics-step","debugger","local-speed"]);
   function integrity(c, m) {
-    const flags = Array.isArray(m.flags) ? m.flags.slice(0, 8).map((f) => String(f).slice(0, 24)) : [];
-    for (const f of flags) flag(c, "integrity", f, { once: 60_000, key: "integrity:" + f });
+    if(!Array.isArray(m.flags))return;
+    for(const f of new Set(m.flags.slice(0,8))) if(knownIntegrity.has(f))
+      flag(c, "integrity", f, { once: 60_000, key: "integrity:" + f });
   }
 
   // ---------------- Staff ----------------
@@ -364,7 +384,8 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     const user = typeof m.user === "string" ? m.user : "";
     banned.delete(user);
     const target = byUser.get(user);
-    if (target?.ac) target.ac.points = 0;
+    recent.delete(user);
+    if (target?.ac) Object.assign(target.ac,{points:0,kicks:[],last:{},warned:0});
     notice(c.user, "Cleared the anti-cheat record for that player.");
   }
 

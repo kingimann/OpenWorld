@@ -342,3 +342,16 @@ This release keeps paid blueprint transactions disabled by default. The Unity pr
 - For a separately hosted server with local account handling, omit the edge token and provide SUPABASE_SECRET in the server environment only. Never share official credentials with community servers.
 - Ticket verification checks the ticket holder's active license for the requested edition using Valve's CheckAppOwnership. A valid temporary license counts. An unavailable ownership response cannot create links or issue sessions. Email and guest sign-in remain separate.
 - Updated clients verify a saved sign-in before connecting via POST /auth/steam/verify with a bearer session and a fresh ticket. This returns a match flag only. During the 1.0.3 compatibility window the relay still accepts legacy clients. Require verified sessions on the relay when publishing the replacement client.
+
+## Multiplayer revision 4
+
+Run the test script in package.json with Node 20 or later. The room lab uses its own loopback sign-in service. Keep real tokens out of these checks.
+
+- `node test-multiplayer-lab.js --load --players=24` verifies final positions and a single jump per observer. Add `--spread` to exercise the 80 metre distance threshold and check that fewer reports are delivered.
+- `node test-multiplayer-lab.js --gear --players=2 --delay=60` covers hardware purchases, held tool visibility, single-owner pickup, preserved wear and one shared snowball impact. `node test-grenades.js` adds wall, damage, shield and PvP checks.
+- `node test-motion-stream.js` and `node test-fair-play.js` check congestion, movement history and solid build wall intersections. The world simulator has no general terrain or imported mesh collider data. Monitor the motion counters in the health response for process totals and viewers with queued samples.
+- `node test-apparel-trades.js` checks the save queue and disconnect flow with an in-memory adapter. Set PG_MODULE to the absolute path of a local PGlite ESM entry point to also exercise the migration and stale writer protection in a fresh disposable database.
+
+### Optional paired apparel persistence
+
+The server defaults to the existing save path. Before enabling paired commits, back up the database and update every writer to preserve the _tradeCommit marker. Apply migrations/apparel-trades.sql after Supabase/gameplay.sql. Verify the service role RPC on a staging database and set ATOMIC_TRADES=1 with the existing server Supabase URL and service secret. Keep those credentials out of Unity. Confirm the health response reports atomicTrades enabled and perform a two-account exchange followed by reconnects. The receipt table and revision trigger must remain in place for existing marked saves. Retain a marker-aware server during rollback. A database conflict or an inconclusive acknowledgement causes the game to reload the two inventories on reconnect. Temporary Creative packs remain session-local.
