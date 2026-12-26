@@ -31,6 +31,7 @@ import { handleAuthRoutes } from "./auth.js";
 import { handleSteamRoutes } from "./steamauth.js";
 import { openWorldIdentity } from "./eac-openworld.js";
 import { createProtection, ownsLinkedPlaytest } from "./eac.js";
+import { delegatedTrades } from "./apparel-rpc.js";
 import { createPlay } from "./play.js";
 import { createQuests } from "./quests.js";
 import { recordPlay, createHub, supabaseRpc, delegatedRpc } from "./hub.js";
@@ -471,10 +472,15 @@ const ac = createAntiCheat({ byUser, send, correct: c => send(c.ws, { t:"spawn",
 const atomicBlueprints = process.env.ATOMIC_BLUEPRINTS === "1" && !HOSTING;
 if (atomicBlueprints && (!SUPABASE_URL || !SUPABASE_SECRET))
   throw new Error("ATOMIC_BLUEPRINTS requires SUPABASE_URL and SUPABASE_SECRET on the main service");
-const atomicTrades = process.env.ATOMIC_TRADES === "1";
-if(atomicTrades && (!SUPABASE_URL || !SUPABASE_SECRET))throw new Error("ATOMIC_TRADES requires the database service configuration");
+const tradeMode = process.env.ATOMIC_TRADES;
+if (tradeMode === "1" && (!SUPABASE_URL || !SUPABASE_SECRET))
+  throw new Error("ATOMIC_TRADES requires the database service configuration");
+const tradeRpc = tradeMode === "delegated" && !HOSTING
+  ? await delegatedTrades(SUPABASE_URL, SUPABASE_KEY, process.env.COMMUNITY_GATE)
+  : tradeMode === "1" ? secretCall : null;
+const atomicTrades = !!tradeRpc;
 const play = createPlay({
-                          tradeRpc: atomicTrades ? secretCall : null,
+                          tradeRpc,
                           blueprintRpc: atomicBlueprints ? secretCall : null,
                           playerRpc: (token, fn, body) => call(token, fn, body, true),
                           vehicleBlast: (...args) => vehicles.blast(...args), changeTire: (...args) => vehicles.changeTire(...args), repairFromKit: (c, id) => vehicles.repairFromKit(c, id), servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
