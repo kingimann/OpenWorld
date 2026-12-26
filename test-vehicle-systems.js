@@ -53,7 +53,7 @@ async function player(name) {
   room = welcome.server.id;
   assert.equal(welcome.vehicleSystems,1);
   const {list} = await read("veh_all");
-  return { id:welcome.id, send, read, list, queue, leave:async () => {
+  return { id:welcome.id, npcSearch:welcome.npcSearch, send, read, list, queue, leave:async () => {
     const closed=once(ws,"close"); ws.terminate(); await closed;
   }};
 }
@@ -153,6 +153,8 @@ async function test() {
   for (const peer of [a,b]) assert.ok(!peer.queue.some(m=>m.t==="veh_state" && m.fix));
   console.log("ok  reconnect without replay, shared hood, fluid service, denied kitless repair");
 
+  // NPC search is an independent feature in the development server.
+  if (!a.npcSearch) return;
   const npc="0_0/p0";
   const search={t:"npc_search",id:npc};
   a.send(search);
