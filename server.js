@@ -31,6 +31,7 @@ import { handleAuthRoutes } from "./auth.js";
 import { handleSteamRoutes } from "./steamauth.js";
 import { openWorldIdentity } from "./eac-openworld.js";
 import { createProtection, ownsLinkedPlaytest } from "./eac.js";
+import { delegatedTrades } from "./apparel-rpc.js";
 import { createPlay } from "./play.js";
 import { createQuests } from "./quests.js";
 import { recordPlay, createHub, supabaseRpc, delegatedRpc } from "./hub.js";
@@ -471,10 +472,17 @@ const ac = createAntiCheat({ byUser, send, correct: c => send(c.ws, { t:"spawn",
 const atomicBlueprints = process.env.ATOMIC_BLUEPRINTS === "1" && !HOSTING;
 if (atomicBlueprints && (!SUPABASE_URL || !SUPABASE_SECRET))
   throw new Error("ATOMIC_BLUEPRINTS requires SUPABASE_URL and SUPABASE_SECRET on the main service");
-const atomicTrades = process.env.ATOMIC_TRADES === "1";
-if(atomicTrades && (!SUPABASE_URL || !SUPABASE_SECRET))throw new Error("ATOMIC_TRADES requires the database service configuration");
+const tradeMode = process.env.ATOMIC_TRADES;
+if (tradeMode === "1" && (!SUPABASE_URL || !SUPABASE_SECRET))
+  throw new Error("ATOMIC_TRADES requires the database service configuration");
+const useGateway = tradeMode === "delegated" && !HOSTING;
+let gatewayTrade;
+const tradeRpc = useGateway
+  ? (...args) => gatewayTrade(...args)
+  : tradeMode === "1" ? secretCall : null;
+const atomicTrades = !!tradeRpc;
 const play = createPlay({
-                          tradeRpc: atomicTrades ? secretCall : null,
+                          tradeRpc,
                           blueprintRpc: atomicBlueprints ? secretCall : null,
                           playerRpc: (token, fn, body) => call(token, fn, body, true),
                           vehicleBlast: (...args) => vehicles.blast(...args), changeTire: (...args) => vehicles.changeTire(...args), repairFromKit: (c, id) => vehicles.repairFromKit(c, id), servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
@@ -1985,15 +1993,27 @@ process.on("SIGINT", () => shutdown());
 // port and report it privately to the parent, which owns this process.
 const localLab = process.send && process.argv.includes("--local-room");
 if (localLab) process.once("disconnect", () => process.exit(0));
-server.listen(localLab ? { port: 0, host: "127.0.0.1" } : PORT, () => {
-  if (localLab) {
-    process.send({ t: "listening", port: server.address().port });
-    return;
-  }
-  console.log(`Listening on ${PORT}${ALLOW_GUESTS ? " (guests allowed)" : ""}${community.hosting ? " (player-hosted)" : ""}`);
-  community.start();
-  if (admin && !ADMIN_PORT) dashboardHello(PORT);
-});
+// Keep the standalone CommonJS entry synchronous. Open the listener only after verification.
+if (useGateway) {
+  delegatedTrades(SUPABASE_URL, SUPABASE_KEY, process.env.COMMUNITY_GATE).then(rpc => {
+    gatewayTrade = rpc;
+    startListener();
+  }).catch(() => {
+    console.error("Cannot verify delegated clothing trades. Check the migration and server gateway.");
+    process.exit(1);
+  });
+} else startListener();
+function startListener() {
+  server.listen(localLab ? { port: 0, host: "127.0.0.1" } : PORT, () => {
+    if (localLab) {
+      process.send({ t: "listening", port: server.address().port });
+      return;
+    }
+    console.log(`Listening on ${PORT}${ALLOW_GUESTS ? " (guests allowed)" : ""}${community.hosting ? " (player-hosted)" : ""}`);
+    community.start();
+    if (admin && !ADMIN_PORT) dashboardHello(PORT);
+  });
+}
 // ADMIN_PORT: the dashboard on its own port, by default only on this machine (open it through an SSH tunnel).
 if (admin && ADMIN_PORT) {
   const host = process.env.ADMIN_HOST || "127.0.0.1";

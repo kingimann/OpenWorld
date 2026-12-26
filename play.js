@@ -1575,10 +1575,10 @@ export function createPlay(ctx) {
     for(const [p] of pairs)p.blueprintBusy=p.tradeBusy=true;
     const task=Promise.resolve().then(async()=>{
       let result;
-      try{result=await ctx.tradeRpc("commit_apparel",full);}catch{}
+      try{result=await ctx.tradeRpc("commit_apparel",full,a.token);}catch{}
       if(result!=="committed" && result!=="refused"){
         // A durable refusal also prevents a late request from committing.
-        try{result=await ctx.tradeRpc("commit_apparel",{...args,p_cancel:true});}catch{}
+        try{result=await ctx.tradeRpc("commit_apparel",{...args,p_cancel:true},a.token);}catch{}
       }
       if(result==="committed"){finish(op,states);return true;}
       // A conflict or ambiguous commit must reload before any further writer.
