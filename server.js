@@ -475,8 +475,10 @@ if (atomicBlueprints && (!SUPABASE_URL || !SUPABASE_SECRET))
 const tradeMode = process.env.ATOMIC_TRADES;
 if (tradeMode === "1" && (!SUPABASE_URL || !SUPABASE_SECRET))
   throw new Error("ATOMIC_TRADES requires the database service configuration");
-const tradeRpc = tradeMode === "delegated" && !HOSTING
-  ? await delegatedTrades(SUPABASE_URL, SUPABASE_KEY, process.env.COMMUNITY_GATE)
+const useGateway = tradeMode === "delegated" && !HOSTING;
+let gatewayTrade;
+const tradeRpc = useGateway
+  ? (...args) => gatewayTrade(...args)
   : tradeMode === "1" ? secretCall : null;
 const atomicTrades = !!tradeRpc;
 const play = createPlay({
@@ -1991,15 +1993,27 @@ process.on("SIGINT", () => shutdown());
 // port and report it privately to the parent, which owns this process.
 const localLab = process.send && process.argv.includes("--local-room");
 if (localLab) process.once("disconnect", () => process.exit(0));
-server.listen(localLab ? { port: 0, host: "127.0.0.1" } : PORT, () => {
-  if (localLab) {
-    process.send({ t: "listening", port: server.address().port });
-    return;
-  }
-  console.log(`Listening on ${PORT}${ALLOW_GUESTS ? " (guests allowed)" : ""}${community.hosting ? " (player-hosted)" : ""}`);
-  community.start();
-  if (admin && !ADMIN_PORT) dashboardHello(PORT);
-});
+// Keep the standalone CommonJS entry synchronous. Open the listener only after verification.
+if (useGateway) {
+  delegatedTrades(SUPABASE_URL, SUPABASE_KEY, process.env.COMMUNITY_GATE).then(rpc => {
+    gatewayTrade = rpc;
+    startListener();
+  }).catch(() => {
+    console.error("Cannot verify delegated clothing trades. Check the migration and server gateway.");
+    process.exit(1);
+  });
+} else startListener();
+function startListener() {
+  server.listen(localLab ? { port: 0, host: "127.0.0.1" } : PORT, () => {
+    if (localLab) {
+      process.send({ t: "listening", port: server.address().port });
+      return;
+    }
+    console.log(`Listening on ${PORT}${ALLOW_GUESTS ? " (guests allowed)" : ""}${community.hosting ? " (player-hosted)" : ""}`);
+    community.start();
+    if (admin && !ADMIN_PORT) dashboardHello(PORT);
+  });
+}
 // ADMIN_PORT: the dashboard on its own port, by default only on this machine (open it through an SSH tunnel).
 if (admin && ADMIN_PORT) {
   const host = process.env.ADMIN_HOST || "127.0.0.1";
