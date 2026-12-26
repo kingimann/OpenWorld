@@ -39,7 +39,7 @@ async function start(port, env) {
   return proc;
 }
 const PORT = 21000 + Math.floor(Math.random() * 1000);
-await start(PORT, { COMMUNITY_ALLOW_LOCAL: "1", MATCH_SIZE: "3" });
+await start(PORT, { STARTER_ITEMS: "3=3", COMMUNITY_ALLOW_LOCAL: "1", MATCH_SIZE: "3" });
 
 function client(first, port = PORT) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);

@@ -35,21 +35,23 @@ function client(first, port) {
   const none = async (pred, ms = 500) => { try { await next(pred, ms); return false; } catch { return true; } };
   return { ws, next, none, say: (m) => ws.send(JSON.stringify(m)) };
 }
-const guest = (name, port) => client({ t: "hello", token: "guest:" + name, v: 2 }, port);
+const guest = (name, port) => client({ t: "hello", token: "guest:" + name, v: 2, gunParts: 1, itemCamo: 1 }, port);
 
 // ---- Servers made in game ----
 const MAIN = 26000 + Math.floor(Math.random() * 1000);
 await start(MAIN, { COMMUNITY_ALLOW_LOCAL: "1" });
 const ann = guest("Ann", MAIN), ben = guest("Ben", MAIN);
 await ann.next((m) => m.t === "lobby"); await ben.next((m) => m.t === "lobby");
-ann.say({ t: "create", name: "Ann's dump", access: "public", drops: "destroy" });
+ann.say({ t: "create", name: "Ann's dump", access: "public", map: "flat", drops: "destroy" });
 const aw = await ann.next((m) => m.t === "welcome");
 assert(aw.server.drops === "destroy" && aw.server.dropMinutes === 30, "the create dialog's choice is kept and shown in the server info");
 const world = await ann.next((m) => m.t === "world");
 assert(world.drops === "destroy", "the world message says what happens to dropped items");
 ben.say({ t: "join", server: aw.server.id });
 await ben.next((m) => m.t === "welcome");
-await ben.next((m) => m.t === "world");
+const second = await ben.next((m) => m.t === "world");
+assert(!world.seed && !second.seed && !world.items.length && !second.items.length, "a fresh flat room has no starter piles for either player");
+assert(await ann.none(m => m.t === "item"), "no delayed attachment ring on first arrival");
 const at = aw.spawn || { x: 0, y: 0, z: 0 };
 ann.say({ t: "drop", ref: 5, id: 4, a: 1, x: at.x, y: at.y, z: at.z });
 const gone = await ann.next((m) => m.t === "item_destroyed");
