@@ -43,7 +43,7 @@ import { createNpcs } from "./npc.js";
 import { createBlueprintStore } from "./blueprint-store.js";
 import { createShop } from "./shop.js";
 import { createGrenades } from "./grenades.js";
-import { CASH, CASH_STACK, WEAPONS, isKit, isSupply, isPocketItem, isItem, isTracked, isApparel, FIRST_SHOE, FIRST_HAT, APPAREL_END, TRACKED_ITEMS, GUN_PARTS } from "./weapon-table.js";
+import { CASH, CASH_STACK, WEAPONS, needsGearSupport, isKit, isSupply, isPocketItem, isItem, isTracked, isApparel, FIRST_SHOE, FIRST_HAT, APPAREL_END, TRACKED_ITEMS, GUN_PARTS } from "./weapon-table.js";
 import { fireDamage, fireSnapshot, resetFire } from "./fire.js";
 import { sendFirePatches } from "./fx.js";
 import { createNeeds } from "./needs.js";
@@ -61,7 +61,7 @@ const MAGAZINES = new Map([
   [57,32],[58,10],[59,30],[60,8],[61,24],[62,5],[63,7],[64,8]
 ]);
 const AMMO_ID = new Map(WEAPONS.map(w => [w.legacy,w.ammo]));
-const conditionedItem = id => [7,8,10,40].includes(id) || AMMO_ID.has(id);
+const conditionedItem = id => [7,8,10,40,65,92].includes(id) || AMMO_ID.has(id);
 const AFK_MS = (Number(process.env.AFK_MINUTES) || 20) * 60_000;
 const SAVE_MS = 3 * 60_000;
 const MAX_ITEMS = 300;            // items lying around in one server
@@ -111,9 +111,10 @@ function cleanItem(raw, depth = 0) {
   if (paintable(id) && Number.isInteger(raw.camo) && raw.camo > 0 && raw.camo <= 3) item.camo = raw.camo;
   if (isPocketItem(id) || isApparel(id)) { item.a = 1; return item; }
   if (isKit(id)) item.a = 1;
+  if (id === 577) item.a = Math.min(12,item.a);
   // Match InventoryModel.HasCondition for online items, including bag contents.
   // Older games omit wear. Conditioned tools and weapons never stack.
-  if (id === 7 || id === 8 || id === 10 || id === 40 || (id >= 21 && id <= 27) || (id >= 53 && id <= 64) || (id >= 83 && id <= 85)) {
+  if (conditionedItem(id)) {
     item.a = 1;
     if (Number.isInteger(raw.wear) && raw.wear > 0) item.wear = Math.min(raw.wear, 10000);
   }
@@ -136,6 +137,7 @@ const STARTER_BAG = new Map([[2, 4], [1, 1], [6, 2]]);
 const starterLeft = (w, item) => (w.seedItems?.get(item.id) ?? 0) >= item.a &&
   (item.inner || []).every((i) => (STARTER_BAG.get(i.id) ?? 0) >= i.a);
 
+import { randomUUID } from "node:crypto";
 export function createPlay(ctx) {
   const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME, ac, skyOf } = ctx;
   const mutes = new Map();      // user -> until
@@ -150,7 +152,7 @@ export function createPlay(ctx) {
   ac.useCash?.({ get: (c) => (Number.isInteger(c.coins) ? c.coins : null), add: (c, n) => shop.addCash(c, n) });
   const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE,
                             weaponHit: (c, m, metres, what, target) => weapons.check(c, m, metres, what, target) });   // weapon hits on NPCs (weapons.js)
-  const weapons = createWeapons({ send, broadcast, ac, here, touch });   // drawn weapons, shots and weapon hits (weapons.js)
+  const weapons = createWeapons({ send, broadcast, ac, here, touch, walls:w=>store()?.list?.(w,"build")??[] });   // drawn weapons, shots and weapon hits (weapons.js)
   const wildlife = createWildlife({ servers, send, broadcast, ac, here, downed, touch, spawnItem });   // animals, their loot (wildlife.js)
   const camp = createCamp({ servers, send, broadcast, ac, here, touch, rank });   // campfires and cooking (camp.js)
   const needs = createNeeds({ send, ac, here, serverDamage, fire: c => fireDamage(servers.get(c.room), c, store()) });   // hunger, thirst and food (needs.js)
@@ -345,7 +347,9 @@ export function createPlay(ctx) {
     return items;
   }
 
+  const hasGear = item => needsGearSupport(item.id) || item.inner?.some(child=>needsGearSupport(child.id));
   function exchangeGrid(client, before, after, action) {
+    if(client.fieldGear===false && (before.some(hasGear) || after.some(hasGear)))return false;
     const delta = new Map();
     function count(list, sign) {
       for (const item of list) {
@@ -449,6 +453,7 @@ export function createPlay(ctx) {
 
   // ---------------- Chat ----------------
 
+  let chatSerial=0;
   function chat(client, m) {
     const msg = filtered(text(m.text, 200));
     if (!msg) return;
@@ -461,7 +466,15 @@ export function createPlay(ctx) {
     client.chatTokens -= 1;
     touch(client);
     const ch = ["server", "lobby", "party", "whisper"].includes(m.ch) ? m.ch : client.room ? "server" : "lobby";
-    const out = { t: "chat", ch, from: client.user, id: client.id, name: client.name, role: client.role, text: msg, at: now };
+    const out = { t: "chat", ch, from: client.user, id: client.id, name: client.name, role: client.role,
+        text: msg, at: now, clan: client.clan || "", mid: now.toString(36)+"-"+(++chatSerial).toString(36) };
+    // References only resolve against lines already delivered to this recipient.
+    // They carry neither quoted text nor an address that can redirect a message.
+    if(typeof m.reply==="string" && /^[a-z0-9]{1,12}-[a-z0-9]{1,10}$/.test(m.reply)){
+      out.reply=m.reply;
+      if(Number.isInteger(m.reaction)&&m.reaction>=1&&m.reaction<=4)
+        out.text=["","Like","Thanks","On my way","Nice!"][out.reaction=m.reaction];
+    }
     if (ch === "server") {
       const world = servers.get(client.room);
       if (!world) return notice(client.user, "Join a server to chat there.");
@@ -478,7 +491,7 @@ export function createPlay(ctx) {
       const party = parties.get(partyOf.get(client.user));
       if (!party) return notice(client.user, "You are not in a party.");
       const wire = JSON.stringify(out);
-      for (const user of party.members.keys()) { const c = byUser.get(user); if (c?.authed) sendText(c, wire); }
+      for (const user of party.members.keys()) { const c = byUser.get(user); if (c?.authed && !blocks(client,c)) sendText(c, wire); }
     } else {
       const target = typeof m.to === "string" ? byUser.get(m.to) : null;
       if (!target?.authed) return notice(client.user, "That player is not online.");
@@ -576,7 +589,7 @@ export function createPlay(ctx) {
     const [world] = here(client);
     const id = odhash.itemId(m);
     if (!world?.creative || !client.survival || !client.state || m.room !== world.id ||
-        !isItem(id) || (id >= 80 && id <= 82) || id === CASH || client.hp <= 0 || client.blueprintBusy) return;
+        !isItem(id) || (client.fieldGear===false && needsGearSupport(id)) || (id >= 80 && id <= 82) || id === CASH || client.hp <= 0 || client.blueprintBusy) return;
     const now = Date.now();
     if (now < (client.nextCreative || 0)) return notice(client.user, "Please wait before requesting another item.");
     client.nextCreative = now + 100;
@@ -602,7 +615,7 @@ export function createPlay(ctx) {
     if (client.giveTokens < 1) return notice(client.user, "Slow down a little.");
     client.giveTokens -= 1;
     const id = odhash.itemId({ id: m.id, h: m.h });
-    if (!id) return notice(client.user, "That item can't be given.");
+    if (!id || (target.fieldGear===false && needsGearSupport(id))) return notice(client.user, "That item can't be given.");
     const a = int(m.a, 1, id === CASH ? CASH_STACK : 99, 1);   // cash: dollars, straight into the purse (the game skips "given" cash and follows the wallet)
     const h = odhash.wireOf(id);
     ac.gained(target, id, a);
@@ -841,7 +854,7 @@ export function createPlay(ctx) {
     if (!world) return;
     if (client.blueprintBusy) return send(client.ws, { t: "take_denied", n: String(m.n || "") });
     const item = w.items.get(String(m.n || ""));
-    if (!item || (client.state && !ac.reach(client, "grabbing an item", dist(item, client.state), 5))) return send(client.ws, { t: "take_denied", n: String(m.n || "") });
+    if (!item || (client.fieldGear===false && hasGear(item)) || (client.state && !ac.reach(client, "grabbing an item", dist(item, client.state), 5))) return send(client.ws, { t: "take_denied", n: String(m.n || "") });
     const left = int(m.left, 0, item.id === CASH ? CASH_STACK - 1 : 98, 0);   // part of a stack can stay on the ground
     if (left > 0 && left < item.a) {
       ac.gained(client, item.id, item.a - left);
@@ -1063,6 +1076,12 @@ export function createPlay(ctx) {
       if (!current()) return false;
       saved = reply?.data;
       if (reply?.error || (saved !== null && !validPlayerSave(saved))) return loadFailed(client);
+      if(client.fieldGear===false && Object.keys(packCounts(saved)).some(id=>needsGearSupport(+id))){
+        client.playerLoad="failed";
+        send(client.ws,{t:"error",update:true,msg:"Update OpenWorld to load your saved equipment. Your pack is safe."});
+        client.ws.close?.(4002,"Update required");
+        return false;
+      }
       if (saved) {
         // The ledger accepts chunks below 1000. A stackable ammo type can
         // legitimately fill several thousand rounds across carried grids.
@@ -1074,7 +1093,7 @@ export function createPlay(ctx) {
       client.initialKitPending = saved?.ids == null && saved?.hi == null;
     }
     if (!current()) return false;
-    if (ctx.blueprintRpc && !guest) client.blueprintBase = structuredClone(saved ?? {});
+    if ((ctx.blueprintRpc || ctx.tradeRpc) && !guest) client.blueprintBase = structuredClone(saved ?? {});
     client.save = saved ? { ...saved } : {}; // purse and supply changes may precede the first pack update
     client.saveDirty = false;
     shop.signedIn(client, saved);
@@ -1093,7 +1112,8 @@ export function createPlay(ctx) {
   // A disconnect can race the client acknowledgement. Keep server-owned
   // quantities in both save formats, even if an older game omits these supplies.
   // These tracked items have no wear. Preserve all other itemWear positions.
-  function stampSupplies(client, data) {
+  function stampSupplies(client, data, give=0, receive=0) {
+    const count=id=>ac.supplyCount(client,id)+(id===receive?1:0)-(id===give?1:0);
     if (!data || typeof data !== "object" || Array.isArray(data)) return;
     const hashed = !!odhash.current() && Array.isArray(data.hi) && data.hi.length > 0;
     const ids = hashed ? data.hi.map(odhash.savedItem) : Array.isArray(data.ids) ? data.ids : [];
@@ -1104,12 +1124,12 @@ export function createPlay(ctx) {
     const supplies = [...TRACKED_ITEMS];
     if(client.save?.apparel === true) data.apparel = true;
     for(let id=FIRST_SHOE;id<APPAREL_END;id++)
-      if(ac.supplyCount(client,id)>0) supplies.push(id);
+      if(count(id)>0) supplies.push(id);
     if(worn.some(isApparel)){
-      data.worn = worn.filter(id => !isApparel(id) || ac.supplyCount(client,id)>0);
+      data.worn = worn.filter(id => !isApparel(id) || count(id)>0);
       if(hasHW) data.hw=data.worn.map(id => odhash.wireOf(id));
     }
-    const counts = supplies.map(id => ac.supplyCount(client,id) - (isApparel(id) && data.worn?.includes(id) ? 1 : 0));
+    const counts = supplies.map(id => count(id) - (isApparel(id) && data.worn?.includes(id) ? 1 : 0));
     if (!counts.some(Boolean) && !ids.some(isTracked)) return;
     const next = [], amounts = [], hashes = [];
     ids.forEach((id, i) => {
@@ -1227,6 +1247,7 @@ export function createPlay(ctx) {
     if (!canSave(client) || client.replaced || client.blueprintBusy || client.draft || client.draftJoining ||
         !client.user || (byUser.has(client.user) && byUser.get(client.user) !== client)) return false;
     const old = cargoInventory(client.save,before), next = cargoInventory(data,after);
+    if(client.fieldGear===false && old && next && [65,92,577].some(id=>old.stored[id] || next.stored[id] || next.counts[id]))return false;
     if (!old || !next || old.tools.length !== next.tools.length ||
         old.tools.some((tool,i) => tool !== next.tools[i])) return false;
     const delta = new Map();
@@ -1287,6 +1308,8 @@ export function createPlay(ctx) {
     needs.stamp(client, m.data);   // hunger and thirst no higher than the server allows (needs.js)
     // Only the database can advance this fence. Also preserve it on servers
     // that have the migration but haven't enabled new purchases yet.
+    delete m.data._tradeCommit;
+    if(client.save?._tradeCommit)m.data._tradeCommit=client.save._tradeCommit;
     delete m.data._houseCommit;
     if (client.save?._houseCommit) m.data._houseCommit = client.save._houseCommit;
     client.save = m.data;
@@ -1329,7 +1352,7 @@ export function createPlay(ctx) {
     for (const [key, n] of Object.entries(packCounts(data))) {
       const id = +key;
       if (n > 16384) return false;
-      if ([7, 8, 10, 40].includes(id) || (id >= 21 && id <= 27) || (id >= 53 && id <= 64) || (id >= 83 && id <= 85)) conditioned += n;
+      if (conditionedItem(id)) conditioned += n;
     }
     if (conditioned > 199) return false;
     return true;
@@ -1347,7 +1370,7 @@ export function createPlay(ctx) {
       client.saveDirty = true;
       return false;
     }
-    if (ctx.blueprintRpc) client.blueprintBase = state;
+    if (ctx.blueprintRpc || ctx.tradeRpc) client.blueprintBase = state;
     return true;
   }
 
@@ -1517,6 +1540,61 @@ export function createPlay(ctx) {
       if(peer!==c)send(peer.ws,{t:"wear_closed",seq:o.seq});
     }
   }
+  // Both save queues share this operation, including disconnect saves.
+  // Project the agreed transfer without granting either item before commit.
+  function commitWear(o){
+    const {a,b,first,second,seq}=o;
+    const pairs=[[a,first,second],[b,second,first]];
+    const reject=msg=>{ for(const [p] of pairs)send(p.ws,{t:"wear_closed",seq,msg}); };
+    function finish(op,states){
+      for(const [p,give,receive] of pairs){
+        ac.gained(p,give,-1);ac.gained(p,receive,1);
+        if(p.save){
+          if(op){p.save._tradeCommit=op;p.blueprintBase=states.get(p);}
+          stampSupplies(p,p.save);
+          p.saveDirty=true;
+        }
+      }
+      for(const [p,id,want] of pairs)send(p.ws,{t:"wear_done",seq,id,want});
+    }
+    if(a.survival && b.survival || !ctx.tradeRpc)return finish();
+    if(pairs.some(([p])=>!canSave(p)||!p.save||!p.blueprintBase||playerWrites.has(p.user)||p.draft||p.draftJoining))
+      return reject("Wait for your inventory to finish saving and try again.");
+    const op=randomUUID(), states=new Map();
+    for(const [p,give,receive] of pairs){
+      const next=structuredClone(p.save);
+      stampSupplies(p,next,give,receive);
+      needs.stamp(p,next);
+      shop.stamp(p,next);
+      next._tradeCommit=op;
+      if(!validPlayerSave(next)||JSON.stringify(next).length>12000)return reject("Make room in both packs first.");
+      states.set(p,next);
+    }
+    const args={p_op:op,p_a:a.user,p_b:b.user};
+    const full={...args,p_before_a:a.blueprintBase,p_before_b:b.blueprintBase,p_after_a:states.get(a),p_after_b:states.get(b)};
+    for(const [p] of pairs)p.blueprintBusy=p.tradeBusy=true;
+    const task=Promise.resolve().then(async()=>{
+      let result;
+      try{result=await ctx.tradeRpc("commit_apparel",full);}catch{}
+      if(result!=="committed" && result!=="refused"){
+        // A durable refusal also prevents a late request from committing.
+        try{result=await ctx.tradeRpc("commit_apparel",{...args,p_cancel:true});}catch{}
+      }
+      if(result==="committed"){finish(op,states);return true;}
+      // A conflict or ambiguous commit must reload before any further writer.
+      for(const [p] of pairs)p.playerLoad="failed";
+      reject("Trade needs a fresh inventory. Reconnect to check your items.");
+      for(const [p] of pairs)p.ws.close?.(4003,"Reload inventory");
+      return false;
+    }).finally(()=>{
+      for(const [p] of pairs){
+        p.blueprintBusy=p.tradeBusy=false;
+        if(playerWrites.get(p.user)===task)playerWrites.delete(p.user);
+      }
+    });
+    for(const [p] of pairs)playerWrites.set(p.user,task);
+  }
+
   function apparelTrade(c,m){
     const now=Date.now();
     const fail=msg=>send(c.ws,{t:"wear_closed",seq:m.seq||0,msg});
@@ -1545,13 +1623,7 @@ export function createPlay(ctx) {
         o.second=m.id;o.until=now+30000;
       }else if(m.action==="accept" && c===a && second && m.id===first && m.want===second){
         a.wearDeal=b.wearDeal=null;
-        for(const [peer,give,receive] of [[a,first,second],[b,second,first]]){
-          ac.gained(peer,give,-1);ac.gained(peer,receive,1);
-          if(peer.save)stampSupplies(peer,peer.save);
-        }
-        send(a.ws,{t:"wear_done",seq:o.seq,id:first,want:second});
-        send(b.ws,{t:"wear_done",seq:o.seq,id:second,want:first});
-        return;
+        return commitWear(o);
       }else return fail("Check the item offered.");
     }
     for(const peer of [o.a,o.b]){

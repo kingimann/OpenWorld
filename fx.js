@@ -24,10 +24,10 @@ import { allows } from "./perms.js";   // who may build, edit and shape here (se
 const env = (name, fallback) => Number(process.env[name]) || fallback;
 export const FX_LIMITS = {
   batch: 32, name: 32, reach: env("FX_REACH", 60),
-  server: { Light: env("FX_LIGHTS_PER_SERVER", 64), Emitter: env("FX_EMITTERS_PER_SERVER", 48), Empty: env("FX_EMPTIES_PER_SERVER", 200), Range: 64, Road: 128, Roadside: 512, Shelving: 512, Workshop: 256, Nature: 768, Water: 32, Blaze: 32 },
-  player: { Light: env("FX_LIGHTS_PER_PLAYER", 24), Emitter: env("FX_EMITTERS_PER_PLAYER", 16), Empty: env("FX_EMPTIES_PER_PLAYER", 80), Range: 24, Road: 48, Roadside: 160, Shelving: 160, Workshop: 96, Nature: 256, Water: 12, Blaze: 12 },
+  server: { Light: env("FX_LIGHTS_PER_SERVER", 64), Emitter: env("FX_EMITTERS_PER_SERVER", 48), Empty: env("FX_EMPTIES_PER_SERVER", 200), Range: 64, Road: 128, Roadside: 512, Shelving: 512, Workshop: 256, Wildlife: 96, Nature: 768, Water: 32, Blaze: 32 },
+  player: { Light: env("FX_LIGHTS_PER_PLAYER", 24), Emitter: env("FX_EMITTERS_PER_PLAYER", 16), Empty: env("FX_EMPTIES_PER_PLAYER", 80), Range: 24, Road: 48, Roadside: 160, Shelving: 160, Workshop: 96, Wildlife: 32, Nature: 256, Water: 12, Blaze: 12 },
 };
-export const FX_KINDS = ["Light", "Emitter", "Empty", "Range", "Road", "Roadside", "Shelving", "Workshop", "Nature", "Water", "Blaze"];
+export const FX_KINDS = ["Light", "Emitter", "Empty", "Range", "Road", "Roadside", "Shelving", "Workshop", "Wildlife", "Nature", "Water", "Blaze"];
 const LIGHT_TYPES = ["Point", "Spot", "Area"];
 const LIGHT_WHEN = ["Always", "Night", "Day"];
 const SHAPES = ["Point", "Sphere", "Box", "Cone", "Ring"];
@@ -90,6 +90,7 @@ export function checkSettings(kind, raw) {
       spread: d.damage === true && d.spread === true, spreadRate: num(d.spreadRate, .25, 2, 1)
     });
     if (kind === "Roadside") Object.assign(s,{variant:index(d.variant,0,8),light:bool(d.light,true)});
+    if (kind === "Wildlife") Object.assign(s,{variant:index(d.variant,0,4),look:index(d.look,0,59)});
     // Workshop scenery owns no inventory. Variant IDs follow WorkshopKit.Names.
     if (kind === "Workshop") Object.assign(s, {
       variant: index(d.variant, 0, 216), finish: index(d.finish, 0, 5)

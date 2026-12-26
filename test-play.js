@@ -191,6 +191,11 @@ assert(heard.ch === "server" && heard.name === "Cal" && heard.text === "hello ba
 ann.say({ t: "chat", ch: "whisper", to: eve.lobby.user, text: "psst" });
 const w = await eve.next((m) => m.t === "chat" && m.ch === "whisper");
 assert(w.text === "psst" && w.name === "Ann", "whispers reach players in other servers");
+eve.say({t:"chat",ch:"whisper",to:ann.lobby.user,text:"thanks",reply:w.mid,reaction:2,clan:"FAKE"});
+const reaction=await ann.next(m=>m.t==="chat"&&m.reply===w.mid);
+assert(reaction.text==="Thanks" && reaction.reaction===2 && reaction.clan!== "FAKE" && reaction.mid!==w.mid,"reactions reference the original DM and use server profile");
+cal.say({t:"chat",text:"ok",reply:heard.mid});
+assert((await eve.next(m=>m.t==="chat"&&m.text==="ok")).reply===heard.mid,"replies carry a message reference");
 for (let i = 0; i < 6; i++) dee.say({ t: "chat", text: "spam " + i });
 const slow = await dee.next((m) => m.t === "notice" && /too fast/.test(m.msg));
 assert(slow, "the sixth quick message is refused");

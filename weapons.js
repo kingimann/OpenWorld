@@ -25,6 +25,7 @@
 // "weapon", and firing rounds the ledger doesn't have as "items". The numbers
 // live in weapon-table.js (same as Assets/Studio/Weapons/StudioWeapons.cs).
 import * as odhash from "./odhash.js";
+import { rewind, crossesWall } from "./motion-stream.js";
 import { GUN_PARTS, WEAPONS, K_MELEE, K_SHOT, weaponById, falloff } from "./weapon-table.js";
 
 export { K_MELEE, K_SHOT, falloff };
@@ -73,7 +74,7 @@ function snapshot(c, now) {
   return note;
 }
 
-export function createWeapons({ send, broadcast, ac, here, touch }) {
+export function createWeapons({ send, broadcast, ac, here, touch, walls }) {
   const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
   const round = (v) => Math.round(v * 1000) / 1000;
 
@@ -146,7 +147,8 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     if (w.ammo && !ac.consume(client, w.ammo, 1, `firing a ${w.name}`)) { client.shot = null; return; }   // no rounds left in the ledger: nothing comes out
     f.at = now;
     f.times.push(now);
-    client.shot = { id: w.id, at: now, left: w.pellets, o, dx, dy, dz };
+    client.shot = { id: w.id, at: now, left: w.pellets, o, dx, dy, dz,
+      chest:client.vehicle ? null : {x:at.x,y:at.y+((at.f&2)?0.85:1.35),z:at.z} };
     touch(client);
     const seed = Number.isInteger(m.seed) && m.seed > 0 && m.seed < 2147483647 ? m.seed : 0;
     const cone = seed ? Math.max(0, num(m.cone, 24)) : 0;
@@ -184,10 +186,18 @@ export function createWeapons({ send, broadcast, ac, here, touch }) {
     // cosmetic spread. Allow for body height, replication delay and movement.
     // Arrows follow a ballistic path and use the normal range/time checks.
     if (target && w.kind !== "bow") {
-      const p = target.state;
+      const p = rewind(target,s.at-Math.min(200,50+Math.floor((client.rtt||0)/2)));
       if (!p || ![p.x,p.y,p.z].every(Number.isFinite)) return null;
       const x = p.x-s.o.x, y = p.y+0.9-s.o.y, z = p.z-s.o.z;
       const along = Math.max(0,x*s.dx + y*s.dy + z*s.dz);
+      if(walls && along>0){
+        const [room]=here(client);
+        if(room){
+          const panels=walls(room);
+          if(s.chest && crossesWall(panels,s.chest,s.o))return null;
+          if(crossesWall(panels,s.o,{x:p.x,y:s.o.y+along*s.dy,z:p.z}))return null;
+        }
+      }
       const slack = (target.vehicle ? 9 : 4) + along * (w.kind === "shotgun" ? 0.28 : 0.16);
       if (Math.hypot(x-along*s.dx,y-along*s.dy,z-along*s.dz) > slack) return null;
     }

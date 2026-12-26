@@ -174,5 +174,52 @@ const cloud=lateSmoke.ws.find(m=>m.t==="grenade_burst");
 assert.ok(cloud.id===49 && cloud.age>0 && cloud.age<10);
 play.closed(safe);
 assert.equal(safe.grenades.size,0);
-console.log("Grenade checks passed");
+// Two players exchange real hardware-store tools. A released snowball
+// consumes a single unit, stops on impact and never creates an explosion.
+const field=room("field",true), first=player(field,"first"), second=player(field,"second",2);
+const older=player(field,"old",1);
+older.fieldGear=false;
+play.handle(older,{t:"shop_trade",...older.state,n:"0_0/k4",r:1,buy:[65,1]});
+assert.equal(older.ws.at(-1).ok,false);
+assert.equal(older.coins,100);
+field.players.delete(older.id);
+for(const tool of [65,92]){
+  assert.equal(itemId({id:tool,h:wireOf(tool)}),tool);
+  assert.equal(ac.holds(first,tool,1),false);
+  buy(first,tool);
+  first.dropAt=second.takeAt=0;
+  play.handle(first,{t:"drop",id:tool,h:wireOf(tool),a:1,wear:314,...first.state});
+  const found=second.ws.findLast(m=>m.t==="item" && m.item.id===tool)?.item;
+  assert.equal(found?.wear,314,"ground tool condition");
+  field.players.set(older.id,older);
+  play.handle(older,{t:"take",n:found.n});
+  assert.equal(older.ws.at(-1).t,"take_denied");
+  field.players.delete(older.id);
+  play.handle(second,{t:"take",n:found.n});
+  assert.ok(ac.holds(second,tool,1) && !ac.holds(first,tool,1));
+}
+release(first,577,false);
+buy(first,577);
+release(first,577,false,{vx:100});
+assert.equal(ac.supplyCount(first,577),1);
+release(first,577,true);
+assert.equal(ac.supplyCount(first,577),0);
+await new Promise(resolve=>setTimeout(resolve,350));
+assert.equal(second.hp,97);
+assert.equal(field.grenades.size,0);
+assert.equal(second.ws.filter(m=>m.t==="grenade_burst" && m.id===577).length,1);
+for(const mode of ["wall","no-pvp","shield"]){
+  field.placed.clear();
+  if(mode==="wall")field.placed.set("w",{cat:"build",kind:"Wall",ry:90,x:1,y:0,z:0});
+  field.pvp=mode!=="no-pvp";
+  second.shieldUntil=mode==="shield"?Date.now()+5000:0;
+  first.thrownAt=0;
+  buy(first,577);
+  release(first,577,true);
+  await new Promise(resolve=>setTimeout(resolve,350));
+  assert.equal(second.hp,97,mode);
+  assert.equal(field.grenades.size,0);
+}
+play.closed(field);
+console.log("Grenade, snowball and shared field gear checks passed");
 process.exit(0);

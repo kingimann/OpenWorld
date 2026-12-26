@@ -13,7 +13,7 @@ export function savedShelfState(text) {
   return "";
 }
 
-// ID 65 is solo-only. Phones 66-69 and lockpick 70 each use one cell.
+// Phones 66-69 and lockpick 70 each use one cell.
 // InventoryModel.cs footprints and stack limits. The normal cleanItem and
 // ODHash checks still decide which IDs may travel over the network.
 const width = [0,1,1,1,2,1,1,1,1,1,1,2,2,2,2,3,3,1,1,1,1,3,3,3,1,2,4,4,1,2,1,1,1,1,1,2,1,2,2,2,1,1,1,1,2,1,4,4,1,1,2,2,2,2,2,2,2,4,4,4,4,4,4,4,4,0,1,1,1,1,1];
@@ -24,6 +24,9 @@ width.push(2,2,2); height.push(1,1,1); limit.push(1,1,1); // knives
 for (const table of [width, height, limit]) table.push(1,1,1); // grip sleeves
 for (let id = FIRST_SHOE; id < APPAREL_END; id++) { width[id] = height[id] = 2; limit[id] = 1; }
 for (const id of IMPACT_TOOLS) { width[id] = height[id] = 2; limit[id] = 1; }
+width[65]=4; height[65]=1; limit[65]=1;
+width[92]=1; height[92]=2; limit[92]=1;
+width[577]=height[577]=1; limit[577]=12;
 const pockets = [[3,2],[4,2],[4,3],[5,4],[7,6]];
 
 // Check before touching the ledger. Dropping invalid entries, clipping counts

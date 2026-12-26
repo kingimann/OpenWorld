@@ -35,6 +35,8 @@ import { createPlay } from "./play.js";
 import { createQuests } from "./quests.js";
 import { recordPlay, createHub, supabaseRpc, delegatedRpc } from "./hub.js";
 import { createScripts } from "./scripts.js";
+import { createMotionStream,recordPose } from "./motion-stream.js";
+import { createAnimalRoam } from "./animal-roam.js";
 import { createPlaced } from "./placed.js";
 import { createPerms, allows } from "./perms.js";
 import { createWorldEdit } from "./worldedit.js";
@@ -56,7 +58,7 @@ import { createMaterials, checkMaterial, hasImage } from "./materials.js";
 import { createTerrain } from "./terrain.js";
 import { createVoxel } from "./voxel.js";
 import { createHarvest } from "./harvest.js";
-import { replaceablePose, standingState, vaultPose, coverPose } from "./movement.js";
+import { standingState, vaultPose, coverPose } from "./movement.js";
 import { createComponents } from "./components.js";
 import { createMedia } from "./media.js";
 import { createCommunity } from "./community.js";
@@ -189,7 +191,7 @@ const server = http.createServer((req, res) => {
     const ok = eac.mode !== "required" || eac.ready;
     res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok, eac, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, fairPlayRevision: 3, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 217, garageService: 3, natureVariants: 96, sharedHarvest: 1, houseBlueprints: HOUSES.length, vehicleSystems: 1, vehicleFleet: 4, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 4, fieldGear: 1, animalRoam: 1, atomicTrades, motion:motion.metrics(), fairPlayRevision: 4, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 217, garageService: 3, natureVariants: 96, sharedHarvest: 1, houseBlueprints: HOUSES.length, vehicleSystems: 1, vehicleFleet: 4, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -327,18 +329,20 @@ function send(ws, obj) {
 }
 
 // A client that stops reading (stalled connection) would otherwise buffer every
-// movement frame until the ping sweep drops it. Movement is skipped for such a
-// client (the next state replaces it); every other message still goes out.
+// movement frame until the ping sweep drops it. Keep one latest pose per
+// sender and receiver. Discrete actions go out immediately.
 const STATE_BACKLOG = 256 * 1024;
+const motion=createMotionStream(sendText,STATE_BACKLOG);
+setInterval(motion.flush,250).unref();
 
 function broadcast(world, obj, except) {
   if (!world) return;
   const text = JSON.stringify(obj);
-  const state = replaceablePose(obj);
+
   if (TAPPED.has(obj.t) && !world.creative) progress.seen(world, obj);   // XP for what the server accepted (progress.js)
   for (const c of world.players.values()) {
     if (c === except || c.ws.readyState !== c.ws.OPEN) continue;
-    if (state && c.ws.bufferedAmount > STATE_BACKLOG) continue;
+    if (motion.relay(world,c,obj,text)) continue;
     sendText(c.ws, text);
   }
 }
@@ -467,7 +471,10 @@ const ac = createAntiCheat({ byUser, send, correct: c => send(c.ws, { t:"spawn",
 const atomicBlueprints = process.env.ATOMIC_BLUEPRINTS === "1" && !HOSTING;
 if (atomicBlueprints && (!SUPABASE_URL || !SUPABASE_SECRET))
   throw new Error("ATOMIC_BLUEPRINTS requires SUPABASE_URL and SUPABASE_SECRET on the main service");
+const atomicTrades = process.env.ATOMIC_TRADES === "1";
+if(atomicTrades && (!SUPABASE_URL || !SUPABASE_SECRET))throw new Error("ATOMIC_TRADES requires the database service configuration");
 const play = createPlay({
+                          tradeRpc: atomicTrades ? secretCall : null,
                           blueprintRpc: atomicBlueprints ? secretCall : null,
                           playerRpc: (token, fn, body) => call(token, fn, body, true),
                           vehicleBlast: (...args) => vehicles.blast(...args), changeTire: (...args) => vehicles.changeTire(...args), repairFromKit: (c, id) => vehicles.repairFromKit(c, id), servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
@@ -532,6 +539,8 @@ const materials = createMaterials({ servers: editServers, send, broadcast: editB
 const progress = createProgress({ servers, byUser, send, secretCall: SUPABASE_URL && SUPABASE_SECRET ? secretCall : null });
 const voice = createVoice({ servers, byUser, send, notice: (u, msg) => notice(u, msg), isMuted: (u) => play.isMuted(u), ac });   // proximity voice (voice.js)
 const fx = createFX({ serve: play.serve, servers: editServers, send, broadcast: editBroadcast, rank, placed });   // Create mode lights, emitters and empties (fx.js)
+const animals = createAnimalRoam({ servers, placed, send, backlog: STATE_BACKLOG });
+setInterval(animals.tick,100).unref();
 const terrain = createTerrain({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-shaped ground (terrain.js)
 const voxel = createVoxel({ servers, send, broadcast, placed });
 const harvest = createHarvest({ servers, send, ac, placed, voxel });
@@ -623,7 +632,7 @@ function info(world, viewer) {
   return { id: world.id, name: world.name, manageOfficial: managesOfficial(viewer, world),
            ...rules(world), ruleVersion:1,
            settingsRev: world.settingsRev || 0, players: world.players.size, reserved: world.ghosts.size, rejoin: !!viewer && world.ghosts.has(viewer.user), max: world.max, official: world.official,
-           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, creative: !!world.creative, pvp: world.pvp, map: world.map || "city", seed: world.seed || DEFAULT_SEED, friends, friendNames,
+           owner: world.owner || "", ownerName: world.ownerName || "", locked: !!world.secret, listed: world.listed, access: world.access, creative: !!world.creative, studio: !!world.studio, testing: !!world.testing, pvp: world.pvp, map: world.map || "city", seed: world.seed || DEFAULT_SEED, friends, friendNames,
            drops: (world.drops || defaultDrops()).mode, dropMinutes: (world.drops || defaultDrops()).minutes,   // dropped items (drops.js)
            template: world.template || "", templateName: world.templateName || "",
            key: placed.keyOf(world) };   // what subscriptions remember (content.js)
@@ -750,6 +759,7 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
   cancelEntry(client);
   if (!world) return "That server is no longer running.";
   if (client.room === world.id) return null;
+  if (world.studio && (client.guest || !client.studioProtocol)) return "Sign in and update your game to join shared Create Mode.";
   if (world.creative && !client.creativeProtocol) return "Update your game to join a Creative server.";
   if ((world.creative || client.survival) && client.blueprintBusy) return "Wait for your house purchase to finish.";
   if (world.settingsPending) {
@@ -805,7 +815,7 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
   const snapshot = [...world.players.values()].filter((c) => c !== client).map((c) => entity(c))
     .concat([...world.ghosts.values()].map(ghostEntity));
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
-  send(client.ws, { t: "welcome", garageService: 3, phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, vehicleSystems: 1, vehicleFleet: 4, vehicleStorage: 1, vehicleTowing: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
+  send(client.ws, { t: "welcome", fieldGear: client.fieldGear ? 1 : 0, animalRoam: client.fieldGear ? 1 : 0, garageService: 3, phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, vehicleSystems: 1, vehicleFleet: 4, vehicleStorage: 1, vehicleTowing: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, map: world.map || "city", seed: world.seed || DEFAULT_SEED, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
@@ -856,6 +866,7 @@ function leaveServer(client, why, reason = why === null ? "disconnected" : "left
   const world = servers.get(client.room);
   client.room = null;
   if (world && world.players.get(client.id) === client) {
+    motion.leave(client);
     world.players.delete(client.id);
     harvest.leave(client);
     play.left(client, world);
@@ -918,7 +929,32 @@ function settleSeed(world, chosen, force = false) {
   refreshRoom(world);
 }
 
-function createServer(client, m) {
+function createStudio(client, m) {
+  const party = parties.get(partyOf.get(client.user));
+  const reject = msg => send(client.ws, {t:"join_failed", server:"new", msg});
+  if (!client.authed || client.guest || !client.studioProtocol || !client.creativeProtocol)
+    return reject("Sign in with a current game to build together.");
+  if (client.room || party && party.leader !== client.user) return reject("Have your party leader start the session from the menu.");
+  const name = cleanTitle(m.name);
+  if (!name) return reject("Choose a project name of 3 to 32 characters.");
+  for (const w of servers.values())
+    if (w.studio && w.creator === client.user && w.name.toLowerCase() === name.toLowerCase() && w.players.size)
+      return reject("That project is already open. Join the existing session.");
+  return createServer(client, {name, access:"invite", max:8, creative:true, pvp:false, map:"flat"}, true);
+}
+
+function setStudioPhase(client, m) {
+  const w = servers.get(client.room);
+  if (!w?.studio || m.server !== w.id || typeof m.testing !== "boolean" || !w.players.has(client.id)) return;
+  if (w.owner !== client.user) return notice(client.user,"Only the host can switch between building and playtesting.");
+  if (w.testing === m.testing) return;
+  if (Date.now() - (w.phaseAt || 0) < 400) return notice(client.user,"Wait a moment before changing modes again.");
+  w.phaseAt = Date.now();
+  w.testing = m.testing;
+  refreshRoom(w);
+}
+
+function createServer(client, m, studio = false) {
   cancelEntry(client);
   if (!client.authed) return;
   const selected=rules(m);
@@ -938,6 +974,11 @@ function createServer(client, m) {
   const world = newServer({ name, max: int(m.max, 2, ROOM_LIMIT, 8), owner: client.user, ownerName: client.name,
                             password, access: cleanAccess(m), pvp: m.pvp === true, map: cleanMap(m.map), seed: m.seed, drops: cleanDrops(m) });
   world.creative = client.creativeProtocol && m.creative === true;
+  if (studio) {
+    world.studio = true;
+    world.testing = false;
+    world.placedKey = "studio:" + client.user + ":" + name.toLowerCase();
+  }
   Object.assign(world,selected);
   const chosen = cleanSeed(m.seed);
   // Made from a published server template (hub.js): the list shows which one. The owner's game builds it.
@@ -1144,6 +1185,7 @@ async function editOfficial(c, w, m) {
 function serverSettings(client, m) {
   const world = servers.get(client.room);
   if (!world) return;
+  if (world.studio) return notice(client.user,"Shared projects stay invite only.");
   if (world.options) return editOfficial(client, world, m);
   if (m.server !== undefined && m.server !== world.id) return;
   if ((world.owner !== client.user && world.creator !== client.user && rank(client) < 2) || world.official) return;
@@ -1326,7 +1368,12 @@ wss.on("connection", (ws,req) => {
   ws.client = client;
   Object.defineProperty(client,"sourceIP",{value:sourceIP(req,checks)});
   const helloTimer = setTimeout(() => { if (!client.authed) fail(ws, "Sign-in timed out"); }, HELLO_TIMEOUT_MS);
-  ws.on("pong", () => { client.alive = true; });
+  ws.on("pong", data => {
+    client.alive = true;
+    if(client.pingAt && data.toString()===String(client.pingAt)){
+      client.rtt=Math.min(1000,Math.max(0,Date.now()-client.pingAt));client.pingAt=0;
+    }
+  });
 
   ws.on("message", async (data, isBinary) => {
     // The Unity restart handler immediately submits its final pack. Keep only
@@ -1394,6 +1441,7 @@ wss.on("connection", (ws,req) => {
         return ws.close(4002, "Update required");
       }
       client.content = content.compat;
+      client.fieldGear = content.compat === "same" || (Number.isInteger(m.rc) && m.rc >= 603);
       client.cv = m.cv === 1 ? 1 : 0;   // downloads server content before joining (content.js)
       const user = await verify(m.token);
       if (stopping || ws.readyState !== ws.OPEN) return;
@@ -1420,6 +1468,7 @@ wss.on("connection", (ws,req) => {
       client.authed = true;
       client.gunParts = m.gunParts === 1; client.itemCamo = client.gunParts && m.itemCamo === 1;
       client.creativeProtocol = m.creativeVersion === 1;
+      client.studioProtocol = m.studioVersion === 1;
       client.bulk = m.bulk === 1;
       if (client.bulk) send(ws, { t: "bulk_ready", v: 1 });
       byUser.set(user.id, client);
@@ -1481,13 +1530,20 @@ wss.on("connection", (ws,req) => {
           const pose = coverPose(m.cover);
           if (pose) next.cover = pose;
         }
+        // Cosmetic only. No inventory is granted by a pose.
+        if (client.fieldGear && (m.prop===65 || m.prop===92 || m.prop===577) && !client.vehicle &&
+            !(next.f & 64) && client.hp>0 && ac.holds(client,m.prop)) next.prop=m.prop;
         progress.previewMovement(client,next);
         client.state = next;
+        recordPose(client,next);
         broadcast(servers.get(client.room), { t: "s", id: client.id, netId: client.netId, ...client.state }, client);
         break;
       }
       case "respawn": return respawn(client, m);
       case "list": return sendList(client);
+      case "create_studio": return createStudio(client, m);
+      case "animal_blocked": return animals.blocked(client,m);
+      case "studio_phase": return setStudioPhase(client, m);
       case "create": return createServer(client, m);
       case "join": return joinServer(client, m);
       case "quick":
@@ -1892,7 +1948,7 @@ setInterval(() => {
     const client = ws.client;
     if (!client.alive) { client.timedOut = true; ws.terminate(); continue; }
     client.alive = false;
-    ws.ping();
+    client.pingAt=now;ws.ping(String(now));
   }
 }, 25_000);
 

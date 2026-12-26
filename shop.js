@@ -29,7 +29,7 @@
 // in step.
 
 import { readFileSync } from "node:fs";
-import { isItem, FIRST_SHOE, FIRST_HAT, APPAREL_END } from "./weapon-table.js";
+import { isItem, needsGearSupport, FIRST_SHOE, FIRST_HAT, APPAREL_END } from "./weapon-table.js";
 import { isTeller } from "./bank.js";   // bank tellers never run a shop
 
 const CELL = 64;                     // StudioCityGen.Cs
@@ -146,6 +146,7 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     if (buy.size + sell.size === 0) return answer(false, "Nothing to trade.");
     let pay = 0, get = 0;
     for (const [item, n] of buy) {
+      if (client.fieldGear===false && needsGearSupport(item)) return answer(false,"Update the game to buy this item.");
       if (!shop.stock.has(item)) return answer(false, "The shop doesn't sell that.");
       if (n > MOST_OF_ONE) return answer(false, "The shop doesn't have that many.");
       pay += table.prices.get(item).buy * n;

@@ -2,7 +2,7 @@
 // No incoming target, endpoint, fuse or damage is ever used.
 import { isGrenade } from "./weapon-table.js";
 
-const FRAG = 48, SMOKE = 49, CLOUD_MS = 10000;
+const FRAG = 48, SMOKE = 49, SNOW = 577, CLOUD_MS = 10000;
 const RADIUS = .059, BOUNCE = .38, STEP = .02, DRAG = .12;
 const round = x => Math.round(x * 1000) / 1000;
 
@@ -67,6 +67,42 @@ function endpoint(m, floor, walls) {
 export function createGrenades({ servers, send, broadcast, ac, here, damage, touch, unshield, npcBlast, vehicleBlast }) {
   let serial = 0;
 
+  // A snowball stops at the first contact. Advance against live players
+  // on the server clock, using Unity's undamped fixed-step trajectory.
+  function throwSnow(world, owner, ref, spawn, flight, floor, walls) {
+    let p = {x:spawn.x,y:spawn.y,z:spawn.z}, vy=spawn.vy, step=0;
+    const live=world.grenades;
+    function tick(){
+      if (servers.get(world.id)!==world || live.get(ref.n)!==flight) return;
+      const targetStep=Math.min(250, Math.floor((Date.now()-flight.at)/20));
+      while(step<targetStep){
+        step++;
+        vy-=9.81*STEP;
+        const q={x:p.x+spawn.vx*STEP,y:p.y+vy*STEP,z:p.z+spawn.vz*STEP};
+        const blocked=walls.some(w=>crosses(p,q,w,.045));
+        if(!blocked)p=q;
+        let hit;
+        if(!blocked && p.y>floor+.045){
+          for(const c of world.players.values()){
+            if(c===owner || c.user===owner.user || !c.state || c.hp<=0 || c.draft || c.draftJoining || c.vehicle)continue;
+            const dy=p.y-c.state.y;
+            if(dy<0 || dy>(c.state.low?1.2:1.85))continue;
+            if((c.state.x-p.x)**2+(c.state.z-p.z)**2<.38**2){hit=c;break;}
+          }
+          if(!hit && step<250)continue;
+        }
+        live.delete(ref.n);
+        broadcast(world,{t:"grenade_burst",...ref,...p,age:0});
+        if(hit && world.pvp && world.players.get(owner.id)===owner && !owner.draft)
+          damage(world,owner,hit,3,13);
+        return;
+      }
+      flight.timer=setTimeout(tick,20);
+      flight.timer.unref();
+    }
+    tick();
+  }
+
   function explode(world, owner, center) {
     const walls = nearbyWalls(world, center);
     function falloff(at, rise) {
@@ -101,7 +137,7 @@ export function createGrenades({ servers, send, broadcast, ac, here, damage, tou
         Math.hypot(x-s.x, z-s.z) > 2.4 || Math.hypot(x-s.x,y-s.y,z-s.z) > 3.2 ||
         Math.hypot(vx,vy,vz) < .5 || Math.hypot(vx,vy,vz) > 17.5)
       return reply(false, "Invalid release position or speed");
-    if (ac.supplyCount(client, id) < 1) return reply(false, "No grenade in your online pack");
+    if (ac.supplyCount(client, id) < 1) return reply(false, id===SNOW ? "No snowballs in your online pack" : "No grenade in your online pack");
     const walls = nearbyWalls(world, s);
     if (walls.some(w => crosses({ x:s.x, y:s.y+1.3, z:s.z }, m, w)))
       return reply(false, "Find room in front of you");
@@ -111,12 +147,20 @@ export function createGrenades({ servers, send, broadcast, ac, here, damage, tou
     touch(client);
     const n = serial = serial % 2147483647 + 1;
     const ref = { n, r, id, by:client.id, pid:client.netId };
-    const fuse = id === SMOKE ? 1.2 : 1.8;
+    const fuse = id === SNOW ? 5 : id === SMOKE ? 1.2 : 1.8;
     const spawn = { t:"grenade_spawn", ...ref, x,y,z,vx,vy,vz, fuse, age:0 };
-    const center = endpoint(spawn, s.y, walls);
+
     const live = world.grenades ||= new Map();
     const flight = { at:now, packet:spawn };
     live.set(n, flight);
+    if(id===SNOW){
+      reply(true,"");
+      broadcast(world,spawn);
+      unshield(client,world);
+      throwSnow(world,client,ref,spawn,flight,s.y,walls);
+      return;
+    }
+    const center=endpoint(spawn,s.y,walls);
     flight.timer = setTimeout(() => {
       if (servers.get(world.id) !== world || live.get(n) !== flight) return;
       flight.at = Date.now();

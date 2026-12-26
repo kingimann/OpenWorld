@@ -13,14 +13,15 @@ const option = (key, fallback, lo, hi) => {
   const value = Number(process.argv.find(v => v.startsWith("--" + key + "="))?.split("=")[1]);
   return Number.isFinite(value) ? Math.max(lo, Math.min(hi, value)) : fallback;
 };
-const clients = Math.trunc(option("players", 2, 2, 8));
+const clients = Math.trunc(option("players", 2, 2, process.argv.includes("--load")?24:8));
 const delay = Math.trunc(option("delay", 0, 0, 350));
 const skip = Math.trunc(option("skip", 0, 0, 50));
 const width = option("width", 2, .5, 6);
 const depth = option("depth", 2, .5, 6);
 const pause = process.argv.includes("--view") ? 440 : 5;
 const split = process.argv.includes("--split-door");
-const names = ["Avery","Blake","Cleo","Dev","Ellis","Finn","Gia","Harper"];
+const studio = process.argv.includes("--animals") && process.argv.includes("--studio");
+const names = ["Avery","Blake","Cleo","Dev","Ellis","Finn","Gia","Harper",...Array.from({length:16},(_,i)=>"User"+(i+9))];
 const peers = [];
 const start = Date.now();
 let child, room, door, phase = "", failure = "", dropped = 0, stopped = false;
@@ -47,7 +48,7 @@ const auth = http.createServer((req,res) => {
   const name=(req.headers.authorization || "").replace("Bearer lab-","");
   if(!names.includes(name)){res.writeHead(401);res.end();return;}
   const i=names.indexOf(name);
-  const id="00000000-0000-4000-8000-00000000000"+(i+1);
+  const id="00000000-0000-4000-8000-"+String(i+1).padStart(12,"0");
   if(req.url==="/auth/v1/user")return reply({ id,email:name+"@test.invalid",user_metadata:{ username:name } });
   if(req.url.startsWith("/rest/v1/profiles?"))return reply([{username:name,role:"player"}]);
   if(req.url.startsWith("/rest/v1/rpc/"))return reply(null);
@@ -86,10 +87,14 @@ function client(index,url) {
     if(m.t==="s"){
       if((m.f & 4) && m.id===peers[1]?.id)p.jumps++;
       p.seen=m;
+      if(process.argv.includes("--load")){
+        (p.samples??=new Map()).set(m.id,m);
+        p.frames=(p.frames||0)+1;
+      }
       return;
     }
     if(["error","script_error","comp_error","fx_error","server_error","join_error"].includes(m.t))failure=m.msg || m.t;
-    if(["veh_key","veh_garage","item","took","take_denied","fx_put","fx_gone","lobby","welcome","placed_world","script_thing","comp_set","comp_live","spawn","despawn"].includes(m.t))p.events.push(m);
+    if(["shop_result","grenade_spawn","grenade_burst","grenade_result","server_invite","animal_frame","veh_key","veh_garage","item","took","take_denied","fx_put","fx_gone","lobby","welcome","placed_world","script_thing","comp_set","comp_live","spawn","despawn"].includes(m.t))p.events.push(m);
   });
   p.send=async m=>{if(delay)await wait(delay);ws.send(JSON.stringify(m));};
   p.next=async (t,ok=()=>true)=>{
@@ -102,11 +107,16 @@ function client(index,url) {
 async function join(index,url) {
   const p=client(index,url);
   await once(p.ws,"open");
-  await p.send({t:"hello",token:"lab-"+names[index],v:2});
+  await p.send({t:"hello",token:"lab-"+names[index],v:2,rc:603,studioVersion:1,creativeVersion:1});
   await p.next("lobby");
-  await p.send(room?{t:"join",server:room}:{t:"create",name:"Local playtest",access:"private",max:clients});
+  if(studio && index>0){
+    await peers[0].send({t:"server_invite",to:"00000000-0000-4000-8000-00000000000"+(index+1)});
+    await p.next("server_invite");
+  }
+  await p.send(room?{t:"join",server:room}:{t:studio?"create_studio":"create",name:"Local playtest",access:"private",max:clients});
   const entry=await p.next("welcome");
   if(process.argv.includes("--garage"))assert(entry.garageService>=3);
+  if(process.argv.includes("--gear"))assert(entry.fieldGear>=1);
   room=entry.server.id;
   p.online=true;p.id=entry.id;p.netId=entry.yourNetId;p.snapshot=entry.snapshot;
   await p.send({t:"script_hello"});
@@ -169,6 +179,83 @@ async function walk(p,inside,jump=false,acrossDepth=false){
 async function leave(p){
   p.leaving=true;
   const closed=once(p.ws,"close");p.ws.terminate();await closed;
+}
+async function animalCheck(a,b,url) {
+  trace("step","Placing nine farm species and five wildlife species");
+  const move=(p,x)=>p.send({t:"s",x,y:0,z:0,h:0,f:0,r:-1});
+  await Promise.all([move(a,-3),move(b,3)]);
+  const items=Array.from({length:14},(_,i)=>({
+    id:"fabc000"+String(i).padStart(2,"0"),kind:i<9?"Workshop":"Wildlife",
+    x:i===0?-3:i===11?3:(i-7)*2,y:0,z:i===0||i===11?1:12,ry:0,sx:1,sy:1,sz:1,
+    data:JSON.stringify({variant:i<9?108+i:i-9,look:7})
+  }));
+  await a.send({t:"fx_place",items});
+  for(const p of [a,b]){
+    const placed=(await p.next("fx_put")).items;
+    assert.equal(placed.length,14);
+    assert.equal(JSON.parse(placed[11].data).look,7);
+  }
+  if(studio){
+    await wait(350);
+    assert(peers.every(p=>!p.events.some(m=>m.t==="animal_frame")));
+    trace("check","Edit mode stayed stationary");
+    await a.send({t:"studio_phase",server:room,testing:true});
+  }
+  const poses=m=>m.items.map(({probe,...pose})=>pose);
+  const sample=async()=>{
+    const first=await a.next("animal_frame");
+    const second=await b.next("animal_frame",m=>m.frame===first.frame);
+    assert.deepEqual(poses(first),poses(second));
+    return [first,second];
+  };
+  const [one,two]=await sample();
+  assert.equal(one.items.length,14);
+  assert(one.items[0].probe && two.items[11].probe);
+  assert(one.items[0].alert && two.items[11].alert);
+  assert(!one.items[11].probe && !two.items[0].probe);
+  assert(!one.items[2].alert);
+  trace("check","Avery startles the cow and Blake startles the dog. Both players agree.");
+  await a.send({t:"animal_blocked",id:items[11].id,frame:one.frame,x:99,z:99});
+  const frames=[one];
+  for(let i=0;i<14;i++){
+    const [frame]=await sample();
+    frames.push(frame);
+    for(const [j,p] of frame.items.entries()){
+      const last=frames.at(-2).items[j];
+      assert(Math.hypot(p.x-last.x,p.z-last.z)<.3,"Animal jumped");
+    }
+  }
+  const last=frames.at(-1);
+  assert(last.items[11].z>3 && last.items[0].z>2);
+  trace("check","15 matching frames for 14 species. Unassigned obstacle report ignored.");
+  if(process.argv.includes("--capture")){
+    const fs=await import("node:fs");
+    fs.writeFileSync("animal-frames.json",JSON.stringify({items,frames}));
+  }
+  await leave(a);
+  await wait(240);
+  a=await join(0,url);
+  await move(a,-3);
+  const [back]=await sample();
+  assert(back.items[11].z>2 && back.items[0].z>2,"Rejoin reset a live animal");
+  trace("check","Rejoined at the current poses");
+  await a.send({t:"fx_remove",ids:[items[11].id]});
+  for(const p of [a,b]){
+    await p.next("fx_gone",m=>m.ids.includes(items[11].id));
+    const next=await p.next("animal_frame",m=>m.items.length===13);
+    assert(!next.items.some(n=>n.id===items[11].id));
+  }
+  if(studio){
+    // Blake became host when Avery disconnected.
+    await b.send({t:"studio_phase",server:room,testing:false});
+    await wait(250);
+    for(const p of [a,b])p.events.length=0;
+    await wait(400);
+    assert(peers.every(p=>!p.events.some(m=>m.t==="animal_frame")));
+    trace("check","Leaving the shared test stopped animal movement");
+  }
+  assert(!failure,failure);
+  trace("done","Both players saw removal. Animal checks passed");
 }
 async function garageCheck(a,b) {
   trace("step","Placing an air gun, a battery gun and a compressor");
@@ -266,6 +353,45 @@ async function garageCheck(a,b) {
   assert(!failure,failure);
   trace("done","Both players saw all five strokes, wheel release, refit and lowering");
 }
+async function gearCheck(a,b){
+  const pos={x:0,y:0,z:0};
+  for(const p of [a,b])await p.send({t:"s",...pos,h:0,f:0,r:-1});
+  await a.send({t:"shop_trade",r:1,n:"0_0/k4",...pos,buy:[65,1,92,1,577,1]});
+  const purchase=await a.next("shop_result");
+  assert(purchase.ok,purchase.why);
+  for(const id of [65,92]){
+    b.seen=null;
+    await a.send({t:"s",...pos,f:0,r:-1,prop:id});
+    await until(()=>b.seen?.prop===id,"missing held tool");
+    await a.send({t:"drop",id,a:1,ref:id,wear:233,...pos});
+    const item=(await b.next("item",m=>m.item.id===id)).item;
+    assert.equal(item.wear,233);
+    b.seen=null;
+    await a.send({t:"s",...pos,f:0,r:-1,prop:id});
+    await until(()=>b.seen!=null,"missing empty hand");
+    assert(!b.seen.prop,"dropped tool still visible");
+    await b.send({t:"take",n:item.n});
+    await b.next("took",m=>m.n===item.n);
+    await a.send({t:"take",n:item.n});
+    await a.next("take_denied",m=>m.n===item.n);
+  }
+  trace("check","Shovel and flashlight changed hands once with condition preserved");
+  const release={t:"grenade_throw",id:577,x:0,y:1,z:0,vx:10,vy:0,vz:0,r:1};
+  await a.send(release);
+  assert((await a.next("grenade_result")).ok);
+  for(const p of [a,b]){
+    const spawn=await p.next("grenade_spawn");
+    const burst=await p.next("grenade_burst");
+    assert.equal(spawn.id,577);assert.equal(burst.n,spawn.n);
+  }
+  await wait(600);
+  await a.send({...release,r:2});
+  const denied=await a.next("grenade_result");
+  assert(!denied.ok && denied.why.includes("snowballs"),denied.why);
+  assert(!failure,failure);
+  trace("done","Both peers saw one snowball impact, second throw denied");
+}
+
 async function run(){
   assert(replaceablePose({t:"s",f:2,r:9}));
   for(const bit of [4,8,16])assert(!replaceablePose({t:"s",f:bit,r:-1}));
@@ -277,6 +403,22 @@ async function run(){
   await Promise.all(Array.from({length:clients-1},(_,i)=>join(i+1,url)));
   const b=peers[1];
   trace("check",clients+" test players connected");
+  if(process.argv.includes("--load")){
+    const far=process.argv.includes("--spread"), steps=far?110:50;
+    const x=(p,k)=>far?k*.53*(p.index%2?1:-1):k*.24;
+    for(let k=0;k<steps;k++){
+      await Promise.all(peers.map(p=>p.send({t:"s",x:x(p,k),y:0,z:p.index*.1,h:90,f:k===(far?90:20)?4:0,r:-1})));
+      await wait(100);
+    }
+    await until(()=>peers.every(p=>peers.every(q=>p===q || Math.abs(p.samples?.get(q.id)?.x-x(q,steps-1))<.01)),"Missing final poses");
+    assert(peers.every(p=>p===b || p.jumps===1),"Lost or replayed jump");
+    if(far)assert(peers.reduce((n,p)=>n+p.frames,0)<steps*clients*(clients-1)*.97,"No distant traffic reduction");
+    assert(!failure,failure);
+    trace("done",clients+" players received all final positions, "+peers.reduce((n,p)=>n+p.frames,0)+" reports");
+    return;
+  }
+  if(process.argv.includes("--gear"))return gearCheck(a,b);
+  if(process.argv.includes("--animals"))return animalCheck(a,b,url);
   if(process.argv.includes("--garage"))return garageCheck(a,b);
   trace("step","Linking a plate to a door");
   await link();
