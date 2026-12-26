@@ -189,7 +189,7 @@ const server = http.createServer((req, res) => {
     const ok = eac.mode !== "required" || eac.ready;
     res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok, eac, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, fairPlayRevision: 3, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 171, natureVariants: 96, sharedHarvest: 1, houseBlueprints: HOUSES.length, vehicleFleet: 3, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 3, fairPlayRevision: 3, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 217, garageService: 3, natureVariants: 96, sharedHarvest: 1, houseBlueprints: HOUSES.length, vehicleSystems: 1, vehicleFleet: 4, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -470,7 +470,7 @@ if (atomicBlueprints && (!SUPABASE_URL || !SUPABASE_SECRET))
 const play = createPlay({
                           blueprintRpc: atomicBlueprints ? secretCall : null,
                           playerRpc: (token, fn, body) => call(token, fn, body, true),
-                          vehicleBlast: (...args) => vehicles.blast(...args), repairFromKit: (c, id) => vehicles.repairFromKit(c, id), servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
+                          vehicleBlast: (...args) => vehicles.blast(...args), changeTire: (...args) => vehicles.changeTire(...args), repairFromKit: (c, id) => vehicles.repairFromKit(c, id), servers, byUser, parties, partyOf, send, broadcast, notice: (u, msg) => notice(u, msg), rank, outranks,
                           leaveServer: (c, why, reason) => leaveServer(c, why, reason), rest: (t, p, b) => rest(t, p, b), ROLE_NAME, ac,
                           loaded: (c, saved) => quests.loaded(c, saved),
                           skyOf: (world) => sky.stateOf(world),   // fishing rolls by time of day and weather (fishing.js)
@@ -805,7 +805,7 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
   const snapshot = [...world.players.values()].filter((c) => c !== client).map((c) => entity(c))
     .concat([...world.ghosts.values()].map(ghostEntity));
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
-  send(client.ws, { t: "welcome", phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, vehicleFleet: 3, vehicleStorage: 1, vehicleTowing: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
+  send(client.ws, { t: "welcome", garageService: 3, phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, vehicleSystems: 1, vehicleFleet: 4, vehicleStorage: 1, vehicleTowing: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, map: world.map || "city", seed: world.seed || DEFAULT_SEED, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
@@ -1024,6 +1024,11 @@ setInterval(() => {
     findMatch(q.client, q.m);
   }
 }, 3000);
+
+setInterval(() => {
+  const now=Date.now();
+  for(const world of servers.values()) vehicles.parkedLeaks(world,now);
+},1000).unref();
 
 // ---------------- Server invites and settings ----------------
 

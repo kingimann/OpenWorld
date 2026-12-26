@@ -699,6 +699,9 @@ export function createPlay(ctx) {
       if ((client.hp ?? 100) >= 100) return reply(false, "Already at full health");
       client.hp = Math.min(100, client.hp + 60);
       broadcast(world, { t: "hp", id: client.id, hp: client.hp }, client);
+    } else if (m.changer) {
+      if (!ctx.changeTire?.(client,m.garageVehicle,m.changer,m.corner))
+        return reply(false,"Select a wheel and stand at an available tire changer near your lift.");
     } else if (typeof m.vehicle !== "string" || !ctx.repairFromKit?.(client, m.vehicle)) {
       return reply(false, "Stand beside an empty damaged vehicle with the engine off");
     }
@@ -710,7 +713,7 @@ export function createPlay(ctx) {
       if (id === 51) client.save.hp = client.hp;
     }
     touch(client);
-    reply(true, id === 51 ? "Applied first aid" : "Vehicle fully repaired");
+    reply(true, id === 51 ? "Applied first aid" : m.changer ? "New tire fitted" : "Vehicle fully repaired");
   }
 
   function drop(client, m) {
