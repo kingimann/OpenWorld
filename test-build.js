@@ -37,12 +37,26 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   const build = createBuild({ servers: new Map([["test", w]]), placed, ac, rank: () => 0,
     send: (ws, m) => { if (ws === c.ws) direct.push(m); }, broadcast: (_, m) => events.push(m) });
   function request(m) { direct.length = events.length = 0; build.handle(c, m); return direct[0] || {}; }
+  {
+    const stock=(payment,grade=0)=>request({t:"build_place",kind:"Wall",grade,payment,x:4,y:0,z:0,r:14,mode:"survival"});
+    wallet[587]=1;wallet[580]=3;
+    check.match(stock(9).msg,/supplies/);
+    stock(1,1);
+    check.equal(events[0].payment,1);check.equal(wallet[587],0);
+    check.equal(wallet[4],20);check.equal(wallet[5],17);
+    store.clear();
+    check.match(stock(1).msg,/materials/);
+    stock(2);
+    check.equal(events[0].payment,2);check.equal(wallet[580],0);check.equal(wallet[4],20);
+    store.clear();wallet[5]=20;c.buildRate={};
+    assert(true,"kits and prepared components pay for a frame once, including separate finishes");
+  }
   const place = (grade, kind = "Half wall") => request({ t: "build_place", kind, grade, r: 17 });
   const funds = () => [wallet[4], wallet[5], wallet[9]].join();
   assert([["Half wall",225,2],["Low wall",150,1],["Wide window",275,3],["Archway",325,3],["Railing",175,2],["Ramp",300,4]]
     .every(([name,hp,n]) => KINDS[name].slot === (name === "Ramp" ? "stairs" : "edge") &&
       KINDS[name].hp === hp && KINDS[name].cost.join() === "4," + n), "all six modules have the expected slot, HP and cost");
-  assert(place(12).t === "build_error" && place(1, "Storage box").t === "build_error" && store.size === 0,
+  assert(place(20).t === "build_error" && place(1, "Storage box").t === "build_error" && store.size === 0,
     "unknown grades and non-structural grades do not place");
   assert(place(3).t === "build_error" && funds() === "20,20,0" && store.size === 0 && !events.length,
     "insufficient twine rolls back a graded placement including the base cost");
@@ -227,9 +241,9 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   const build = createBuild({ servers: new Map([[w.id, w]]), placed, ac, rank,
     broadcast: () => check.fail("broadcast crafting"), send: (ws, m) => { check.equal(ws, c.ws); direct.push(m); } });
   const next = () => (++serial).toString(16).padStart(32, "0");
-  function request(recipe = "twine", op = next(), reset = true) {
+  function request(recipe = "twine", op = next(), reset = true, id = s.id) {
     if (reset) c.buildRate = {};
-    build.handle(c, { t: "build_craft", id: s.id, recipe, op, mode: "create", amount: 600 });
+    build.handle(c, { t: "build_craft", id, recipe, op, mode: "create", amount: 600 });
     check.equal(direct.length, 1);
     const message = direct.pop();
     check.equal(message.t, "build_crafted");
@@ -243,6 +257,7 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   check.equal(failed.ok, false);
   ac.gained(c, 3, 3);
   check.deepEqual(request("twine", failed.op), failed);
+  for(const key of ["tool-46","tool-47","tool-25"])check.equal(request(key).why,"Unknown station or recipe.");
   check.equal(request("toString").ok, false);
   check.equal(request("twine", "bad").ok, false);
   check.equal(request("roast").ok, false);
@@ -269,6 +284,22 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   check.equal(c.ac.ledger.get(3), 0);
   check.equal(c.ac.ledger.get(9), 2);
   for (const [recipe, product, amount, ...cost] of [
+    ["tool-172",172,1,4,2,5,2,9,1],
+    ["tool-65",65,1,4,3,5,2,9,1],
+    ["tool-152",152,1,4,4,5,6,9,2],
+    ["tool-164",164,1,5,4,9,1],
+    ["tool-22",22,1,5,4,4,2],
+    ["tool-176",176,1,5,5,9,1],
+    ["tool-163",163,1,5,4,4,3,9,2],
+    ["tool-92",92,1,5,2,9,2],
+    ["tool-7",7,1,5,3,4,2,9,1],
+    ["tool-52",52,1,5,4,9,2,4,1],
+    ["tool-175",175,1,5,3,9,1],
+    ["tool-578",578,1,5,6,9,3,4,1],
+    ["tool-579",579,1,5,5,9,2,4,1],
+    ["build-580",580,1,4,1], ["build-581",581,1,5,1], ["build-582",582,1,9,1],
+    ["build-583",583,1,5,3,4,1,9,1], ["build-584",584,1,5,2,9,2], ["build-585",585,1,4,2,5,2,9,1],
+    ["build-586",586,1,...KINDS.Foundation.cost], ["build-642",642,1,...KINDS["Drain stack"].cost],
     ["bandage",6,1,3,2,9,1], ["torch",10,1,4,1,9,1], ["arrows",17,6,4,1,5,1,9,1],
     ["bat",23,1,4,3,9,1], ["satchel",14,1,44,2,9,2], ["aid",51,1,6,2,3,3,9,1],
     ["roast",43,1,42,1,4,1], ["crowbar",22,1,5,4,4,2], ["lantern",7,1,5,3,4,2,9,1],
@@ -276,6 +307,7 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
     if (recipe === "roast") s.kind = "Furnace";
     c.ac.ledger.clear();
     for (let i = 0; i < cost.length; i += 2) ac.gained(c, cost[i], cost[i+1]);
+    if(recipe.startsWith("tool-"))check.equal(request(recipe,next(),true,"@hands").ok,false,"bench needed "+recipe);
     check.ok(request(recipe).ok, recipe);
     check.deepEqual([...c.ac.ledger].filter(([, n]) => n), [[product, amount]], recipe);
     if (product === 51) check.equal(ac.kitCount(c, product), 1);
@@ -284,6 +316,31 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   c.buildRate = {};
   for (let i = 0; i < 4; ++i) check.equal(request("roast", next(), false).ok, i < 3);
   check.equal(c.ac.ledger.get(42), 1);
+  objects.clear();
+  const hand = (recipe, op) => request(recipe, op, true, "@hands");
+  c.ac.ledger.clear();
+  check.equal(hand("twine").ok, false);
+  ac.gained(c, 3, 5); ac.gained(c, 4, 1);
+  c.hp = 0;
+  check.equal(hand("twine").ok, false);
+  c.hp = 100;
+  c.draft = {};
+  check.equal(hand("twine").ok, false);
+  delete c.draft;
+  const cord = hand("twine");
+  check.ok(cord.ok);
+  check.deepEqual(hand("twine", cord.op), cord);
+  check.equal(request("twine", cord.op).ok, false);
+  check.equal(c.ac.ledger.get(9), 2);
+  check.ok(hand("bandage").ok);
+  check.ok(hand("torch").ok);
+  check.deepEqual([...c.ac.ledger].filter(([, n]) => n), [[6, 1], [10, 1]]);
+  for (const id of [3,4,5,6,9,42,44]) ac.gained(c, id, 10);
+  const prior = [...c.ac.ledger];
+  for (const key of ["arrows","bat","satchel","aid","roast","crowbar","lantern"])
+    check.equal(hand(key).ok, false, key);
+  check.deepEqual([...c.ac.ledger], prior);
+  console.log("ok   hand crafting, verified ingredients, receipt replay, station restrictions");
   console.log("ok   ten station recipes, ledger, authority, reach, membership, draft refusal, retry and rate checks");
 }
 
@@ -389,6 +446,31 @@ const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
     refuse({...opts,x:15,op:ok.op});
     for(const row of placed.list(w)) placed.drop(w,row.id);
   }
+  // Captured from Unity's L-shaped red brick house with a hip roof,
+  // two Cottage doors and a wide window. Recompute parts and bill on the server.
+  const home = "home121211101100000000004110001023000000000010410101000000000000";
+  const replaceDigit=(i,v)=>home.slice(0,i)+v+home.slice(i+1);
+  for(const plan of [null, {}, home+"0", replaceDigit(5,"5"),replaceDigit(7,"8"),
+        replaceDigit(24,"1"),replaceDigit(24,"0"),replaceDigit(63,"4"),replaceDigit(31,"4"),
+        replaceDigit(15,"1"),replaceDigit(46,"1"),replaceDigit(46,"2")])
+    refuse({plan,mode:"create"});
+  stock(77,54,6);
+  refuse({plan:home,parts:[],cost:[],freePlacement:true});
+  stock(77,54,7);
+  const design={plan:home,ry:90,parts:[{kind:"Furnace"}],cost:[],freePlacement:true};
+  const house=ask(design);
+  check.equal(house.ok,true,house.why);
+  check.equal(events.length,23);
+  check.equal(events.filter(m=>m.piece.kind==="Hip roof").length,5);
+  check.equal(events.filter(m=>m.piece.kind==="Door" && JSON.parse(m.piece.data).doorStyle===3).length,2);
+  check.equal(events.filter(m=>m.piece.kind==="Furnace" || m.freePlacement).length,0);
+  check.deepEqual(c.save.amounts,[]);
+  check.deepEqual(ask({...design,op:house.op}),house);
+  check.equal(events.length,0);
+  refuse({...design,op:house.op,plan:replaceDigit(7,"1")});
+  refuse({plan:home,mode:"create"});
+  for(const row of placed.list(w)) placed.drop(w,row.id);
+  assert(true,"custom homes validate reachable rooms, charge once and reject changed or overlapping layouts");
   check.equal(ask({mode:"create",plan:"hall",ry:-90}).ok,true);
   check.ok(events.every(m=>m.freePlacement && JSON.parse(m.piece.data).freePlacement));
   check.equal(JSON.parse(events.find(m=>m.piece.kind==="Skylight roof").piece.data).grade,6);
@@ -447,7 +529,7 @@ async function start() {
 const first = await start();
 const health = await (await fetch(`http://127.0.0.1:${PORT}/health`)).json();
 assert(health.garageDoors === 1, "public health reports garage doors");
-const kitAdvertised = m => m.buildingGrades === 12 && m.constructionKit === 1;
+const kitAdvertised = m => m.buildingGrades === 20 && m.homeStyles === 1 && m.homeUtilities === 3 && m.buildStock === 1 && m.benchTools === 1 && m.constructionKit === 1 && m.homeDesigner === 1 && m.homeLevels === 3;
 assert(kitAdvertised(health) && health.houseBlueprints === 9, "health reports all finishes, kit and nine blueprints");
 
 function client(hello) {
@@ -803,6 +885,202 @@ assert((await sam2.next(m=>m.t==="build_house_result")).ok &&
        "both clients see each piece once and only the owner receives the receipt");
 sam2.say({...plan,x:-12,op:"e".repeat(32)});
 assert(!(await sam2.next(m=>m.t==="build_house_result")).ok,"a second house cannot reuse spent materials");
+
+await pause(2100);
+const floorPlan={...plan,x:-12,z:-12,mode:"create",op:"f".repeat(32),
+  plan:"home121211101100000000004110001023000000000010410101000000000000"};
+sam2.say(floorPlan);
+const designed=await sam2.next(m=>m.t==="build_house_result");
+check.equal(designed.ok,true,designed.why);
+const received=new Set();
+for(let i=0;i<23;i++){
+  const [mine,theirs]=await Promise.all([sam2,observer].map(client=>client.next(m=>m.t==="build_piece")));
+  check.deepEqual(mine,theirs);
+  check.equal(theirs.freePlacement,true);
+  received.add(theirs.piece.id);
+}
+assert(received.size===23,"two clients receive all custom home pieces once with matching IDs");
+
+// Three storeys, two flights and protected landings, captured in Unity.
+await pause(2100);
+sam2.say({...floorPlan,x:12,z:-12,op:"a1".repeat(16),
+  plan:"home2221000000000000000000111000004110000011100000111000000000000000000000000000000000000034300000000000000000000011500000333000000000000000000000000000000000000000200200000100100000200200000100100000000000000000000000000000000000000011100000112000001110000011100000000000000000000000000000000000003230000000000000000000001140000033300000000000000000000000000000000000000020020000010010000020020000010010000000000000000000000000000000000000001110000011100000111000001110000000000000000000000000000000000000323000000000000000000000114000003330000000000000000000000000000000000000002002000001001000002002000001001000000000000000000000"});
+const town=await sam2.next(m=>m.t==="build_house_result");
+check.equal(town.ok,true,town.why);
+const upper=new Set();
+let flights=0,rails=0;
+for(let i=0;i<106;i++) {
+  const [mine,theirs]=await Promise.all([sam2,observer].map(client=>client.next(m=>m.t==="build_piece")));
+  check.deepEqual(mine,theirs);
+  upper.add(mine.piece.id);
+  if(mine.piece.kind==="Wide stairs")flights++;
+  if(mine.piece.kind==="Balustrade")rails++;
+}
+assert(upper.size===106 && flights===2 && rails===4,"both clients receive the townhouse and both flights");
+observer.say({ t:"build_auth",id:claim.id,on:true });
+await Promise.all([piece(sam2,"Claim post"),piece(observer,"Claim post")]);
+// Work-in-progress is shared, temporary and non-economic.
+const siteEvent=m=>m.t==="build_site" || m.t==="build_error";
+sam2.say({t:"build_site",op:"open",plan:"pine",x:0,y:0,z:0,ry:90,flags:15});
+const site=await sam2.next(siteEvent);
+check.equal(site.op,"joined",site.msg);
+const step={t:"build_site",op:"advance",id:site.id,index:2,stage:0};
+sam2.say(step);
+check.equal((await sam2.next(siteEvent)).stage,0);
+sam2.say({...step,op:"deliver"});
+check.equal((await sam2.next(siteEvent)).delivered,true);
+observer.say({t:"build_site",op:"join"});
+const joined=await observer.next(siteEvent);
+check.equal(joined.id,site.id,joined.msg);
+check.equal(joined.work[0].delivered,true);
+observer.say(step);
+const states=await Promise.all([sam2.next(siteEvent),observer.next(siteEvent)]);
+check.deepEqual(states[0],states[1]);
+check.equal(states[0].stage,1);
+sam2.say(step);
+check.equal((await sam2.next(siteEvent)).stage,1);
+check.ok(await observer.none(m=>m.t==="build_site",100));
+sam2.say({...step,stage:1});
+check.equal((await observer.next(siteEvent)).stage,2);
+check.equal((await sam2.next(siteEvent)).stage,2);
+observer.say({...step,op:"leave"});
+observer.say({...step,stage:2});
+check.equal((await observer.next(siteEvent)).t,"build_error");
+assert(await observer.none(m=>m.t==="build_piece",120),"crew delivery, late join, two builders, stale stroke and leave do not mint pieces");
+await pause(1100);
+sam2.say({t:"build_site",op:"open",plan:"cott",x:-2,y:.2,z:0,ry:0,flags:9});
+const cottage=await sam2.next(siteEvent);
+check.equal(cottage.op,"joined",cottage.msg);
+observer.say({t:"build_site",op:"join"});
+check.equal((await observer.next(siteEvent)).id,cottage.id);
+for(const [index,client] of [sam2,observer].entries()){
+  client.say({...step,index,id:cottage.id});
+  for(const peer of [sam2,observer]){
+    const update=await peer.next(siteEvent);
+    check.equal(update.index,index,update.msg);
+    check.equal(update.stage,1);
+  }
+  client.say({t:"build_place",kind:"Foundation",x:-3.5+3*index,y:.2,z:0,ry:0});
+  const [a,b]=await Promise.all([piece(sam2,"Foundation"),piece(observer,"Foundation")]);
+  check.equal(a.piece.id,b.piece.id);
+}
+observer.say({t:"build_site",op:"join"});
+check.deepEqual((await observer.next(siteEvent)).work,[]);
+assert(true,"two builders complete different cottage sections and rejoin with no stale forms");
+
+// In a shared house the main and the load have independent switches.
+// The route belongs to the receiving fixture and survives either switch.
+const fittings=[];
+for(const [i,kind] of ["Breaker panel","Switched lamp","Water main","Kitchen tap","Drain stack","Water heater","Plumbed basin"].entries()){
+  sam2.say({t:"build_place",kind,x:-2.4+.7*i,y:.2,z:.5,ry:0,mode:"create"});
+  const [a,b]=await Promise.all([piece(sam2,kind),piece(observer,kind)]);
+  check.deepEqual(a,b);fittings.push(a.piece.id);
+}
+async function action(client,id,feed,bends=[],options={}){
+  client.say(feed===undefined?{t:"build_utility",id,...options}:{t:"build_connect",id,feed,bends,mode:"survival",...options});
+  const [a,b]=await Promise.all([sam2,observer].map(peer=>peer.next(m=>m.t==="build_state" && m.id===id)));
+  check.deepEqual(a,b);return JSON.parse(a.state);
+}
+const [panelId,lightId,mainId,tapId,drainId,heaterId,basinId]=fittings;
+sam2.say({t:"build_utility",id:lightId});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/breaker/);
+sam2.say({t:"build_connect",id:tapId,feed:panelId,bends:[]});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/source/);
+sam2.say({t:"build_connect",id:lightId,feed:panelId,bends:[0,1,200]});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/40 m/);
+const bends=[-2,.24,.4,-1.8,.24,.4];
+check.deepEqual((await action(sam2,lightId,panelId,bends)).bends,bends);
+check.equal((await action(sam2,panelId)).open,true);
+const lit=await action(observer,lightId);
+check.equal(lit.open,true);
+check.equal(lit.concealed,undefined);
+const hidden=await action(sam2,lightId,panelId,[],{concealed:true,coverOnly:true});
+check.deepEqual(hidden.bends,bends);
+check.equal(hidden.open,true);
+check.equal(hidden.concealed,true);
+await pause(1050); // Start a fresh utility action budget for validation.
+sam2.say({t:"build_connect",id:lightId,feed:panelId,bends:[],concealed:"true"});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/installation/);
+sam2.say({t:"build_connect",id:lightId,feed:mainId,coverOnly:true,concealed:false});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/changed/);
+const visible=await action(sam2,lightId,panelId,[0,.2,1],{concealed:false,coverOnly:true});
+check.deepEqual(visible.bends,bends);
+check.equal(visible.concealed,undefined);
+check.equal(visible.open,true);
+check.equal((await action(observer,panelId)).open,false);
+await pause(650);
+const pipe=await action(sam2,tapId,mainId,bends,{concealed:true});
+check.equal(pipe.feed,mainId);
+check.equal(pipe.concealed,true);
+check.deepEqual(pipe.bends,bends);
+check.equal((await action(observer,mainId)).open,true);
+sam2.say({t:"build_utility",id:tapId});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/drain/);
+await pause(900);
+sam2.say({t:"build_connect",id:tapId,port:2,feed:drainId,bends:[0,1,0],mode:"survival"});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/slope/);
+check.equal((await action(sam2,tapId,drainId,[],{port:2})).waste.feed,drainId);
+await action(sam2,drainId);
+const runningTap=await action(observer,tapId);
+check.equal(runningTap.open,true);
+check.equal(runningTap.concealed,true);
+await pause(950);
+await action(sam2,heaterId,mainId);
+await action(sam2,heaterId,panelId,[],{port:3});
+sam2.say({t:"build_utility",id:heaterId});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/power/);
+await action(sam2,panelId);
+await action(sam2,heaterId);
+await action(sam2,tapId,heaterId,[],{port:1});
+await pause(1550);
+check.equal((await action(observer,tapId)).mix,1);
+check.equal((await action(observer,tapId)).mix,2);
+check.equal((await action(observer,tapId)).open,false);
+await action(sam2,basinId,drainId,[],{port:2});
+await action(sam2,basinId,heaterId,[],{port:1});
+await action(sam2,panelId);
+sam2.say({t:"build_utility",id:basinId});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/supply/);
+await action(sam2,panelId);
+check.equal((await action(observer,basinId)).mix,2);
+await pause(950);
+await action(sam2,drainId);
+sam2.say({t:"build_utility",id:tapId});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/drain/);
+assert(true,"hot, cold, heater interlocks, mixer, shared stack and drain slope on both clients");
+const detached=await action(sam2,tapId,"");
+check.equal(detached.feed,undefined);
+check.equal(detached.concealed,undefined);
+check.equal(detached.bends,undefined);
+assert(true,"concealing and exposing preserve the actual route and switch state on both clients");
+assert(true,"two clients share manual wire bends, light switches, water, and disconnects");
+
+await pause(1250);
+const fixLine=id=>action(sam2,id,undefined,[],{repair:true,mode:"create"});
+await action(sam2,drainId);
+sam2.say({t:"build_connect",id:tapId,feed:mainId,bends:[],spec:8});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/line type/);
+const badHot=await action(sam2,tapId,heaterId,[],{port:1,spec:3});
+check.equal(badHot.hot.spec,3);
+const split=await action(observer,tapId);
+check.equal(split.fault,1);check.equal(split.hp,KINDS["Kitchen tap"].hp-10);
+sam2.say({t:"build_utility",id:tapId,repair:true,mode:"survival"});
+check.match((await sam2.next(m=>m.t==="build_error")).msg,/plumbing tools/);
+check.equal((await fixLine(tapId)).hot.spec,undefined);
+await pause(1000);
+await action(sam2,tapId,drainId,[],{port:2,spec:5});
+check.equal((await action(observer,tapId)).fault,2);
+await fixLine(tapId);
+await action(sam2,heaterId,panelId,[],{port:3,spec:6});
+check.equal((await action(observer,heaterId)).fault,3);
+await fixLine(heaterId);
+await pause(1100);
+await action(sam2,panelId);
+await action(sam2,lightId,panelId,[],{spec:8});
+const shorted=await action(observer,lightId);
+check.equal(shorted.fault,4);check.equal(shorted.hp,KINDS["Switched lamp"].hp-45);
+check.equal((await fixLine(lightId)).fault,undefined);
+assert(true,"two clients agree on leaks, floods, trips, short circuits, repair tools and damage");
 
 for (const p of procs) p.kill("SIGKILL");
 mock.close();

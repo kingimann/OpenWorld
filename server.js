@@ -524,7 +524,7 @@ const scripts = createScripts({ servers: editServers, send, broadcast: editBroad
 const ui = createUI({ servers: editServers, send, broadcast: editBroadcast, rank, placed });   // player-made interfaces (ui.js)
 // Base building: pieces, claims, doors, storage boxes, damage (build.js), kept in the same placed store.
 // A destroyed box leaves its contents in a bag (play.js spawnBag, with the death bags of PR 5).
-const build = createBuild({ servers: editServers, placed, send, broadcast: editBroadcast, rank, ac, exchange: play.craft, blueprint: play.blueprint, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items),
+const build = createBuild({ servers: editServers, serve: play.serve, placed, send, broadcast: editBroadcast, rank, ac, exchange: play.craft, blueprint: play.blueprint, spawnBag: (w, at, name, items) => play.spawnBag(w, at, name, items),
                             weaponHit: (c, m, metres, what) => play.weaponHit(c, m, metres, what) });   // weapon damage on pieces (weapons.js)
 // Rentable apartments: rent with shop coins, door keys, locker, furniture, respawn at home (apartments.js), kept in the placed store as private cat "apt".
 const apartments = createApartments({ servers, placed, send, ac, partyOf, notice: (u, msg) => notice(u, msg), charge: (c, coins) => play.charge(c, coins) });
