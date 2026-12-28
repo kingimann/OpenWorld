@@ -57,6 +57,20 @@ export const KINDS = {
   "Grate floor": { slot: "cell", hp: 330, cost: [FIREWOOD, 2, STONE, 2] },
   "Hip roof": { slot: "cell", hp: 335, cost: [FIREWOOD, 4, TWINE, 1] },
   "Skylight roof": { slot: "cell", hp: 285, cost: [FIREWOOD, 3, STONE, 1, TWINE, 1] },
+  "Breaker panel": { slot: "free", hp: 260, cost: [FIREWOOD, 2, STONE, 3, TWINE, 2] },
+  "Water heater": { slot: "free", hp: 290, cost: [FIREWOOD, 3, STONE, 6, TWINE, 3] },
+  "Drain stack": { slot: "free", hp: 215, cost: [FIREWOOD, 2, STONE, 4, TWINE, 1] },
+  "Water main": { slot: "free", hp: 285, cost: [FIREWOOD, 1, STONE, 4, TWINE, 2] },
+  "Switched lamp": { slot: "free", hp: 105, cost: [FIREWOOD, 2, STONE, 1, TWINE, 1] },
+  "Kitchen tap": { slot: "free", hp: 185, cost: [FIREWOOD, 4, STONE, 2, TWINE, 1] },
+  "Plumbed basin": { slot: "free", hp: 160, cost: [FIREWOOD, 1, STONE, 3, TWINE, 1] },
+  "Plumbed bath": { slot: "free", hp: 245, cost: [FIREWOOD, 2, STONE, 5, TWINE, 1] },
+  "Ridge roof": { slot: "cell", hp: 345, cost: [FIREWOOD, 4, TWINE, 1] },
+  "Shed roof": { slot: "cell", hp: 305, cost: [FIREWOOD, 3, TWINE, 1] },
+  "Butterfly roof": { slot: "cell", hp: 335, cost: [FIREWOOD, 4, STONE, 1, TWINE, 1] },
+  "Gambrel roof": { slot: "cell", hp: 395, cost: [FIREWOOD, 5, TWINE, 2] },
+  "Barrel roof": { slot: "cell", hp: 365, cost: [FIREWOOD, 4, STONE, 1, TWINE, 2] },
+  "Saltbox roof": { slot: "cell", hp: 350, cost: [FIREWOOD, 4, TWINE, 1] },
   "Door": { slot: "door", hp: 250, cost: [FIREWOOD, 2, TWINE, 1] },
   "Garage door": { slot: "edge", hp: 500, cost: [FIREWOOD, 6, STONE, 2, TWINE, 2] },
   "Floor": { slot: "cell", hp: 300, cost: [FIREWOOD, 3] },
@@ -83,6 +97,7 @@ export const KINDS = {
 
 // Station kind, product id, quantity, then ingredient id/count pairs.
 // Never accept quantities, costs, timing or products from the caller.
+const HAND_RECIPES = new Set(["twine", "bandage", "torch"]);
 const RECIPES = new Map([
   ["twine",   ["Workbench",  9, 2, 3, 3]],
   ["bandage", ["Workbench",  6, 1, 3, 2, 9, 1]],
@@ -95,6 +110,32 @@ const RECIPES = new Map([
   ["crowbar", ["Furnace",   22, 1, 5, 4, 4, 2]],
   ["lantern", ["Furnace",    7, 1, 5, 3, 4, 2, 9, 1]],
 ]);
+
+// Keep IDs independent of catalog order. Only the server chooses ingredients.
+const frames = ["Foundation","Wall","Doorway","Window","Half wall","Low wall","Wide window","Archway","Railing","Ramp","Door","Floor","Stairs","Roof","Storage box","Large box","Claim post","Cardboard box","Toolbox","Shipping crate","Footlocker","Treasure chest","Ice chest","Dumpster","Wheeled garbage bin","Metal trash can","Recycling bin","Equipment case","Workbench","Furnace","Gable roof","Garage door","Post and beam","Shopfront","Slit wall","Cross brace","Balustrade","Wide stairs","Grate floor","Hip roof","Skylight roof","Triangle foundation","Triangle floor","Ridge roof","Shed roof","Butterfly roof","Gambrel roof","Barrel roof","Saltbox roof","Breaker panel","Water main","Switched lamp","Kitchen tap","Plumbed basin","Plumbed bath","Water heater","Drain stack"];
+// Bench-only outputs are server-defined. Hand crafting stays on its own allowlist.
+for(const [id,...cost] of [
+  [172,4,2,5,2,9,1],
+  [65,4,3,5,2,9,1],
+  [152,4,4,5,6,9,2],
+  [164,5,4,9,1],
+  [22,5,4,4,2],
+  [176,5,5,9,1],
+  [163,5,4,4,3,9,2],
+  [92,5,2,9,2],
+  [7,5,3,4,2,9,1],
+  [52,5,4,9,2,4,1],
+  [175,5,3,9,1],
+  [578,5,6,9,3,4,1],
+  [579,5,5,9,2,4,1],
+]) RECIPES.set("tool-"+id,["Workbench",id,1,...cost]);
+const stockInputs = [[4,1],[5,1],[9,1],[5,3,4,1,9,1],[5,2,9,2],[4,2,5,2,9,1]];
+for (const [i,cost] of stockInputs.entries()) {
+  RECIPES.set("build-"+(580+i),["Workbench",580+i,1,...cost]);
+  if (i<3) HAND_RECIPES.add("build-"+(580+i));
+}
+for(const [i,name] of frames.entries()) RECIPES.set("build-"+(586+i),["Workbench",586+i,1,...KINDS[name].cost]);
+const prepared = {4:580,5:581,9:582};
 
 // Indices are persistent material IDs. The first four double as the default
 // step for each strength tier. Parallel finishes only cost their own step.
@@ -111,8 +152,17 @@ const GRADES = [
   { tier: 1, cost: [STONE, 3, TWINE, 1] }, // Limestone
   { tier: 2, cost: [STONE, 3, TWINE, 1] }, // Slate tiles
   { tier: 3, cost: [STONE, 5, TWINE, 2] }, // Weathering steel
+  { tier: 1, cost: [FIREWOOD, 1, STONE, 3] }, // Lime stucco
+  { tier: 1, cost: [FIREWOOD, 4, TWINE, 1] }, // Charred cedar
+  { tier: 1, cost: [FIREWOOD, 3, TWINE, 1] }, // Sage clapboard
+  { tier: 2, cost: [STONE, 4, TWINE, 1] }, // Terracotta tile
+  { tier: 2, cost: [FIREWOOD, 1, STONE, 2, TWINE, 2] }, // Graphite seam
+  { tier: 1, cost: [FIREWOOD, 5, TWINE, 1] }, // Oak parquet
+  { tier: 1, cost: [STONE, 4, TWINE, 1] }, // Ivory brick
+  { tier: 1, cost: [FIREWOOD, 4, TWINE, 1] }, // Walnut planks
 ];
-export const BUILD_FEATURES = { buildingGrades: GRADES.length, constructionKit: 1 };
+export const BUILD_FEATURES = { handCrafting: true, buildingGrades: GRADES.length, constructionKit: 1, homeDesigner: 1, homeLevels: 3, homeCrew: 1, homeStyles: 1, homeUtilities: 3, buildStock: 1, benchTools: 1 };
+const linkedRoofs = new Set(["Ridge roof","Shed roof","Butterfly roof","Gambrel roof","Barrel roof","Saltbox roof"]);
 // Garage doors occupy an edge but use door finishes instead of structural grades.
 export const structural = kind => kind !== "Garage door" && ["cell", "edge", "stairs"].includes(KINDS[kind]?.slot);
 export const validGrade = (grade) => Number.isInteger(grade) && grade >= 0 && grade < GRADES.length;
@@ -156,7 +206,7 @@ function cleanItem(raw, depth = 0) {
   // Optional on legacy clients. Non-stackable tools and weapons retain condition
   // through the same item format as nested bag contents and chests.
   if (id === 51 || id === 52) item.a = 1;
-  if (id === 7 || id === 8 || id === 10 || id === 40 || (id >= 21 && id <= 27) || (id >= 53 && id <= 64) || (id >= 83 && id <= 85)) {
+  if (id === 7 || id === 8 || id === 10 || id === 40 || WEAPONS.some(w => w.legacy === id)) {
     item.a = 1;
     if (Number.isInteger(raw.wear) && raw.wear > 0) item.wear = Math.min(raw.wear, 10_000);
   }
@@ -164,13 +214,31 @@ function cleanItem(raw, depth = 0) {
   return item;
 }
 
-import { K_MELEE, K_SHOT, weaponById, plainMelee, CASH, CASH_STACK, isPocketItem } from "./weapon-table.js";
+import { WEAPONS, K_MELEE, K_SHOT, weaponById, plainMelee, CASH, CASH_STACK, isItem, isPocketItem } from "./weapon-table.js";
 import * as odhash from "./odhash.js";
 import { HOUSES } from "./house-plans.js";
+import { workSites } from "./work-sites.js";
+import { designHome } from "./home-designer.js";
 import { isShelf, validShelfGrid } from "./shelf-storage.js";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
-export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag, weaponHit, exchange = ac?.craft, blueprint = null }) {
+// Require a built floor at installation. Match StudioHomeUtility's
+// deck-local fixture test, including quarter turns.
+const services=new Set(["Breaker panel","Water main","Switched lamp","Kitchen tap","Plumbed basin","Plumbed bath","Water heater","Drain stack"]);
+const serviceFloor=r=>r.kind==="Foundation" || r.kind==="Floor" || r.kind==="Grate floor";
+function under(all,at){
+  let selected, best=Infinity;
+  for(const p of all){
+    if(!serviceFloor(p) || Math.abs(at.y-p.y)>.13)continue;
+    const a=(p.ry||0)*Math.PI/180, x=at.x-p.x,z=at.z-p.z;
+    if(Math.abs(x*Math.cos(a)-z*Math.sin(a))>1.51 || Math.abs(x*Math.sin(a)+z*Math.cos(a))>1.51)continue;
+    const distance=x*x+z*z+(at.y-p.y)**2;
+    if(distance<best){best=distance;selected=p;}
+  }
+  return selected;
+}
+
+export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnBag, weaponHit, serve, exchange = ac?.craft, blueprint = null }) {
   let seq = 0;
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const error = (c, msg) => send(c.ws, { t: "build_error", msg });
@@ -282,6 +350,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const at = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
     if (c.state && dist(at, c.state) > LIMITS.reach) return error(c, "Too far away.");
     const all = pieces(world);
+    if(services.has(kind) && !under(all,at))return error(c,"Place on a foundation or floor.");
     if (all.length >= LIMITS.perServer) return error(c, `This server has the most pieces allowed (${LIMITS.perServer}).`);
     if (rank(c) < 1 && all.filter((r) => r.owner === c.user).length >= LIMITS.perPlayer) return error(c, `You have placed the most pieces allowed (${LIMITS.perPlayer}).`);
     if (!authorized(world, at, c.user)) return error(c, "That's inside someone else's claim.");
@@ -294,7 +363,11 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (def.slot !== "free" && all.some(sameSpot)) return error(c, "Something is already there.");
     if (def.slot === "door" && !all.some((r) => r.kind === "Doorway" && dist(r, at) < 0.3)) return error(c, "Doors go in a doorway.");
     const freePlacement = noCost(world, m);
-    if (!freePlacement && !pay(c, world, grade ? gradeCost(0, grade, def.cost) : def.cost)) return error(c, "You don't have the materials for that.");
+    const payment = freePlacement ? 0 : (m.payment ?? 0);
+    if (![0,1,2].includes(payment) || (payment && !frames.includes(kind))) return error(c,"Invalid building supplies.");
+    const frameCost = payment===1 ? [586+frames.indexOf(kind),1] :
+      payment===2 ? def.cost.map((v,i)=>i%2 ? v : prepared[v]) : def.cost;
+    if (!freePlacement && !pay(c, world, grade ? gradeCost(0, grade, frameCost) : frameCost)) return error(c, "You don't have the materials for that.");
     const id = "b" + Date.now().toString(36) + (seq++ % 1296).toString(36).padStart(2, "0");
     const data = kind === "Claim post" ? { auth: [c.user], names: [c.name || ""] } : {};
     if (grade) data.grade = grade;
@@ -306,7 +379,8 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const r = placed.put(world, { id, cat: "build", kind, owner: c.user, ownerName: c.name || "", label: kind, ...at,
                                   ry: round(((num(m.ry, 1e6) % 360) + 360) % 360), data: Object.keys(data).length ? JSON.stringify(data) : "",
                                   state: JSON.stringify({ hp: maxHp(def, grade) }) });
-    broadcast(world, { t: "build_piece", piece: wire(r), by: c.id, ref: int(m.r, 0, 1e9, 0), freePlacement });
+    broadcast(world, { t: "build_piece", piece: wire(r), by: c.id, ref: int(m.r, 0, 1e9, 0), payment, freePlacement });
+    crew.complete(world,r);
     if (grade && !freePlacement) send(c.ws, { t: "build_graded", fromGrade: 0, grade });
   }
 
@@ -387,6 +461,145 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (m.doorMotion !== undefined) data.doorMotion = m.doorMotion;
     const next = placed.put(world, { ...r, data: JSON.stringify(data) });
     broadcast(world, { t: "build_piece", piece: wire(next), by: c.id, ref: 0 });
+  }
+
+  // Port 0 preserves the original cold supply and lamp wiring fields.
+  const branches=[null,"hot","waste","power"];
+  const wet=k=>k==="Kitchen tap" || k==="Plumbed bath" || k==="Plumbed basin";
+  const supply=(k,p)=>{
+    if(p===0)return k==="Switched lamp"?"Breaker panel":(wet(k)||k==="Water heater")?"Water main":null;
+    if(p===3 && k==="Water heater")return "Breaker panel";
+    if(wet(k))return p===1?"Water heater":p===2?"Drain stack":null;
+    return null;
+  };
+  function gravity(stack,path,r){
+    // Runs are drawn from the outlet back towards the fixture.
+    let prev={x:stack.x,y:stack.y+.055,z:stack.z};
+    const up=(next)=>{
+      const ok=next.y+.004>=prev.y+.01*Math.hypot(next.x-prev.x,next.z-prev.z);
+      prev=next;
+      return ok;
+    };
+    for(let i=0;i<path.length;i+=3)if(!up({x:path[i],y:path[i+1],z:path[i+2]}))return false;
+    return up({x:r.x,y:r.y+(r.kind==="Plumbed bath"?.14:.39),z:r.z});
+  }
+  function supplied(world,r,p){
+    const data=stateOf(r),run=p?data[branches[p]]:data;
+    const key=supply(r.kind,p);
+    if(!key || !run?.feed)return false;
+    const head=placed.get(world,run.feed);
+    if(!head || head.cat!=="build" || head.kind!==key || !stateOf(head).open || stateOf(head).fault)return false;
+    return key!=="Water heater" || (supplied(world,head,0)&&supplied(world,head,3));
+  }
+  function connect(c,world,m){
+    if(!c.state || (c.hp??100)<=0 || !allowed(c,"utility",4,6))return;
+    const r=placed.get(world,String(m.id||""));
+    if(!r || r.cat!=="build" || !services.has(r.kind) || !mayEdit(c,world,r) || busy(c,world,r))
+      return error(c,"Cannot change this connection.");
+    const reach=m.mode==="create"?LIMITS.reach:LIMITS.useReach;
+    if(!(dist(centre(r),c.state)<=reach))return error(c,"Move closer to the fixture.");
+    const state=stateOf(r),port=m.port??0;
+    const expected=supply(r.kind,port);
+    if(!expected || !Number.isInteger(port))return error(c,"Incompatible service port.");
+    const spec=m.spec??0;
+    const valid=expected==="Breaker panel"?[6,7,8]:expected==="Drain stack"?[4,5]:[1,2,3];
+    if(spec!==0&&!valid.includes(spec))return error(c,"Invalid line type.");
+    if(state.fault && port===state.failedPort && !m.coverOnly)return error(c,"Repair the failed line first.");
+    const key=branches[port];
+    const s=key?(state[key]??={}):state;
+    if((m.concealed!==undefined && typeof m.concealed!=="boolean") ||
+       (m.coverOnly!==undefined && typeof m.coverOnly!=="boolean"))
+      return error(c,"Invalid installation option.");
+    // A visibility edit must never replace bends a second builder just changed.
+    if(m.coverOnly && (!s.feed || s.feed!==m.feed || typeof m.concealed!=="boolean"))
+      return error(c,"Connection changed. Select the fixture again.");
+    if(m.feed===""){
+      if(key)delete state[key];
+      else {delete s.feed;delete s.bends;delete s.concealed;delete s.spec;}
+      return setState(world,r,state);
+    }
+    const head=placed.get(world,String(m.feed||""));
+    if(!head || head.cat!=="build" || head.kind!==expected || !mayEdit(c,world,head) || busy(c,world,head))
+      return error(c,"Wrong source or no permission.");
+    const path=m.coverOnly?s.bends:m.bends;
+    if(!Array.isArray(path) || path.length>48 || path.length%3!==0 || !path.every(n=>Number.isFinite(n)&&Math.abs(n)<=5000))
+      return error(c,"Invalid service route.");
+    let d=0,last=head;
+    for(let i=0;i<path.length;i+=3){
+      const p={x:path[i],y:path[i+1],z:path[i+2]};
+      if(!override(c,world)&&!authorized(world,p,c.user))return error(c,"Route crosses another claim.");
+      d+=dist(last,p);last=p;
+    }
+    if(!(d+dist(last,r)<=40.001))return error(c,"Route exceeds 40 m.");
+    if(port===2 && !gravity(head,path,r))return error(c,"Drain must slope down to the stack.");
+    s.feed=head.id;s.bends=path;
+    if(!m.coverOnly){
+      if(spec){s.spec=spec;state.open=false;state.mix=0;}
+      else delete s.spec;
+    }
+    if(m.concealed)s.concealed=true;
+    else delete s.concealed;
+    setState(world,r,state);
+  }
+
+  function utility(c,world,m){
+    if(!c.state || (c.hp??100)<=0 || !allowed(c,"utility",4,6))return;
+    const r=placed.get(world,String(m.id||""));
+    if(!r || r.cat!=="build" || !services.has(r.kind) || !(dist(centre(r),c.state)<=LIMITS.useReach))return;
+    if(!mayUse(c,world,r))return error(c,"Locked.");
+    const state=stateOf(r);
+    if(m.repair===true){
+      if(!state.fault || !mayEdit(c,world,r) || busy(c,world,r))return error(c,"Cannot repair this line.");
+      const tool=state.fault>=3?584:583;
+      const equippedKit=ac?.holds?.(c,tool) || (tool===583 && ac?.holds?.(c,164));
+      if(!world.creative && m.mode!=="create" && !equippedKit)return error(c,tool===584?"Carry electrical tools.":"Carry plumbing tools or a pipe wrench.");
+      const run=state.failedPort?state[branches[state.failedPort]]:state;
+      if(run)delete run.spec;
+      delete state.fault;delete state.failedPort;
+      return setState(world,r,state);
+    }
+    if(state.fault)return error(c,"Repair the failed line first.");
+    if(wet(r.kind)){
+      const cold=supplied(world,r,0),hot=supplied(world,r,1),drains=supplied(world,r,2);
+      const mode=state.mix||0;
+      if(m.drink===true){
+        if(!state.open || !drains || !cold || mode===2 || (mode===1 && !hot) || r.kind==="Plumbed bath")return;
+        if(c.draft || world.draft || !serve?.(c,world,134,()=>true))return error(c,"Cannot drink right now.");
+        return;
+      }
+      if(!state.open){
+        if(!drains)return error(c,"Connect and open the drain stack.");
+        if(!cold&&!hot)return error(c,"Open the water supply.");
+        state.mix=cold?0:2;state.open=true;
+      }else if(cold&&hot&&drains&&mode<2)state.mix=mode+1;
+      else {state.open=false;state.mix=0;}
+    }else{
+      if(m.drink===true)return;
+      if(!state.open && r.kind==="Switched lamp" && !supplied(world,r,0))return error(c,"Connect and turn on the breaker panel.");
+      if(!state.open && r.kind==="Water heater" && (!supplied(world,r,0)||!supplied(world,r,3)))return error(c,"Connect cold water and breaker power first.");
+      state.open=!state.open;
+    }
+    if(state.open){
+      const port=r.kind==="Water heater"?3:0;
+      const line=port?state.power:state;
+      let fault=0,failedPort=port;
+      if(wet(r.kind)){
+        if(state.mix && state.hot?.spec===3){fault=1;failedPort=1;}
+        else if(r.kind!=="Plumbed basin" && state.waste?.spec===5){fault=2;failedPort=2;}
+      }else if(port || r.kind==="Switched lamp"){
+        if(line?.spec===8)fault=4;
+        else if(port && line?.spec===6)fault=3;
+      }
+      if(fault){
+        state.fault=fault;state.failedPort=failedPort;state.open=false;state.mix=0;
+        state.hp=Math.max(1,state.hp-[0,10,25,0,45][fault]);
+        if(fault>=3){
+          const panel=placed.get(world,line.feed);
+          if(panel?.kind==="Breaker panel")setState(world,panel,{...stateOf(panel),open:false});
+        }
+      }
+    }
+    setState(world,r,state);
   }
 
   function door(c, world, m) {
@@ -551,14 +764,20 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       send(c.ws, result);
     };
     const [kind, product, amount, ...cost] = recipe;
-    const piece = placed.get(world, m.id);
-    if (!piece || piece.cat !== "build" || piece.kind !== kind || stateOf(piece).hp <= 0)
-      return reply(false, "Use a working " + kind.toLowerCase() + " for this recipe.");
     if (!Number.isFinite(c.hp) || c.hp <= 0 || !c.state) return reply(false, "You must be alive to craft.");
-    if (![c.state.x, c.state.y, c.state.z, piece.x, piece.y, piece.z].every(Number.isFinite) || dist(c.state, piece) > 4.5) return reply(false, "Move closer to the station.");
-    if (!mayUse(c, world, piece)) return reply(false, "This station is locked.");
+    if (![c.state.x, c.state.y, c.state.z].every(Number.isFinite)) return reply(false, "Wait for your position to load.");
+    if (m.id === "@hands") {
+      if (!HAND_RECIPES.has(m.recipe)) return reply(false, "Use a working " + kind.toLowerCase() + " for this recipe.");
+    } else {
+      // Older clients still make basic items at a real workbench.
+      const piece = placed.get(world, m.id);
+      if (!piece || piece.cat !== "build" || piece.kind !== kind || stateOf(piece).hp <= 0)
+        return reply(false, "Use a working " + kind.toLowerCase() + " for this recipe.");
+      if (![piece.x, piece.y, piece.z].every(Number.isFinite) || dist(c.state, piece) > 4.5) return reply(false, "Move closer to the station.");
+      if (!mayUse(c, world, piece)) return reply(false, "This station is locked.");
+    }
     // Neither the editor nor legacy free-building rules waive recipe costs.
-    if (!exchange?.(c, cost, product, amount)) return reply(false, "Not enough verified supplies for this recipe.");
+    if (!isItem(product) || !exchange?.(c, cost, product, amount)) return reply(false, "Not enough verified supplies for this recipe.");
     reply(true, "");
   }
 
@@ -579,7 +798,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (c.draft || c.draftJoining || world.draft) return deny("Return to the live world to build a house.");
     if (!world.placedLoaded) return deny("Wait for placed buildings to load.");
     if (m.mode !== "survival" && m.mode !== "create") return deny("Unknown building mode.");
-    const plan = HOUSES.find(p => p.key === m.plan);
+    const plan = HOUSES.find(p => p.key === m.plan) ?? designHome(m.plan);
     if (!plan) return deny("Unknown house plan.");
     const validPoint = p => p && [p.x,p.y,p.z].every(n => Number.isFinite(n) && Math.abs(n) <= 5000);
     if (!validPoint(m) || !Number.isSafeInteger(m.ry) || m.ry % 90 !== 0) return deny("Use a valid position and quarter turn.");
@@ -660,7 +879,8 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
 
     // Claims cover the nearest point on the footprint, including the corners
     // between wall centres. Allow a separate storey overhead or below.
-    const intersects = (r, rx, rz, h) => r && r.y+h > y-.35 && r.y < y+4.12 &&
+    const top = y + 3*(plan.levels || 1) + (plan.parts.some(p=>linkedRoofs.has(p.kind)) ? 2.65 : 1.12);
+    const intersects = (r, rx, rz, h) => r && r.y+h > y-.35 && r.y < top &&
       Math.abs(r.x-x) < w+rx && Math.abs(r.z-z) < d+rz;
     for (const r of existing) {
       if (r.kind === "Claim post" && !authorizedOn(r,c.user) &&
@@ -675,7 +895,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       } else if (slot === "free") {
         rx = rz = .65;
       } else if (slot === "cell") {
-        h = ["Gable roof", "Hip roof", "Skylight roof"].includes(r.kind) ? 1.12 : .3;
+        h = linkedRoofs.has(r.kind) ? 2.65 : ["Gable roof", "Hip roof", "Skylight roof"].includes(r.kind) ? 1.12 : .3;
       }
       if (intersects(r,rx,rz,h)) return reply(false, "A building piece is in the way.");
     }
@@ -715,6 +935,8 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     reply(true, "");
   }
 
+  const crew = workSites({send,error,allowed,canBuild,authorized,dist,
+    resolve:key=>["pine","cott","lodge"].includes(key) ? HOUSES.find(p=>p.key===key) : /^home[23]/.test(key) ? designHome(key) : null});
   function run(c, world, m) {
     // The pack is reserved even if the buyer changed rooms. Other players
     // can still use storage, doors and their own inventory normally.
@@ -729,6 +951,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       error(c, "Create mode requires world building permission."); return true;
     }
     switch (m.t) {
+      case "build_site": crew.run(c, world, m); return true;
       case "build_hello": hello(c, world); return true;
       case "build_place":
         if (reserved(world)) error(c, "A house placement is in progress. Please retry.");
@@ -738,6 +961,8 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       case "build_repair": repair(c, world, m); return true;
       case "build_grade": changeGrade(c, world, m); return true;
       case "build_door_style": doorStyle(c, world, m); return true;
+      case "build_connect": connect(c,world,m);return true;
+      case "build_utility": utility(c,world,m);return true;
       case "build_door": door(c, world, m); return true;
       case "build_auth": auth(c, world, m); return true;
       case "build_hit": hit(c, world, m); return true;

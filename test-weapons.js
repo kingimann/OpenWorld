@@ -9,7 +9,7 @@ import { createWeapons } from "./weapons.js";
 import { generate, itemId } from "./odhash.js";
 import { WEAPONS, weaponById, isItem } from "./weapon-table.js";
 const extra = WEAPONS.filter(w => w.legacy >= 53 && w.legacy <= 64);
-const knives = WEAPONS.filter(w => w.legacy >= 83);
+const knives = WEAPONS.filter(w => w.legacy >= 83 && w.legacy <= 85);
 checkPose.equal(knives.length, 3);
 for(const w of knives){
   checkPose.equal(w.kind, "melee");
