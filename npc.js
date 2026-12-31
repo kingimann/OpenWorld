@@ -99,7 +99,7 @@ export function createNpcs(ctx) {
   function entered(client, world) {
     const now = Date.now();
     for (const rec of npcsOf(world).values()) expireOwner(world, rec, now);
-    const list = [...world.npcs.values()].map((r) => ({ id: r.id, seen: !!r.seenAt, hp: r.hp, max: r.max, down: r.down, owner: r.owner, ph: r.ph, x: r.x, y: r.y, z: r.z, h: r.h }));
+    const list = [...world.npcs.values()].map((r) => ({ id: r.id, seen: !!r.seenAt, hp: r.hp, max: r.max, down: r.down, searched: !!r.searched, downAge: r.down ? (now-r.downAt)/1000 : 0, owner: r.owner, ph: r.ph, x: r.x, y: r.y, z: r.z, h: r.h }));
     send(client.ws, { t: "npcs", now: Date.now(), list });
   }
 
@@ -283,6 +283,27 @@ export function createNpcs(ctx) {
     if (target.hp <= 0) downed(world, target, null, name);
   }
 
+  // Only one search can mint a pickup. Transfers then use the ordinary
+  // first-grab-wins ground ledger, including a full pack or a disconnect.
+  function search(c,m) {
+    const [world,npcs,id]=find(c,m);
+    const r=npcs?.get(id), now=Date.now();
+    const refuse=()=>send(c.ws,{t:"npc_searched",id,ok:false,by:c.id});
+    if(!r?.down || r.searched || !r.seenAt || now>=r.upAt || now-r.downAt>30000 ||
+       c.vehicle || (c.hp??100)<=0 || c.draft || c.draftJoining || c.replaced || !c.state ||
+       dist(c.state,r)>3 || now-(c.npcSearchAt||0)<1000) return refuse();
+    const match=/^(-?\d+)_(-?\d+)\/([pkwt])(\d)$/.exec(id);
+    if(!match) return refuse();
+    const [,x,z,role,index]=match;
+    const [count,max,item,amount]={p:[7,60,2,1],k:[3,80,6,1],w:[2,100,9,2],t:[2,90,17,4]}[role];
+    if(+index>=count || r.max!==max || Math.hypot(r.x-64*x,r.z-64*z)>108) return refuse();
+    const n=ctx.spawnItem?.(world,item,amount,r,c.id);
+    if(!n) return refuse();
+    c.npcSearchAt=now;
+    r.searched=true;
+    broadcast(world,{t:"npc_searched",id,ok:true,n,by:c.id});
+  }
+
   function clock(client, m) {
     send(client.ws, { t: "npc_clock", c: Number.isFinite(m.c) ? m.c : 0, now: Date.now() });
   }
@@ -306,6 +327,7 @@ export function createNpcs(ctx) {
 
   function handle(client, m) {
     switch (m.t) {
+      case "npc_search": search(client,m); return true;
       case "npc_claim": claim(client, m); return true;
       case "npc_state": state(client, m); return true;
       case "npc_hit": hit(client, m); return true;

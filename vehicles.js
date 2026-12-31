@@ -1,3 +1,4 @@
+import { allocateSlot, earthRoom, freeHandles } from "./earthmoving.js";
 // Vehicles shared by everyone in the same server (see PROTOCOL.md in the
 // Unity project, "Vehicle network protocol").
 //
@@ -45,7 +46,7 @@ const VEHICLES = [
   { name: "Van", seats: 3, impact: 1.15 },
   { name: "Police", seats: 4, impact: 1 },
   { name: "Bicycle", seats: 1, impact: .3 },
-  null, // 6 is reserved for the offline skid-steer loader.
+  { name: "Earthmover", seats: 1, impact: .75 }, // placed machines only
   { name: "BoxTruck", seats: 2, impact: 1.15 },
   { name: "Flatbed", seats: 2, impact: 1.15 },
   { name: "ServiceTruck", seats: 2, impact: 1.15 },
@@ -85,7 +86,8 @@ const VEHICLES = [
   { name: "Summit", seats: 4, impact: 1 },
   { name: "FamilySUV", seats: 4, impact: 1 },
 ];
-const vehicleKind = k => Number.isInteger(k) && VEHICLES[k] ? k : -1;
+const vehicleKind = k => Number.isInteger(k) && k!==6 && VEHICLES[k] ? k : -1;
+const SKID_STEER = 6;           // single-mode work lights
 const BICYCLE = 5;               // takes no fuel
 const HORN_MS = 400;             // one horn per this long per driver
 const HIT_COOLDOWN_MS = 800;     // the same driver hurts the same player at most this often
@@ -149,10 +151,10 @@ export function createVehicles(ctx) {
   function fromRecord(r) {
     let d = {};
     try { d = JSON.parse(r.data || "{}"); } catch { /* keep defaults */ }
-    const k = vehicleKind(d?.k);
+    const k = d?.k===6 && int(d.slot,1,65535,0) && int(d.machine,0,3,-1)>=0 ? 6 : vehicleKind(d?.k);
     if (k < 0) return null;
     const half = ((Number(r.ry) || 0) * Math.PI) / 360;
-    return { id: r.id, k, x: r.x, y: r.y, z: r.z, qx: 0, qy: r4(Math.sin(half)), qz: 0, qw: r4(Math.cos(half)), vx: 0, vy: 0, vz: 0,
+    return { id: r.id, k, ...(k===6 && {machine:d.machine,slot:d.slot}), x: r.x, y: r.y, z: r.z, qx: 0, qy: r4(Math.sin(half)), qz: 0, qw: r4(Math.cos(half)), vx: 0, vy: 0, vz: 0,
              hp: 100, fu: 100, e: 0, l: 0, sr: 0, seats: Array(VEHICLES[k].seats).fill(""), at: Date.now(), movedAt: 0, pusher: null, pushAt: 0,
              placedBy: r.owner, placedAt: 0, paint: int(d.paint, 0, 99999, 0), lk: d.lk ? 1 : 0 };
   }
@@ -202,7 +204,7 @@ export function createVehicles(ctx) {
     notifyKeys(world, v);
   }
   const systems = createVehicleSystems(ctx,exit);
-  const summary = (v,world) => ({ sys: systems.info(v), rack: storage.roof(world,v), id: v.id, k: v.k, ...pose(v), hp: v.hp, fu: v.fu, e: v.e, l: v.l, sr: v.sr, seats: [...v.seats], owner: v.placedBy || "", paint: v.paint || 0,
+  const summary = (v,world) => ({ ...(v.slot && {slot:v.slot,machine:v.machine,tool:v.tool,cartUser:v.cartUser}), sys: systems.info(v), rack: storage.roof(world,v), id: v.id, k: v.k, ...pose(v), hp: v.hp, fu: v.fu, e: v.e, l: v.l, sr: v.sr, seats: [...v.seats], owner: v.placedBy || "", paint: v.paint || 0,
                           ...security(v), dn: [...(v.dents || [])], lk: v.lk ? 1 : 0 });
 
   function seated(client) {
@@ -248,10 +250,12 @@ export function createVehicles(ctx) {
   }
 
   function left(client, world) {
+    client.earthRoom=null; client.voxRoom=null; client.voxCredit=0;
     garage.stow(client);
     storage.close(client);
     exit(client, world);
     for (const v of world?.vehicles?.values() || []) {
+      if(v.cartUser===client.id) freeHandles(world,v,broadcast);
       if (v.garage?.user===client) garage.release(world,v);
       if (v.pusher === client.id) v.pusher = null;
       if (v.holder === client.id) returnKey(world, v);
@@ -354,7 +358,7 @@ export function createVehicles(ctx) {
     if (!id) return reject("Unknown vehicle.");
     const list = stateOf(world);
     const known = list.get(id);
-    const k = vehicleKind(m.k);
+    const k = m.k===6 && known?.slot && known.machine!==3 && earthRoom(client,world) ? 6 : vehicleKind(m.k);
     if (k < 0 || (known && known.k !== k) || (!known && PLACE_ID.test(id))) return reject("Unknown vehicle.");
     const seat = key ? 0 : int(m.seat, 0, VEHICLES[k].seats - 1, -1);
     if (seat < 0) return reject("No such seat.");
@@ -420,7 +424,9 @@ export function createVehicles(ctx) {
     v.hp = r3(Math.min(v.hp, pick(m.hp, 0, 100, v.hp)));
     v.fu = r3(Math.min(v.fu, pick(m.fu, 0, 100, v.fu)));
     v.e = flag(m.e, v.e);
-    v.l = flag(m.l, v.l);
+    // 0 off, 1 dipped, 2 high beam. Older clients send only 0 or 1.
+    if (m.l === 0 || m.l === 1) v.l = m.l;
+    else if (m.l === 2) v.l = v.k === BICYCLE || v.k === SKID_STEER ? 1 : 2;
     v.sr = flag(m.sr, v.sr);
     const s = r3(pick(m.s, -1, 1, 0)), g = r3(pick(m.g, -1, 1, 0)), b = r3(pick(m.b, 0, 1, 0));
     broadcast(world, { t: "veh", id: v.id, ...pose(v), vx: v.vx, vy: v.vy, vz: v.vz, s, g, b, e: v.e, l: v.l, sr: v.sr, hp: v.hp, fu: v.fu, pid: client.id }, client);
@@ -444,7 +450,7 @@ export function createVehicles(ctx) {
             seats: Array(VEHICLES[k].seats).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0 };
       list.set(id, v);
     } else {
-      if (v.garage || v.carrier || v.seats[0]) return;
+      if (v.slot || v.garage || v.carrier || v.seats[0]) return;
       if (Math.hypot(me.x - v.x, me.y - v.y, me.z - v.z) > PUSH_RANGE) return;
       if (v.pusher && v.pusher !== client.id && now - v.pushAt <= PUSH_STALE_MS) return;
     }
@@ -758,7 +764,7 @@ export function createVehicles(ctx) {
   function place(client, m) {
     const world = servers.get(client.room);
     const id = typeof m.id === "string" && PLACE_ID.test(m.id) ? m.id : "";
-    const k = vehicleKind(m.k);
+    const k = m.k===6 && earthRoom(client,world) && int(m.machine,0,3,-1)>=0 ? 6 : vehicleKind(m.k);
     if (!world || !id || k < 0 || !client.state) return;
     if (![m.x, m.y, m.z].every(Number.isFinite)) return;
     if (!canBuild(client, world)) return deny(client, id, client.guest ? "Guests can't build. Create an account to build." : "You can't build here.");
@@ -772,11 +778,14 @@ export function createVehicles(ctx) {
     if (!makeRoom(world, list)) return deny(client, id, "This server has too many vehicles.");
     const now = Date.now();
     const paint = int(m.paint, 0, 99999, 0);
+    const slot=k===6?allocateSlot(world,list):0;
+    if(k===6 && !slot) return deny(client,id,"Machine limit reached.");
     const v = { id, k, ...at, ...quat(m, { qx: 0, qy: 0, qz: 0, qw: 1 }), vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0,
                 seats: Array(VEHICLES[k].seats).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0, placedBy: ownerOf(client), placedAt: now, paint };
+    if(slot) Object.assign(v,{machine:m.machine,slot});
     list.set(id, v);
     keep(client, world, v);
-    broadcast(world, { t: "veh_place", id, k, paint, ...pose(v), owner: v.placedBy, pid: client.id }, client);
+    broadcast(world, { t: "veh_place", id, k, paint, ...(slot && {slot,machine:m.machine}), ...pose(v), owner: v.placedBy, pid: client.id }, slot?null:client);
   }
 
   // Writes a placed vehicle to the placed store (its spot, kind and paint).
@@ -786,7 +795,7 @@ export function createVehicles(ctx) {
     const old = placed.get(world, v.id);
     placed.put(world, { id: v.id, cat: CAT, kind: VEHICLES[v.k].name, owner: old?.owner ?? v.placedBy, ownerName: old?.ownerName ?? (client.name || ""),
                         label: VEHICLES[v.k].name, x: v.x, y: v.y, z: v.z, rx: 0, ry: r3(((yaw % 360) + 360) % 360), rz: 0, sx: 1, sy: 1, sz: 1,
-                        data: JSON.stringify({ k: v.k, paint: v.paint || 0, ...(v.lk && { lk: 1 }) }), state: "" });
+                        data: JSON.stringify({ k: v.k, ...(v.slot && {machine:v.machine,slot:v.slot}), paint: v.paint || 0, ...(v.lk && { lk: 1 }) }), state: "" });
   }
 
   // A placed vehicle that this player may change in Create mode right now (empty, not held by someone else).
@@ -798,7 +807,7 @@ export function createVehicles(ctx) {
     if (busy(client, world, id)) return null;
     if (v.garage) { deny(client,id,"Lower the vehicle first."); return null; }
     if (v.carrier) { deny(client, id, "This vehicle is being towed."); return null; }
-    if (v.seats.some((s) => s)) { deny(client, id, "Someone is in it."); return null; }
+    if (v.cartUser || v.seats.some((s) => s)) { deny(client, id, "Someone is in it."); return null; }
     return v;
   }
 
@@ -945,8 +954,9 @@ export function createVehicles(ctx) {
 
   const garage=createGarage(ctx,{stateOf,mayRide,near,towHeading,level,still,systems});
   function parkedLeaks(world,now) {
+    for(const v of world.vehicles?.values()||[]) if(v.cartUser && now-v.cartAt>2400) freeHandles(world,v,broadcast);
     systems.parkedLeaks(world,now);
     garage.tick(world,now);
   }
-  return { parkedLeaks, changeTire:garage.changeTire, handle, pickVehicle, entered, left, closed, seated, repairFromKit, blast };
+  return { mayRide, parkedLeaks, changeTire:garage.changeTire, handle, pickVehicle, entered, left, closed, seated, repairFromKit, blast };
 }

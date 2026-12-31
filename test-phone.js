@@ -18,6 +18,7 @@ const auth = http.createServer((req,res) => {
   const reply = data => { res.setHeader("Content-Type","application/json"); res.end(JSON.stringify(data)); };
   if (req.url === "/auth/v1/user") return reply({ id, email:name+"@test.invalid", user_metadata:{username:name} });
   if (req.url.startsWith("/rest/v1/profiles?")) return reply([{username:name,role:"player"}]);
+  if (req.url==="/rest/v1/rpc/load_player_state")return reply({ids:[68,647,645],amounts:[1,1,1],coins:50});
   reply(req.url.startsWith("/rest/v1/rpc/") ? null : []);
 });
 await new Promise((resolve,reject)=>auth.once("error",reject).listen(0,"127.0.0.1",resolve));
@@ -61,7 +62,7 @@ async function player(name) {
 
 
 function policyChecks(){
-  const make=user=>({id:user,user,room:"one",authed:true,phoneReady:true,blocked:new Set(),ws:{OPEN:1,readyState:1}});
+  const make=user=>({id:user,user,room:"one",authed:true,phoneNumber:"5550000301",phoneReady:true,blocked:new Set(),ws:{OPEN:1,readyState:1}});
   const a=make("A"),b=make("B"), events=[];
   const byUser=new Map([[a.user,a],[b.user,b]]);
   const servers=new Map([["one",{players:byUser}],["two",{players:byUser}]]);
@@ -83,8 +84,60 @@ function policyChecks(){
 async function test(){
   policyChecks();
   const a=await player("Alex"), b=await player("Sam"), c=await player("Kim");
-  for(const p of [a,b,c]) p.send({t:"phone",op:"ready",ready:true});
-  a.send({t:"chat",ch:"whisper",to:b.user,text:"Test message"});
+  let request=1;
+  async function service(p,op,fields={}){
+    p.send({t:"mobile",op,request:++request,...fields});
+    const result=await p.read("mobile");
+    assert.equal(result.request,request);
+    return result;
+  }
+  for (const p of [a,b,c]) {
+    assert.equal((await p.read("wallet")).coins,50);
+    p.send({t:"phone",op:"ready",ready:true});
+  }
+  a.send({t:"phone",op:"dial",peer:b.user});await a.read("phone",null,"unavailable");
+  assert.equal((await service(a,"buy",{price:0})).op,"error");
+  a.send({t:"chat",ch:"whisper",mobile:true,to:b.user,text:"no line"});
+  for (const p of [a,b,c]) {
+    const first=await service(p,"buy",{price:10});
+    assert.equal(first.op,"line",first.reason);
+    p.number=first.number;
+    assert.match(first.number,/^[2-9][0-9]{9}$/);
+    assert.equal((await p.read("wallet")).coins,40);
+    assert.equal((await service(p,"buy",{price:10})).number,p.number);
+    assert.ok(!p.queue.some(m=>m.t==="wallet"||m.t==="chat"));
+  }
+  const match=await service(a,"find",{number:b.number});
+  assert.equal(match.peer,b.user);
+  assert.equal(match.name,"Sam");
+  assert.equal((await service(c,"find",{number:c.number})).op,"error");
+  console.log("ok  activation, invalid price, paid line required, duplicate purchase and number lookup");
+  // Old free launch, forged id and client-supplied position/style cannot create a display.
+  const show={t:"fireworks",kind:2,x:1,y:0,z:0,ry:30};
+  a.send(show);
+  a.send({...show,n:"missing"});
+  a.send({t:"drop",id:647,a:1,x:1,y:0,z:0,ry:30,ref:1});
+  const pack=(await a.read("item")).item;
+  assert.equal(pack.id,647);
+  assert.ok(pack.h);
+  for (const p of [a,b,c]) assert.ok(!p.queue.some(m=>m.t==="fireworks"));
+  a.send({t:"fireworks",n:pack.n,kind:1,x:500});
+  b.send({t:"fireworks",n:pack.n});
+  for (const p of [a,b,c]) {
+    assert.equal((await p.read("item_gone")).n,pack.n);
+    assert.deepEqual(await p.read("fireworks"),show);
+  }
+  c.send({t:"take",n:pack.n});
+  assert.equal((await c.read("take_denied")).n,pack.n);
+  a.send({t:"drop",id:645,a:1,x:1,y:0,z:0,ref:2});
+  const spare=(await a.read("item")).item;
+  a.send({t:"fireworks",n:spare.n});
+  await sleep(80);
+  assert.ok(!b.queue.some(m=>m.t==="fireworks"||m.t==="item_gone"));
+  a.send({t:"take",n:spare.n});
+  assert.equal((await b.read("item_gone")).n,spare.n);
+  console.log("ok  real fireworks, authoritative position, race, consumption and unlit recovery");
+  a.send({t:"chat",ch:"whisper",mobile:true,to:match.peer,text:"Test message"});
   const text=await b.read("chat");
   assert.equal(text.from,a.user);
   assert.equal(text.text,"Test message");
@@ -96,6 +149,7 @@ async function test(){
   const dial=(p,to)=>p.send({t:"phone",op:"dial",peer:to.user});
   const signal=(p,op,id)=>p.send({t:"phone",op,id});
   const voice=(p,channel=17)=>{const data=Buffer.alloc(327,77);data[0]=1;data[3]=channel<<1;p.ws.send(data);};
+  await sleep(3000);
   dial(a,b);
   const ring=await b.read("phone",null,"ringing");
   assert.equal(ring.peer,a.user);

@@ -358,3 +358,11 @@ The server defaults to the existing save path. Before enabling paired commits, b
 
 #### Restricted trade server
 On the official server with the existing Community gateway, apply apparel-trades.sql followed by apparel-delegated.sql after community.sql. Use ATOMIC_TRADES=delegated. Keep COMMUNITY_GATE on the server. No Supabase admin key is needed. The startup probe calls apparel_ready through the gateway and fails startup if the guard or grants are missing. A trade also requires the original proposer's valid account token. Anonymous users cannot submit a trade. Keep both migrations installed and preserve _tradeCommit in every writer during rollback. Leave the setting unset for player-hosted servers.
+
+## Playtest 1.0.23
+
+The welcome message includes the account's saved phone number, the line price, npcSearch and fireworks. Phone lines cost 10 in-game coins and require a carried handset in a normal room. Calls and mobile whispers require lines on both accounts. General chat and proximity voice stay independent. Check test-phone.js, test-phones.js and test-voice.js.
+
+Fireworks use registry 606. The client places a single item. A nearby ignition request spends the placed item once before broadcasting the pattern at the stored location. A dropped phone does not transfer its line. NPC searches use the same ground item ledger.
+
+The vehicle update includes headlights, machine and wheelbarrow state. Dedicated servers leave newer terrain operations disabled by default. Enable VOXEL_EARTHWORKS, VOXEL_SQUARE_CUTS and VOXEL_PRESSURE_STROKES only in rooms with compatible clients. Older players cannot replay terrain logs with the new operations. Run test-voxel.js, test-earthmoving.js and test-vehicles.js before enabling them.

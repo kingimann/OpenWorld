@@ -1,11 +1,12 @@
+import { createEarthworks } from "./earthmoving.js";
 // Voxel land digging (the game's Assets/Studio/Voxel, Network/StudioVoxelNet.cs).
 //
 // On the "voxel" map the ground is voxels players dig with a shovel. Every
 // change is an operation of 16 bytes (VoxelOp.Write in the game):
 //
-//   byte 0  kind: 1 = dig (scoop a ball out), 2 = deposit (drop loose soil)
+//   byte 0  kind: 1 = round dig, 2 = deposit, 8 = square dig (matching clients)
 //   byte 1  material of deposited soil (4 sand, 5 loose dirt)
-//   2..3    size, uint16 LE: dig radius in mm, or deposit volume in litres
+//   2..3    size, uint16 LE: dig radius or half-width in mm, or deposit volume in litres
 //   4..15   x, y, z float32 LE (metres)
 //
 // The game applies operations in one order and the maths is deterministic, so
@@ -16,7 +17,7 @@
 // Checks: the world's map is "voxel" (when the world says), the player is in
 // the world and near the spot, the size is a shovelful, not too fast, the spot
 // isn't inside a claim post the player isn't authorized on (build.js), and
-// soil isn't made from nothing: each dig credits at most a full scoop ball of
+// soil isn't made from nothing: each dig credits at most a full scoop of
 // soil (the most it can remove) and each deposit spends from that credit.
 //
 // The list persists in the placed store (cat "voxel", records "vx<n>" of up to
@@ -54,8 +55,15 @@ export function decodeOp(b64) {
   if (b.length !== OP) return { error: "That isn't a digging step." };
   const kind = b[0], mat = b[1], size = b.readUInt16LE(2);
   const x = b.readFloatLE(4), y = b.readFloatLE(8), z = b.readFloatLE(12);
-  if (kind !== 1 && kind !== 2) return { error: "That isn't a digging step." };
+  if (kind !== 1 && kind !== 2 && kind !== 8) return { error: "That isn't a digging step." };
   if (![x, y, z].every((v) => Number.isFinite(v) && Math.abs(v) < 1e6)) return { error: "That spot is out of the world." };
+  if (kind === 8) {
+    // Exactly one cell at a grid point, or eight around a cell centre.
+    const offset = size === 250 ? .125 : 0;
+    if (mat !== 0 || (size !== 125 && size !== 250) ||
+        ![x, y, z].every(v => Number.isInteger((v - offset) * 4)))
+      return { error: "Invalid square scoop." };
+  }
   if (kind === 1 && (size < 1 || size > V.maxRadiusMm)) return { error: "That scoop is too big." };
   if (kind === 2 && (size < 1 || size > V.maxLitres)) return { error: "That's too much soil at once." };
   if (kind === 2 && mat !== 4 && mat !== 5) return { error: "That soil isn't loose." };
@@ -65,7 +73,9 @@ export function decodeOp(b64) {
 // Most soil a dig of radius r (m) can remove: the whole ball.
 export const digCredit = (r) => (4 / 3) * Math.PI * r * r * r;
 
-export function createVoxel({ servers, send, broadcast, placed }) {
+// Keep old builds on the original journal format. Only enable on servers
+// whose minimum client build can replay square cuts, even after reconnect.
+export function createVoxel({ pressureStrokes=process.env.VOXEL_PRESSURE_STROKES==="1", servers, send, broadcast, placed, canUse=(c,w,v)=>!v.lk || v.placedBy===c.user, earthworks=process.env.VOXEL_EARTHWORKS==="1", squareCuts = process.env.VOXEL_SQUARE_CUTS === "1" }) {
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const refuse = (c, n, msg) => send(c.ws, { t: "vox_refused", n, msg });
   const isVoxel = (world) => !world.map || world.map === "voxel";
@@ -116,21 +126,26 @@ export function createVoxel({ servers, send, broadcast, placed }) {
   }
 
   // Outside every claim, or authorized on every claim covering the spot.
-  function mayDig(world, user, at) {
-    const claims = placed.list(world, "build").filter((r) => r.kind === "Claim post" && Math.hypot(r.x - at.x, r.z - at.z) <= V.claimRadius);
+  function mayDig(world, user, at, pad=0) {
+    const claims = placed.list(world, "build").filter((r) => r.kind === "Claim post" && Math.hypot(r.x - at.x, r.z - at.z) <= V.claimRadius+pad);
     return claims.every((cl) => {
       if (cl.owner && cl.owner === user) return true;
       try { const d = JSON.parse(cl.data || "{}"); return Array.isArray(d.auth) && d.auth.includes(user); } catch { return false; }
     });
   }
 
-  function hello(c, world) {
+  function hello(c, world, m) {
+    if (c.voxRoom!==world) { c.voxRoom=world; c.voxCredit=0; }
+    c.earthRoom=earthworks && world.map==="voxel" && m.earth===1 && !c.guest && !c.draft && !c.draftJoining ? world : null;
+    // Enable only for rooms with a client floor that understands journal kinds 26 and 27.
+    c.pressureRoom = pressureStrokes && c.earthRoom===world && m.pressure===true ? world : null;
+    c.voxSquareRoom = squareCuts && m.squareCuts === true ? world.id : null;
     const l = listOf(world);
     const per = V.opsPerRecord;
     const of = Math.max(1, Math.ceil(l.count / per));
     for (let part = 0; part < of; part++) {
       const from = part * per * OP, to = Math.min(l.count, (part + 1) * per) * OP;
-      send(c.ws, { t: "vox_world", part, of, q: l.count, data: l.buf.subarray(from, to).toString("base64") });
+      send(c.ws, { t: "vox_world", part, of, earth:c.earthRoom===world?1:0, pressure:c.pressureRoom===world, squareCuts: c.voxSquareRoom === world.id, q: l.count, data: l.buf.subarray(from, to).toString("base64") });
     }
   }
 
@@ -141,21 +156,26 @@ export function createVoxel({ servers, send, broadcast, placed }) {
     if (o.error) return refuse(c, n, o.error);
     const s = c.state;
     if (!s) return refuse(c, n, "Stand in the world first.");
-    const reach = o.kind === 1 ? V.digReach : V.depositReach;
+    if (o.kind === 8 && (!squareCuts || c.voxSquareRoom !== world.id))
+      return refuse(c, n, "This room only supports circular cuts.");
+    const reach = o.kind === 2 ? V.depositReach : V.digReach;
     if (Math.hypot(s.x - o.x, s.y - o.y, s.z - o.z) > reach) return refuse(c, n, "That's too far away.");
     if (!allowed(c)) return refuse(c, n, "Slow down a little.");
     if (!mayDig(world, c.user, o)) return refuse(c, n, "That ground is inside someone's claim.");
     const l = listOf(world);
     if (l.count >= V.maxOps) return refuse(c, n, "This world can't take any more digging.");
-    if (o.kind === 1) {
-      c.voxCredit = Math.min(V.maxCredit, (c.voxCredit || 0) + digCredit(o.size / 1000));
+    if (o.kind !== 2) {
+      // The deposit protocol uses whole litres. A single cell is 15.625 L.
+      const credit = o.kind === 8 ? (o.size === 250 ? .125 : .016) : digCredit(o.size / 1000);
+      c.voxCredit = Math.min(V.maxCredit, (c.voxCredit || 0) + credit);
     } else {
       const v = o.size / 1000;
       if ((c.voxCredit || 0) + 1e-6 < v) return refuse(c, n, "You have no soil to drop.");
       c.voxCredit -= v;
     }
+    if(o.kind===2 && c.earthRoom===world) o.bytes[0]=13;
     const q = append(world, o.bytes);
-    broadcast(world, { t: "vox_op", q, by: c.id, n, o: m.o });
+    broadcast(world, { t: "vox_op", q, by: c.id, n, o: o.bytes.toString("base64") });
   }
 
   function handle(c, m) {
@@ -167,8 +187,10 @@ export function createVoxel({ servers, send, broadcast, placed }) {
     return true;
   }
 
+  const earth=createEarthworks({send,broadcast,mayDig,append,listOf,maximum:V.maxOps,canUse});
   function run(c, world, m) {
-    if (m.t === "vox_hello") hello(c, world);
+    if (m.t==="vox_work") return earth(c,world,m);
+    if (m.t === "vox_hello") hello(c, world, m);
     else if (m.t === "vox_op") op(c, world, m);
   }
 

@@ -88,8 +88,9 @@ export const isPhone = (id) => Number.isInteger(id) && id >= 66 && id <= 69;
 export const LOCKPICK = 70;
 export const GUN_PARTS = Array.from({ length: 15 }, (_, i) => (i < 12 ? 71 : 74) + i);
 export const IMPACT_TOOLS = [578, 579];
-export const isPocketItem = id => IMPACT_TOOLS.includes(id) || GUN_PARTS.includes(id) || isPhone(id) || id === LOCKPICK;
-export const TRACKED_ITEMS = [48, 49, 577, 51, 52, 66, 67, 68, 69, LOCKPICK, ...GUN_PARTS, ...IMPACT_TOOLS, ...Array.from({length:63},(_,i)=>580+i)];
+export const FIREWORKS = [645,646,647];
+export const isPocketItem = id => FIREWORKS.includes(id) || IMPACT_TOOLS.includes(id) || GUN_PARTS.includes(id) || isPhone(id) || id === LOCKPICK;
+export const TRACKED_ITEMS = [48, 49, 577, 51, 52, 66, 67, 68, 69, LOCKPICK, ...GUN_PARTS, ...IMPACT_TOOLS, ...FIREWORKS, ...Array.from({length:63},(_,i)=>580+i)];
 // Variant numbers are the same immutable values as InventoryModel and ODStudioContent.
 export const FIRST_SHOE = 184, FIRST_HAT = 571, APPAREL_END = 575;
 export const isApparel = id => Number.isInteger(id) && id >= FIRST_SHOE && id < APPAREL_END;
