@@ -43,7 +43,7 @@ import { createNpcs } from "./npc.js";
 import { createBlueprintStore } from "./blueprint-store.js";
 import { createShop } from "./shop.js";
 import { createGrenades } from "./grenades.js";
-import { CASH, CASH_STACK, WEAPONS, needsGearSupport, isKit, isSupply, isPocketItem, isItem, isTracked, isApparel, FIRST_SHOE, FIRST_HAT, APPAREL_END, TRACKED_ITEMS, GUN_PARTS } from "./weapon-table.js";
+import { CASH, CASH_STACK, WEAPONS, needsGearSupport, isKit, isSupply, isPocketItem, isItem, isTracked, isApparel, FIRST_SHOE, FIRST_HAT, APPAREL_END, TRACKED_ITEMS, GUN_PARTS, FIREWORKS } from "./weapon-table.js";
 import { fireDamage, fireSnapshot, resetFire } from "./fire.js";
 import { sendFirePatches } from "./fx.js";
 import { createNeeds } from "./needs.js";
@@ -137,6 +137,7 @@ const starterLeft = (w, item) => (w.seedItems?.get(item.id) ?? 0) >= item.a &&
   (item.inner || []).every((i) => (STARTER_BAG.get(i.id) ?? 0) >= i.a);
 
 import { randomUUID } from "node:crypto";
+import { validNumber } from "./mobile.js";
 export function createPlay(ctx) {
   const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME, ac, skyOf } = ctx;
   const mutes = new Map();      // user -> until
@@ -149,7 +150,7 @@ export function createPlay(ctx) {
   const shop = createShop({ send, ac, here, touch });   // shops and the cash purse (shop.js)
   // Cash (item 45): its ledger is the purse, so drops, pickups and chests move the balance (anticheat.js).
   ac.useCash?.({ get: (c) => (Number.isInteger(c.coins) ? c.coins : null), add: (c, n) => shop.addCash(c, n) });
-  const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE,
+  const npcs = createNpcs({ servers, send, broadcast, ac, here, downed, touch, HIT_DAMAGE, HIT_RANGE, spawnItem,
                             weaponHit: (c, m, metres, what, target) => weapons.check(c, m, metres, what, target) });   // weapon hits on NPCs (weapons.js)
   const weapons = createWeapons({ send, broadcast, ac, here, touch, walls:w=>store()?.list?.(w,"build")??[] });   // drawn weapons, shots and weapon hits (weapons.js)
   const wildlife = createWildlife({ servers, send, broadcast, ac, here, downed, touch, spawnItem });   // animals, their loot (wildlife.js)
@@ -499,6 +500,7 @@ export function createPlay(ctx) {
     if (client.chatTokens < 1) return notice(client.user, "You are sending messages too fast.");
     client.chatTokens -= 1;
     touch(client);
+    if (m.mobile === true && m.ch !== "whisper") return;
     const ch = ["server", "lobby", "party", "whisper"].includes(m.ch) ? m.ch : client.room ? "server" : "lobby";
     const out = { t: "chat", ch, from: client.user, id: client.id, name: client.name, role: client.role,
         text: msg, at: now, clan: client.clan || "", mid: now.toString(36)+"-"+(++chatSerial).toString(36) };
@@ -531,6 +533,8 @@ export function createPlay(ctx) {
       if (!target?.authed) return notice(client.user, "That player is not online.");
       if (target === client) return;
       if (blocks(client, target)) return notice(client.user, "You can't message that player.");
+      if (m.mobile === true && (!client.phoneNumber || !target.phoneNumber || target.guest || client.guest))
+        return notice(client.user, "That player is not online.");
       const whisper = { ...out, to: target.user, toName: target.name };
       send(target.ws, whisper);
       send(client.ws, whisper);
@@ -883,6 +887,26 @@ export function createPlay(ctx) {
   }
 
   // First grab wins. The loser is told so the game can hand the item back.
+  // A fuse spends a single world pickup. Never credit it as a take, and
+  // derive both the burst pattern and position from the room's ground store.
+  function ignite(client, m) {
+    const [world, w] = here(client);
+    if (!world || world.players.get(client.id)!==client || !client.state || client.hp<=0 ||
+        client.blueprintBusy || typeof m.n!=="string") return;
+    const item=w.items.get(m.n);
+    const kind=item ? FIREWORKS.indexOf(item.id) : -1;
+    if (kind<0 || item.a!==1 || !ac.reach(client,"lighting fireworks",dist(item,client.state),3)) return;
+    const now=Date.now();
+    if (now<client.nextFireworks || now<world.nextFireworks)
+      return notice(client.user,"Wait a moment before the next display.");
+    if (!removeGround(world,w,item.n)) return;
+    client.nextFireworks=now+9800;
+    world.nextFireworks=now+1250;
+    const packet={t:"fireworks",kind,x:item.x,y:item.y,z:item.z,ry:item.ry||0};
+    for (const p of world.players.values())
+      if (p.state && !blocks(client,p) && dist(p.state,item)<=90) send(p.ws,packet);
+  }
+
   function take(client, m) {
     const [world, w] = here(client);
     if (!world) return;
@@ -1128,6 +1152,7 @@ export function createPlay(ctx) {
     }
     if (!current()) return false;
     if ((ctx.blueprintRpc || ctx.tradeRpc) && !guest) client.blueprintBase = structuredClone(saved ?? {});
+    client.phoneNumber = validNumber(saved?.phoneNumber) ? saved.phoneNumber : null;
     client.save = saved ? { ...saved } : {}; // purse and supply changes may precede the first pack update
     client.saveDirty = false;
     shop.signedIn(client, saved);
@@ -1701,6 +1726,7 @@ export function createPlay(ctx) {
       case "grenade_throw":
       case "kit_use":
       case "supply_status": return supplyAction(client, m);
+      case "fireworks": return ignite(client, m);
       case "drop": return drop(client, m);
       case "take": return take(client, m);
       case "chest": return chest(client, m);

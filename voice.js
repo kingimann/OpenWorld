@@ -46,7 +46,7 @@ export function createVoice(ctx) {
     end(c);
   }
   function eligible(c) {
-    return c?.authed && !c.guest && c.phoneReady && !isMuted?.(c.user) &&
+    return c?.authed && !c.guest && !!c.phoneNumber && c.phoneReady && !isMuted?.(c.user) &&
       c.ws.readyState === c.ws.OPEN && servers.get(c.room)?.players.get(c.id) === c;
   }
   function phone(c,m) {

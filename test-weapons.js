@@ -46,6 +46,11 @@ function assertCatalog() {
                      { phase: 4.5 }, { ms: -1 }, { ms: 500 }, { ms: "5" }, { pitch: NaN }, { phase: 0 }])
     draw("rifle", { ...pose, ...bad });
   checkPose.equal(out.length, 0);
+  // Full 32-round pack, including lift + return, can outlast a normal service clip.
+  draw("rifle", { ...pose, phase: 4, ms: 5200, duration: 13180 });
+  checkPose.equal(out.pop().pose.ms, 5200);
+  draw("rifle", { ...pose, phase: 4, duration: 14001 });
+  checkPose.equal(out.length, 0);
   draw("rifle", { ...pose, phase: 5, duration: 880 });
   checkPose.equal(out.pop().pose.phase, 5);
   actor.arm.at -= 1000;
@@ -63,6 +68,16 @@ function assertCatalog() {
   draw("bow", { ...pose, phase: 5 });
   draw("bow", { ...pose, phase: 1, duration: 0, ms: 0, pull: 100 });
   checkPose.equal(out.length, 0);
+  // Switching back must relay even if all other fields are unchanged.
+  const ready = { ...pose, phase: 1, duration: 0, ms: 0 };
+  for (const kind of ["rifle", "pistol", "shotgun"]) {
+    draw(kind, { ...ready, left: true });
+    checkPose.equal(out.pop().pose.left, true);
+    draw(kind, { ...ready, left: false });
+    checkPose.deepEqual(out.pop().pose, ready);
+  }
+  draw("bow", { ...ready, left: true });
+  checkPose.deepEqual(out.pop().pose, ready);
   actor.nextPoseWindow = Date.now() + 5000;
   actor.poseCount = 0;
   for (let i = 0; i < 20; ++i) draw("bow", { ...pose, pitch: i });
@@ -134,8 +149,9 @@ ann.say({ t: "arm", w: PISTOL, aim: true, mods: 132 });
 assert((await ben.next(m => m.t === "arm")).mods === 132, "attachment-only change reaches a second player");
 ann.say({ t: "arm", w: PISTOL, aim: false, mods: 132 });
 await ben.next((m) => m.t === "arm" && m.aim === false);
-const reload = { phase: 4, ms: 104, duration: 1450, pitch: -14, pull: 0, arrow: false };
-ann.say({ t: "arm", w: PISTOL, aim: false, mods: 132, pose: reload });
+const reload = { phase: 4, ms: 104, duration: 6130, pitch: -14, pull: 0, arrow: false };
+const carry = { primary:25, secondary:26, primaryMods:132, secondaryMods:64, hand:1 };
+ann.say({ t: "arm", w: PISTOL, aim: false, mods: 132, pose: reload, carry });
 const exchange = await ben.next(m => m.t === "arm");
 assert(exchange.pose?.phase === 4 && exchange.pose.pitch === -14 && exchange.mods === 132, "reload and pitch reach a peer without losing attachments");
 const cal = await guest("Cal");
@@ -144,6 +160,16 @@ await cal.next((m) => m.t === "welcome");
 const arms = await cal.next((m) => m.t === "arms");
 assert(arms.list.length === 1 && arms.list[0].id === annId && arms.list[0].w === PISTOL && arms.list[0].mods === 132, "a player who arrives is told what everyone has drawn");
 
+checkPose.deepEqual(exchange.carry, carry);
+checkPose.deepEqual(arms.list[0].carry, carry);
+ann.say({t:"arm",w:"",carry:{...carry,hand:0}});
+const stowed=await ben.next(m=>m.t==="arm" && !m.w);
+assert(stowed.carry.hand===0 && stowed.carry.secondary===26,"empty hands still show both equipped weapons");
+ann.say({t:"arm",w:"",carry:{primary:25,secondary:999,primaryMods:999999,hand:2}});
+const removed=await ben.next(m=>m.t==="arm" && !m.w);
+assert(removed.carry.secondary===0 && !removed.carry.primaryMods && !removed.carry.hand,"slot removal and invalid visuals sanitized");
+ann.say({t:"arm",w:""});
+assert(!(await ben.next(m=>m.t==="arm")).carry,"empty slots clear both mounts");
 const late = arms.list[0].pose;
 assert(late?.pitch === -14 && (late.phase === 1 || (late.phase === 4 && late.ms >= reload.ms)),
   "the joining peer receives current reload progress or ready after timeout");

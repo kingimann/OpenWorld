@@ -93,6 +93,10 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
 
   // Every save carries the server's purse.
   function stamp(client, data) {
+    if (data && typeof data === "object") {
+      if (client.phoneNumber) data.phoneNumber = client.phoneNumber;
+      else delete data.phoneNumber;
+    }
     if (data && typeof data === "object" && Number.isInteger(client.coins)) data.coins = client.coins;
   }
 

@@ -111,7 +111,13 @@ assert(seen.pid === ann.id && close(seen.x, step.x) && seen.vx === 10 && seen.s 
        "the driver's report is relayed to the others with pid");
 assert(await ann.none(isVeh("veh", V), 200), "the driver does not get their own report back");
 await pause(100);
-ben.say({ ...step, x: v0.x + 6 });
+for (const [l, expected] of [[2, 2], [17, 2], [0, 0], [1, 1]]) {
+  ann.say({ ...step, l });
+  const lamps = await ben.next(isVeh("veh", V));
+  assert(lamps.l === expected, `vehicle headlight mode ${l} relays as ${expected}`);
+  await pause(100);
+}
+ben.say({ ...step, l: 2, x: v0.x + 6 });
 assert(await ann.none(isVeh("veh", V)), "passengers cannot drive");
 
 ann.say({ ...step, x: v0.x + 500 });

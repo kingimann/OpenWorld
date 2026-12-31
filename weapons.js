@@ -25,7 +25,6 @@
 // "weapon", and firing rounds the ledger doesn't have as "items". The numbers
 // live in weapon-table.js (same as Assets/Studio/Weapons/StudioWeapons.cs).
 import * as odhash from "./odhash.js";
-import { rewind, crossesWall } from "./motion-stream.js";
 import { GUN_PARTS, WEAPONS, K_MELEE, K_SHOT, weaponById, falloff } from "./weapon-table.js";
 
 export { K_MELEE, K_SHOT, falloff };
@@ -51,44 +50,42 @@ function motion(w, p) {
   if (![phase, ms, duration, pitch, pull].every(Number.isInteger) ||
       phase < 1 || phase > 6 || Math.abs(pitch) > 85 || pull < 0 || pull > 100 ||
       typeof arrow !== "boolean" || ms < 0 || ms > duration ||
-      (phase === 1 ? duration !== 0 : duration < 50 || duration > 4000)) return;
+      (phase === 1 ? duration !== 0 : duration < 50 || duration > (phase === 4 && (w.kind === "pistol" || w.kind === "rifle") ? 14000 : 4000))) return;
   if ((phase === 4 && w.kind === "melee") ||
       (phase === 5 && (w.kind === "melee" || w.kind === "bow")) ||
       (phase === 6 && w.kind !== "melee") ||
       (w.kind !== "bow" && (pull || arrow)) ||
       (pull && (!arrow || phase !== 1))) return;
-  return { phase, ms, duration, pitch, pull, arrow };
+  const pose = { phase, ms, duration, pitch, pull, arrow };
+  if (p.left === true && phase === 1 && ["pistol", "rifle", "shotgun"].includes(w.kind)) pose.left = true;
+  return pose;
 }
 
 // Advance a one-shot action for a late joiner. Never replay a finished stow.
 function snapshot(c, now) {
-  const { id: w, aim, mods, pose } = c.arm;
+  const { id: w = "", aim = false, mods, pose } = c.arm || {};
   const note = { id: c.id, w, aim, mods: mods || 0 };
+  if (c.carry) note.carry = c.carry;
   if (pose) {
     const ms = pose.ms + Math.max(0, now - c.arm.at);
     if (pose.phase === 1) note.pose = pose;
     else if (ms < pose.duration) note.pose = { ...pose, ms };
-    else if (pose.phase === 3) return null;
+    else if (pose.phase === 3) return c.carry ? {id:c.id, w:"", aim:false, mods:0, carry:{...c.carry,hand:0}} : null;
     else note.pose = { ...pose, phase: 1, ms: 0, duration: 0 };
   }
   return note;
 }
 
+import {rewind,crossesWall} from "./motion-stream.js";
 export function createWeapons({ send, broadcast, ac, here, touch, walls }) {
   const num = (v, limit) => (Number.isFinite(v) ? Math.max(-limit, Math.min(limit, v)) : 0);
   const round = (v) => Math.round(v * 1000) / 1000;
 
-  function arm(client, m) {
-    const [world] = here(client);
-    if (!world) return;
-    const w = m.w === "vector" && world.creative && client.vectorTool
-      ? {id:"vector",kind:"tool"} : m.w ? weapon(String(m.w)) : null;
-    if (m.w && !w) return ac.malformed(client, "unknown weapon drawn");
-    const aim = !!w && m.aim === true;
+  function checkedMods(client, w, bits) {
     // Five two-bit visual selections. Neither these nor the replay
     // pattern below enter damage, cadence or ammo accounting.
     let mods = w && ["pistol", "rifle", "shotgun"].includes(w.kind) &&
-      Number.isInteger(m.mods) && m.mods >= 0 && m.mods <= (client.itemCamo ? 262143 : client.gunParts ? 1023 : 255) ? m.mods : 0;
+      Number.isInteger(bits) && bits >= 0 && bits <= (client.itemCamo ? 262143 : client.gunParts ? 1023 : 255) ? bits : 0;
     // Legacy clients have cosmetic presets. Inventory clients must own each selection.
     if (client.gunParts && mods) {
       for (let slot = 0; slot < 5; slot++) {
@@ -99,13 +96,44 @@ export function createWeapons({ send, broadcast, ac, here, touch, walls }) {
           mods &= ~(3 << (10 + (slot === 4 ? 6 : 2 * slot)));
       }
     }
+    return mods;
+  }
+
+  // Only two cosmetic slots. Never grant items or allow firing from this data.
+  function equipment(client, world, c, active) {
+    if (!c || typeof c !== "object") return null;
+    const slot = id => id === 16 || (id === 89 && world.creative && client.vectorTool)
+      ? {legacy:id} : WEAPONS.find(x => x.legacy === id);
+    const a = slot(c.primary), b = slot(c.secondary);
+    if (!a && !b) return null;
+    const selected = active?.id === "vector" ? 89 : active?.legacy || 16;
+    const hand = c.hand === 1 && a?.legacy === selected ? 1 : c.hand === 2 && b?.legacy === selected ? 2 : 0;
+    return {primary:a?.legacy || 0, secondary:b?.legacy || 0, hand,
+      primaryMods:checkedMods(client,a,c.primaryMods), secondaryMods:checkedMods(client,b,c.secondaryMods)};
+  }
+
+  function sameCarry(a,b) {
+    return a?.primary === b?.primary && a?.secondary === b?.secondary && a?.hand === b?.hand &&
+      a?.primaryMods === b?.primaryMods && a?.secondaryMods === b?.secondaryMods;
+  }
+
+  function arm(client, m) {
+    const [world] = here(client);
+    if (!world) return;
+    const w = m.w === "vector" && world.creative && client.vectorTool
+      ? {id:"vector",kind:"tool"} : m.w ? weapon(String(m.w)) : null;
+    if (m.w && !w) return ac.malformed(client, "unknown weapon drawn");
+    const aim = !!w && m.aim === true;
+    const mods = checkedMods(client, w, m.mods);
+    const carry = equipment(client, world, m.carry, w);
+    const changed = !sameCarry(client.carry, carry);
     const before = client.arm;
     const at = Date.now();
     const pose = motion(w, m.pose);
-    if (before?.id === w?.id && (!w || (before.aim === aim && before.mods === mods))) {
+    if (!changed && before?.id === w?.id && (!w || (before.aim === aim && before.mods === mods))) {
       if (!pose) return;
       const prev = before.pose;
-      if (prev && Object.keys(pose).every(k => pose[k] === prev[k])) return;
+      if (prev && !!prev.left === !!pose.left && Object.keys(pose).every(k => pose[k] === prev[k])) return;
       // The Unity owner samples at 8 Hz. Permit short bursts from jitter,
       // and never hold back a real change of weapon, sights or attachments.
       if (at >= (client.nextPoseWindow || 0)) {
@@ -114,9 +142,11 @@ export function createWeapons({ send, broadcast, ac, here, touch, walls }) {
       }
       if (++client.poseCount > 12) return;
     }
+    client.carry = carry;
     client.arm = w ? { id: w.id, aim, mods, at, pose } : null;
     if (before?.id !== client.arm?.id) client.shot = null;
     const note = { t: "arm", id: client.id, w: w ? w.id : "", aim, mods };
+    if (carry) note.carry = carry;
     if (pose) note.pose = pose;
     broadcast(world, note, client);
   }
@@ -211,12 +241,13 @@ export function createWeapons({ send, broadcast, ac, here, touch, walls }) {
   // Everyone's drawn weapon for a player who just arrived.
   function entered(client, world) {
     const now = Date.now();
-    const list = [...world.players.values()].filter(c => c !== client && c.arm).map(c => snapshot(c, now)).filter(Boolean);
+    const list = [...world.players.values()].filter(c => c !== client && (c.arm || c.carry)).map(c => snapshot(c, now)).filter(Boolean);
     if (list.length) send(client.ws, { t: "arms", list });
   }
 
   function left(client) {
     client.arm = null;
+    client.carry = null;
     client.nextPoseWindow = client.poseCount = 0;
     client.shot = null;
     client.fire = null;

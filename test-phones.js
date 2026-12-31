@@ -2,6 +2,7 @@
 // No sockets, credentials or remote database.
 import assert from "node:assert/strict";
 import { createAntiCheat } from "./anticheat.js";
+import { createMobile, linePrice } from "./mobile.js";
 import { createPlay } from "./play.js";
 import { generate, itemId, wireOf } from "./odhash.js";
 import { isItem, isPhone, isSupply, weaponById } from "./weapon-table.js";
@@ -47,13 +48,20 @@ const env = {
 };
 const ac=createAntiCheat(env), play=createPlay({...env,ac});
 async function connect() {
-  const c={id:"buyer",user:"player",token:"test",ws:{readyState:1,OPEN:1},state:pos,room:world.id};
+  const c={authed:true,id:"buyer",user:"player",token:"test",ws:{readyState:1,OPEN:1},state:pos,room:world.id};
   world.players.set(c.id,c);
   env.byUser.set(c.user,c);
   assert.equal(await play.signedIn(c),true);
   return c;
 }
 let person=await connect();
+const mobile=createMobile({...env,charge:play.charge,ac});
+function activate(){
+  mobile.request(person,{op:"buy",request:4,price:linePrice});
+  return replies.pop();
+}
+assert.equal(activate().op,"error","requires a phone");
+assert.equal(person.coins,200);
 function trade(buy=[],sell=[],n="0_0/k2") {
   person.shopAt=0;
   play.handle(person,{t:"shop_trade",n,buy,sell,...pos});
@@ -76,7 +84,9 @@ assert.ok(ac.holds(person,67,2));
 assert.ok(!ac.holds(person,67,3));
 
 // Saves aggregate counts. World and storage cells hold individual devices.
-play.handle(person,{t:"save",data:{ids,hi:ids.map(wireOf),amounts:[1,2,1,1]}});
+assert.equal(activate().op,"error","insufficient funds");
+play.handle(person,{t:"save",data:{phoneNumber:"5550000123",ids,hi:ids.map(wireOf),amounts:[1,2,1,1]}});
+assert.equal(person.save.phoneNumber,undefined,"cannot claim a number from a client save");
 await play.saveAll();
 assert.deepEqual(saved.amounts,[1,2,1,1]);
 assert.deepEqual(saved.hi,ids.map(wireOf));
@@ -109,5 +119,30 @@ assert.ok(!ac.holds(person,66) && ac.holds(person,67) && !ac.holds(person,68) &&
 await play.saveAll();
 assert.deepEqual(saved.ids,[67]);
 assert.deepEqual(saved.amounts,[1]);
+world.creative=true;
+assert.equal(activate().op,"error","no purchase with Creative funds");
+world.creative=false;
+const number=activate().number;
+assert.match(number,/^[2-9][0-9]{9}$/);
+assert.equal(person.coins,74-linePrice);
+play.handle(person,{t:"save",data:{ids:[67],hi:[wireOf(67)],amounts:[1],phoneNumber:"5550000123"}});
+assert.equal(person.save.phoneNumber,number);
+await play.saveAll();
+assert.equal(saved.phoneNumber,number);
+person=await connect();
+assert.equal(person.phoneNumber,number,"saved line after reconnect");
+assert.equal(activate().number,number);
+assert.equal(person.coins,74-linePrice,"only charged once");
+console.log("Line saved, spoofed number rejected and reconnect passed");
 console.log("Phone prices, permissions, purchases, save/restore, storage, pickups and sales passed");
+const displays=[645,646,647];
+const money=person.coins;
+assert.ok(trade(displays.flatMap(id=>[id,1])));
+assert.equal(person.coins,money-25);
+const contents=[67,...displays];
+play.handle(person,{t:"save",data:{ids:contents,hi:contents.map(wireOf),amounts:[1,1,1,1]}});
+await play.saveAll();
+person=await connect();
+for(const id of displays)assert.ok(ac.holds(person,id),"saved firework "+id);
+console.log("Firework purchases, exact prices and reconnect passed");
 process.exit(0); // createPlay starts recurring world timers
