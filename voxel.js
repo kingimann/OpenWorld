@@ -75,7 +75,7 @@ export const digCredit = (r) => (4 / 3) * Math.PI * r * r * r;
 
 // Keep old builds on the original journal format. Only enable on servers
 // whose minimum client build can replay square cuts, even after reconnect.
-export function createVoxel({ pressureStrokes=process.env.VOXEL_PRESSURE_STROKES==="1", servers, send, broadcast, placed, canUse=(c,w,v)=>!v.lk || v.placedBy===c.user, earthworks=process.env.VOXEL_EARTHWORKS==="1", squareCuts = process.env.VOXEL_SQUARE_CUTS === "1" }) {
+export function createVoxel({ ac, pressureStrokes=process.env.VOXEL_PRESSURE_STROKES==="1", servers, send, broadcast, placed, canUse=(c,w,v)=>!v.lk || v.placedBy===c.user, earthworks=process.env.VOXEL_EARTHWORKS==="1", squareCuts = process.env.VOXEL_SQUARE_CUTS === "1" }) {
   const worldOf = (c) => (c.room ? servers.get(c.room) : null);
   const refuse = (c, n, msg) => send(c.ws, { t: "vox_refused", n, msg });
   const isVoxel = (world) => !world.map || world.map === "voxel";
@@ -189,6 +189,20 @@ export function createVoxel({ pressureStrokes=process.env.VOXEL_PRESSURE_STROKES
 
   const earth=createEarthworks({send,broadcast,mayDig,append,listOf,maximum:V.maxOps,canUse});
   function run(c, world, m) {
+    if(m.t==="vox_drill"){
+      if(!ac || !c.fieldKit || c.restraint || c.replaced || c.vehicle || c.draft || c.draftJoining ||
+         world.players?.get(c.id)!==c || !isVoxel(world) || c.hp<=0 || c.state?.prop!==707 ||
+         !ac.holds(c,707) || ![m.x,m.y,m.z].every(Number.isFinite) ||
+         !(Math.hypot(m.x-c.state.x,m.y-c.state.y-1.19,m.z-c.state.z)<=2.32) ||
+         Date.now()<(c.chopAt||0) || !allowed(c) || !mayDig(world,c.user,m,.3) || listOf(world).count>=V.maxOps)return;
+      c.chopAt=Date.now()+440;
+      const bytes=Buffer.alloc(OP);
+      bytes[0]=1;bytes.writeUInt16LE(300,2);
+      bytes.writeFloatLE(m.x,4);bytes.writeFloatLE(m.y,8);bytes.writeFloatLE(m.z,12);
+      const q=append(world,bytes);
+      broadcast(world,{t:"vox_op",q,by:c.id,n:-1,o:bytes.toString("base64")});
+      return;
+    }
     if (m.t==="vox_work") return earth(c,world,m);
     if (m.t === "vox_hello") hello(c, world, m);
     else if (m.t === "vox_op") op(c, world, m);

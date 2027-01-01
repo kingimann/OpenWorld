@@ -126,7 +126,7 @@ export function createNpcs(ctx) {
     let rec = npcs.get(id);
     expireOwner(world, rec, now);
     if (rec?.owner === client.id) return send(client.ws, { t: "npc_own", id, owner: client.id });
-    if (rec?.down || rec?.owner || !validPos(m) || !reachable(rec, m, now)) return send(client.ws, { t: "npc_own", id, owner: rec?.owner ?? null });
+    if (rec?.down || rec?.restraint || rec?.owner || !validPos(m) || !reachable(rec, m, now)) return send(client.ws, { t: "npc_own", id, owner: rec?.owner ?? null });
     rec = rec || create(npcs, id, m.max);
     if (!rec) return send(client.ws, { t: "npc_own", id, owner: null });
     rec.touchAt = now;
@@ -142,7 +142,7 @@ export function createNpcs(ctx) {
     const rec = world && npcs.get(id);
     const now = Date.now();
     expireOwner(world, rec, now);
-    if (!rec || rec.owner !== client.id || rec.down || !validPos(m)) return;
+    if (!rec || rec.restraint || rec.owner !== client.id || rec.down || !validPos(m)) return;
     client.npcTokens = Math.min(STATES_PER_SECOND, (client.npcTokens ?? STATES_PER_SECOND) + (now - (client.npcAt || now)) / 1000 * STATES_PER_SECOND);
     client.npcAt = now;
     if (client.npcTokens < 1) return;
@@ -265,7 +265,7 @@ export function createNpcs(ctx) {
     const [world, npcs, id] = find(client, m);
     const rec = world && npcs.get(id);
     expireOwner(world, rec, Date.now());
-    if (!rec || rec.owner !== client.id || rec.down || !recent(rec, Date.now())) return;
+    if (!rec || rec.restraint || rec.owner !== client.id || rec.down || !recent(rec, Date.now())) return;
     const target = world.players.get(String(m.target || ""));
     const k = int(m.k, 0, 2, 0);
     if (!target?.state || (target.hp ?? 100) <= 0) return;

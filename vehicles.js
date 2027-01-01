@@ -27,6 +27,7 @@ import { allocateSlot, earthRoom, freeHandles } from "./earthmoving.js";
 // down (hp 0). While seated, and for VEHICLE_GRACE_MS after, anticheat.js uses
 // the vehicle speed limit for the player's own movement (client.vehicle,
 // client.vehicleUntil).
+import { campTrailers } from "./camp-trailers.js";
 import { createGarage } from "./garage.js";
 import { createVehicleSystems } from "./vehicle-systems.js";
 import { createVehicleStorage } from "./vehicle-storage.js";
@@ -154,7 +155,8 @@ export function createVehicles(ctx) {
     const k = d?.k===6 && int(d.slot,1,65535,0) && int(d.machine,0,3,-1)>=0 ? 6 : vehicleKind(d?.k);
     if (k < 0) return null;
     const half = ((Number(r.ry) || 0) * Math.PI) / 360;
-    return { id: r.id, k, ...(k===6 && {machine:d.machine,slot:d.slot}), x: r.x, y: r.y, z: r.z, qx: 0, qy: r4(Math.sin(half)), qz: 0, qw: r4(Math.cos(half)), vx: 0, vy: 0, vz: 0,
+    if(d.motorhome && (k!==7 || !Number.isInteger(d.motorhome) || d.motorhome<1 || d.motorhome>3))return null;
+    return { id: r.id, k, ...(d.motorhome && {motorhome:d.motorhome}), ...(k===6 && {machine:d.machine,slot:d.slot}), x: r.x, y: r.y, z: r.z, qx: 0, qy: r4(Math.sin(half)), qz: 0, qw: r4(Math.cos(half)), vx: 0, vy: 0, vz: 0,
              hp: 100, fu: 100, e: 0, l: 0, sr: 0, seats: Array(VEHICLES[k].seats).fill(""), at: Date.now(), movedAt: 0, pusher: null, pushAt: 0,
              placedBy: r.owner, placedAt: 0, paint: int(d.paint, 0, 99999, 0), lk: d.lk ? 1 : 0 };
   }
@@ -204,7 +206,8 @@ export function createVehicles(ctx) {
     notifyKeys(world, v);
   }
   const systems = createVehicleSystems(ctx,exit);
-  const summary = (v,world) => ({ ...(v.slot && {slot:v.slot,machine:v.machine,tool:v.tool,cartUser:v.cartUser}), sys: systems.info(v), rack: storage.roof(world,v), id: v.id, k: v.k, ...pose(v), hp: v.hp, fu: v.fu, e: v.e, l: v.l, sr: v.sr, seats: [...v.seats], owner: v.placedBy || "", paint: v.paint || 0,
+  const campers=campTrailers({placed,send,broadcast,mayRide,canEdit});
+  const summary = (v,world) => ({ ...(v.motorhome && {motorhome:v.motorhome}), ...(v.slot && {slot:v.slot,machine:v.machine,tool:v.tool,cartUser:v.cartUser}), sys: systems.info(v), rack: storage.roof(world,v), id: v.id, k: v.k, ...pose(v), hp: v.hp, fu: v.fu, e: v.e, l: v.l, sr: v.sr, seats: [...v.seats], owner: v.placedBy || "", paint: v.paint || 0,
                           ...security(v), dn: [...(v.dents || [])], lk: v.lk ? 1 : 0 });
 
   function seated(client) {
@@ -219,6 +222,7 @@ export function createVehicles(ctx) {
     client.seat = -1;
     const list = stateOf(world);
     send(client.ws, { t: "veh_all", list: [...list.values()].map(v=>summary(v,world)) });
+    campers.sync(world,client);
     garage.sync(client,world);
     for (const v of list.values()) if (v.garage) send(client.ws,garage.message(v,"sync"));
     for (const truck of list.values()) if (truck.tow) {
@@ -242,6 +246,7 @@ export function createVehicles(ctx) {
     if (v.seats[seat] !== client.id) seat = v.seats.indexOf(client.id);
     if (seat < 0) return;
     if (seat === 0 && v.tow) dropTow(world, v);
+    if(seat===0 && v.campLink)campers.follow(world,v,true);
     v.seats[seat] = "";
     v.at = Date.now();
     if (seat === 0) { systems.release(v); v.e = 0; v.vx = 0; v.vy = 0; v.vz = 0; }
@@ -255,6 +260,7 @@ export function createVehicles(ctx) {
     storage.close(client);
     exit(client, world);
     for (const v of world?.vehicles?.values() || []) {
+      if(v.campLink?.driver===client.user && !v.seats[0])campers.park(world,v);
       if(v.cartUser===client.id) freeHandles(world,v,broadcast);
       if (v.garage?.user===client) garage.release(world,v);
       if (v.pusher === client.id) v.pusher = null;
@@ -264,6 +270,7 @@ export function createVehicles(ctx) {
 
   function closed(world) {
     for (const v of world.vehicles?.values() || []) if (v.tow) clearTimeout(v.tow.timer);
+    for(const v of world.vehicles?.values()||[])if(v.campLink)campers.park(world,v);
     world.vehicles = null;
   }
 
@@ -277,7 +284,7 @@ export function createVehicles(ctx) {
   function makeRoom(world, list) {
     if (list.size < VEH_LIMIT) return true;
     let oldest = null;
-    for (const v of list.values()) if (!v.garage && !v.carrier && !v.placedBy && v.seats.every((s) => !s) && (!oldest || v.at < oldest.at)) oldest = v;
+    for (const v of list.values()) if (!v.campLink && !v.garage && !v.carrier && !v.placedBy && v.seats.every((s) => !s) && (!oldest || v.at < oldest.at)) oldest = v;
     if (!oldest) return false;
     // Clear the matching key on all clients before this street slot can
     // reappear with the same id after streaming. Placed cars never evict.
@@ -392,6 +399,7 @@ export function createVehicles(ctx) {
       v.alarmUntil = 0;
       notifyKeys(world, v);
     }
+    if(seat===0 && v.campLink)v.campLink.driver=client.user;
     v.seats[seat] = client.id;
     v.at = Date.now();
     if (seat === 0) { systems.join(v); v.movedAt = Date.now(); v.pusher = null; v.contactSpeed = 0; }   // the new driver's first report is timed from here
@@ -421,6 +429,7 @@ export function createVehicles(ctx) {
     const engine=v.e, previous=v.movedAt;
     if (!move(client, v, m, false)) return;
     if (v.tow) followTow(world, v);
+    if (v.campLink) campers.follow(world,v);
     v.hp = r3(Math.min(v.hp, pick(m.hp, 0, 100, v.hp)));
     v.fu = r3(Math.min(v.fu, pick(m.fu, 0, 100, v.fu)));
     v.e = flag(m.e, v.e);
@@ -450,7 +459,7 @@ export function createVehicles(ctx) {
             seats: Array(VEHICLES[k].seats).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0 };
       list.set(id, v);
     } else {
-      if (v.slot || v.garage || v.carrier || v.seats[0]) return;
+      if (v.slot || v.campLink || v.garage || v.carrier || v.seats[0]) return;
       if (Math.hypot(me.x - v.x, me.y - v.y, me.z - v.z) > PUSH_RANGE) return;
       if (v.pusher && v.pusher !== client.id && now - v.pushAt <= PUSH_STALE_MS) return;
     }
@@ -591,7 +600,7 @@ export function createVehicles(ctx) {
     const id = idOf(m), target = idOf({ id: m.target });
     const denyTow = msg => send(client.ws, { t: "veh_tow", op: "deny", id, target, msg });
     const truck = world?.vehicles?.get(id);
-    if (!truck || truck.carrier || (truck.k !== 15 && truck.k !== 16 && truck.k !== 18) || !target || target === id ||
+    if (!truck || truck.campLink || truck.carrier || (truck.k !== 15 && truck.k !== 16 && truck.k !== 18) || !target || target === id ||
         client.vehicle !== id || truck.seats[0] !== client.id || truck.holder !== client.id ||
         client.replaced || world.players.get(client.id) !== client)
       return denyTow("Use the recovery truck from the driver's seat.");
@@ -638,7 +647,7 @@ export function createVehicles(ctx) {
       if (!car) return denyTow("No room on this server.");
       Object.assign(car, q);
     }
-    if (car.k !== m.k || car.garage || car.carrier || car.tow || car.seats.some(Boolean) || car.e || !still(car) ||
+    if (car.k !== m.k || car.campLink || car.garage || car.carrier || car.tow || car.seats.some(Boolean) || car.e || !still(car) ||
         !canHitch(truck, car, spec)) return denyTow("Line up an empty parked vehicle behind the truck.");
     if (!mayRide(client, world, car) || (car.holder && car.holder !== client.id))
       return denyTow("This vehicle is locked or another player holds the key.");
@@ -766,6 +775,8 @@ export function createVehicles(ctx) {
     const id = typeof m.id === "string" && PLACE_ID.test(m.id) ? m.id : "";
     const k = m.k===6 && earthRoom(client,world) && int(m.machine,0,3,-1)>=0 ? 6 : vehicleKind(m.k);
     if (!world || !id || k < 0 || !client.state) return;
+    if(m.motorhome!=null && (!Number.isInteger(m.motorhome) || m.motorhome<0 || m.motorhome>3 || (m.motorhome && k!==7)))
+      return deny(client,id,"Unknown motorhome.");
     if (![m.x, m.y, m.z].every(Number.isFinite)) return;
     if (!canBuild(client, world)) return deny(client, id, client.guest ? "Guests can't build. Create an account to build." : "You can't build here.");
     const list = stateOf(world);
@@ -782,10 +793,11 @@ export function createVehicles(ctx) {
     if(k===6 && !slot) return deny(client,id,"Machine limit reached.");
     const v = { id, k, ...at, ...quat(m, { qx: 0, qy: 0, qz: 0, qw: 1 }), vx: 0, vy: 0, vz: 0, hp: 100, fu: 100, e: 0, l: 0, sr: 0,
                 seats: Array(VEHICLES[k].seats).fill(""), at: now, movedAt: now - 1000, pusher: null, pushAt: 0, placedBy: ownerOf(client), placedAt: now, paint };
+    if(m.motorhome)v.motorhome=m.motorhome;
     if(slot) Object.assign(v,{machine:m.machine,slot});
     list.set(id, v);
     keep(client, world, v);
-    broadcast(world, { t: "veh_place", id, k, paint, ...(slot && {slot,machine:m.machine}), ...pose(v), owner: v.placedBy, pid: client.id }, slot?null:client);
+    broadcast(world, { t: "veh_place", id, k, paint, ...(v.motorhome && {motorhome:v.motorhome}), ...(slot && {slot,machine:m.machine}), ...pose(v), owner: v.placedBy, pid: client.id }, slot?null:client);
   }
 
   // Writes a placed vehicle to the placed store (its spot, kind and paint).
@@ -795,7 +807,7 @@ export function createVehicles(ctx) {
     const old = placed.get(world, v.id);
     placed.put(world, { id: v.id, cat: CAT, kind: VEHICLES[v.k].name, owner: old?.owner ?? v.placedBy, ownerName: old?.ownerName ?? (client.name || ""),
                         label: VEHICLES[v.k].name, x: v.x, y: v.y, z: v.z, rx: 0, ry: r3(((yaw % 360) + 360) % 360), rz: 0, sx: 1, sy: 1, sz: 1,
-                        data: JSON.stringify({ k: v.k, ...(v.slot && {machine:v.machine,slot:v.slot}), paint: v.paint || 0, ...(v.lk && { lk: 1 }) }), state: "" });
+                        data: JSON.stringify({ k: v.k, ...(v.motorhome && {motorhome:v.motorhome}), ...(v.slot && {machine:v.machine,slot:v.slot}), paint: v.paint || 0, ...(v.lk && { lk: 1 }) }), state: "" });
   }
 
   // A placed vehicle that this player may change in Create mode right now (empty, not held by someone else).
@@ -805,6 +817,7 @@ export function createVehicles(ctx) {
     if (!v || !v.placedBy) return null;
     if (!canEdit(client, world, v)) { deny(client, id, "Only the owner, the server owner or staff can change this."); return null; }
     if (busy(client, world, id)) return null;
+    if (v.campLink) { deny(client,id,"Unhitch the trailer first.");return null; }
     if (v.garage) { deny(client,id,"Lower the vehicle first."); return null; }
     if (v.carrier) { deny(client, id, "This vehicle is being towed."); return null; }
     if (v.cartUser || v.seats.some((s) => s)) { deny(client, id, "Someone is in it."); return null; }
@@ -886,6 +899,7 @@ export function createVehicles(ctx) {
       return true;
     }
     switch (m.t) {
+      case "veh_camp": campers.handle(servers.get(client.room),client,m);return true;
       case "veh_garage": garage.handle(client,m,idOf(m)); return true;
       case "veh_tow": tow(client, m); return true;
       case "veh_systems": {

@@ -29,7 +29,7 @@ export function createGarage({placed,send,broadcast,servers,ac}, {stateOf,mayRid
     return {id,variant,kind:variant-207,x:f.x,y:f.y,z:f.z,ry:f.ry};
   }
   const onFoot=c=>c.state && !c.guest && !c.draft && !c.draftJoining && !c.vehicle && (c.hp??100)>0;
-  const available=(w,c,v)=>!v.carrier && !v.tow && !v.e && !v.seats.some(Boolean) &&
+  const available=(w,c,v)=>!v.campLink && !v.carrier && !v.tow && !v.e && !v.seats.some(Boolean) &&
     ![2,5,6].includes(v.k) && still(v) && level(v,.94) && !placed?.lockedFor?.(w,v.id,null) &&
     (!v.holder || v.holder===c.id) && mayRide(c,w,v);
   function align(v,f) {

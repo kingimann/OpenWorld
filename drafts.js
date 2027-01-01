@@ -251,6 +251,7 @@ export function createDrafts({ servers, placed, send, sendText = (ws, text) => w
     }
     for (const { b, d } of changes) {
       const cat = (d || b).cat;
+      if (live.campLinks?.has((d||b).id)) return denied("Unhitch a trailer before editing it.");
       if (cat === "vehicle" || b?.cat === "vehicle") return denied("Vehicles can only be edited in Live.");
       if (cat === "wedit" && !has("world")) return denied("You need world editing permission.");
       if (!staff && d && cat === "fx" && d.kind === "Blaze" &&
@@ -275,7 +276,7 @@ export function createDrafts({ servers, placed, send, sendText = (ws, text) => w
       if (same(d, l)) continue;   // already live
       // State is deliberately absent from same(). A live deposit can follow a
       // private deletion. Preserve that storage and let the editor retry later.
-      if (l?.state && (l.cat === "build" || (l.cat === "fx" && l.kind === "Shelving")) &&
+      if (l?.state && (l.cat === "build" || (l.cat === "fx" && (l.kind === "Shelving" || l.kind === "Camp"))) &&
           (!d || d.cat !== l.cat || d.kind !== l.kind)) {
         let occupied = true;
         try { occupied = !!JSON.parse(l.state)?.items?.length; } catch { /* keep unreadable state */ }

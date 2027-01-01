@@ -24,10 +24,10 @@ import { allows } from "./perms.js";   // who may build, edit and shape here (se
 const env = (name, fallback) => Number(process.env[name]) || fallback;
 export const FX_LIMITS = {
   batch: 32, name: 32, reach: env("FX_REACH", 60),
-  server: { Light: env("FX_LIGHTS_PER_SERVER", 64), Emitter: env("FX_EMITTERS_PER_SERVER", 48), Empty: env("FX_EMPTIES_PER_SERVER", 200), Range: 64, Road: 128, Roadside: 512, Shelving: 512, Workshop: 256, Wildlife: 96, Nature: 768, Water: 32, Blaze: 32 },
-  player: { Light: env("FX_LIGHTS_PER_PLAYER", 24), Emitter: env("FX_EMITTERS_PER_PLAYER", 16), Empty: env("FX_EMPTIES_PER_PLAYER", 80), Range: 24, Road: 48, Roadside: 160, Shelving: 160, Workshop: 96, Wildlife: 32, Nature: 256, Water: 12, Blaze: 12 },
+  server: { Light: env("FX_LIGHTS_PER_SERVER", 64), Emitter: env("FX_EMITTERS_PER_SERVER", 48), Empty: env("FX_EMPTIES_PER_SERVER", 200), Range: 64, Road: 128, Roadside: 512, Shelving: 512, Camp: 96, Workshop: 256, Wildlife: 96, Nature: 768, Water: 32, Blaze: 32 },
+  player: { Light: env("FX_LIGHTS_PER_PLAYER", 24), Emitter: env("FX_EMITTERS_PER_PLAYER", 16), Empty: env("FX_EMPTIES_PER_PLAYER", 80), Range: 24, Road: 48, Roadside: 160, Shelving: 160, Camp: 32, Workshop: 96, Wildlife: 32, Nature: 256, Water: 12, Blaze: 12 },
 };
-export const FX_KINDS = ["Light", "Emitter", "Empty", "Range", "Road", "Roadside", "Shelving", "Workshop", "Wildlife", "Nature", "Water", "Blaze"];
+export const FX_KINDS = ["Light", "Emitter", "Empty", "Range", "Road", "Roadside", "Shelving", "Camp", "Workshop", "Wildlife", "Nature", "Water", "Blaze"];
 const LIGHT_TYPES = ["Point", "Spot", "Area", "Directional"];
 const LIGHT_WHEN = ["Always", "Night", "Day"];
 const SHAPES = ["Point", "Sphere", "Box", "Cone", "Ring"];
@@ -97,6 +97,10 @@ export function checkSettings(kind, raw) {
     if (kind === "Workshop") Object.assign(s, {
       variant: index(d.variant, 0, 216), finish: index(d.finish, 0, 5)
     });
+    if (kind === "Camp") {
+      if(!Number.isInteger(d.variant) || d.variant<0 || d.variant>16) return {error:"Unknown camper."};
+      s.variant=d.variant;
+    }
     if (kind === "Shelving") Object.assign(s, {
       variant: index(d.variant, 0, 9), finish: index(d.finish, 0, 5), stocked: bool(d.stocked, false)
     });
@@ -182,6 +186,7 @@ export function createFX({ servers, send, broadcast, rank, placed, serve }) {
   const canEdit = (c, world, r) => !c.guest && (r.owner === c.user || rank(c) >= 1 || allows(world, c, "edit", placed));
   placed.editable?.(CAT, canEdit);   // who may hold the edit lock while selecting it in Create mode (placed.js)
   const busy = (c, world, r) => {
+    if(world.campLinks?.has(r.id)){error(c,"Unhitch the trailer before editing it.");return true;}
     const l = placed.lockedFor?.(world, r.id, c);
     if (l) error(c, `${l.name || "Someone"} is editing that right now.`);
     return !!l;
@@ -284,7 +289,7 @@ export function createFX({ servers, send, broadcast, rank, placed, serve }) {
           return error(c, "Only the server owner or staff can enable fire damage.");
         n.data = checked.data;
         n.label = checked.parsed.name;
-        if (r.kind !== "Shelving" && r.kind !== "Workshop") n.state = "";   // Shelf inventory survives changes of style.
+        if (r.kind !== "Shelving" && r.kind !== "Camp" && r.kind !== "Workshop") n.state = "";   // Shelf inventory survives changes of style.
       }
       const x = num(it.x, -5000, 5000, r.x), y = num(it.y, -5000, 5000, r.y), z = num(it.z, -5000, 5000, r.z);
       if (Math.hypot(x - r.x, y - r.y, z - r.z) > 0.001 && !near(c, x, y, z)) { error(c, "Move it close to you."); continue; }
@@ -317,7 +322,7 @@ export function createFX({ servers, send, broadcast, rank, placed, serve }) {
       if (!r || r.cat !== CAT) continue;
       if (!canEdit(c, world, r)) { error(c, "Only the owner, the server owner or staff can remove this."); continue; }
       if (busy(c, world, r)) continue;
-      if (r.kind === "Shelving" && r.state) {
+      if ((r.kind === "Shelving" || r.kind === "Camp") && r.state) {
         const contents = JSON.parse(r.state);
         if (contents.items?.length) { error(c, "Empty this shelf before removing it."); continue; }
       }

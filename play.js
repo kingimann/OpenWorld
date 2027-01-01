@@ -138,6 +138,7 @@ const starterLeft = (w, item) => (w.seedItems?.get(item.id) ?? 0) >= item.a &&
 
 import { randomUUID } from "node:crypto";
 import { validNumber } from "./mobile.js";
+import { campFixture } from "./camp-trailers.js";
 import { createPhoneChat, validPhoneArt } from "./phone-chat.js";
 export function createPlay(ctx) {
   const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME, ac, skyOf } = ctx;
@@ -393,9 +394,10 @@ export function createPlay(ctx) {
   function doubleBed(world, id) {
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(id)) return null;
     const f = store()?.get(world,id);
-    if (f?.cat !== "fx" || f.kind !== "Workshop" ||
+    if (f?.cat !== "fx" || (f.kind !== "Workshop" && f.kind !== "Camp") ||
         ![f.sx,f.sy,f.sz].every(n => Math.abs(n-1)<.02) ||
         !(Math.cos(f.rx*Math.PI/180)*Math.cos(f.rz*Math.PI/180) > .94)) return null;
+    if(f.kind==="Camp")return world.campLinks?.has(id) ? null : campFixture(f,true);
     try { return JSON.parse(f.data).variant === 13 ? f : null; } catch { return null; }
   }
 
