@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import { createFieldKit } from "./field-kit.js";
+import { createVoxel, decodeOp } from "./voxel.js";
+import { createHarvest } from "./harvest.js";
+import { createBuild } from "./build.js";
+import { isItem, isPocketItem, isTracked } from "./weapon-table.js";
+
+let time=60000;
+const w={id:"two",map:"voxel",seed:73,owner:"a",players:new Map(),npcs:new Map(),placedLoaded:true,pvp:false};
+const servers=new Map([[w.id,w]]), events=[], direct=[], store=new Map();
+const send=(ws,m)=>direct.push({...m,to:ws.id}),broadcast=(_,m)=>events.push(m);
+const ac={holds:(c,i)=>c.items.has(i),gained:(c,i,n)=>c.reward=[i,n]};
+const placed={get:(_,id)=>store.get(id),list:(_,cat)=>[...store.values()].filter(r=>r.cat===cat),
+  put:(_,r)=>{store.set(r.id,r);return r;},setState:(_,id,s)=>{store.get(id).state=s;},meta:()=>undefined};
+const env={servers,ac,placed,send,broadcast,now:()=>time,rank:()=>0};
+const kit=createFieldKit(env);
+function actor(id,x){
+  const c={id,room:w.id,user:id,name:id,ws:{id},hp:100,items:new Set(),state:{x,y:0,z:0}};
+  w.players.set(id,c);
+  kit.handle(c,{t:"kit_hello"});
+  return c;
+}
+const a=actor("a",0),b=actor("b",1);
+function action(c,m){time+=300;kit.tick();assert.equal(kit.handle(c,m),true);}
+const cuff=(force=false)=>action(a,{t:"kit_cuff",id:b.id,force});
+const answer=accept=>action(b,{t:"kit_answer",id:a.id,accept});
+for(const i of [706,707,708,709])assert(isItem(i)&&isPocketItem(i)&&isTracked(i));
+a.state.prop=706;
+cuff();assert(!b.offer);
+a.items.add(706);
+cuff(true);assert(!b.restraint && !b.offer);
+cuff();assert(b.offer && direct.some(m=>m.t==="kit_offer" && m.to==="b"));
+answer(false);assert(!b.restraint && !b.offer);
+time+=11000;cuff();b.state.x=5;answer(true);assert(!b.restraint);
+b.state.x=1;time+=11000;cuff();time+=8100;answer(true);assert(!b.restraint);
+time+=11000;cuff();answer(true);assert(b.restraint && events.at(-1).seconds===30);
+assert(kit.blocks(b,{t:"hit"}) && kit.blocks(b,{t:"veh_enter"}) && !kit.blocks(b,{t:"chat"}));
+const next={x:10,z:12,prop:707};kit.limit(b,next);assert.equal(next.x,1);assert(!next.prop);
+cuff();assert(!b.restraint);w.pvp=true;
+cuff(true);assert(!b.restraint);
+time+=12100;b.state.x=2.31;cuff(true);assert(!b.restraint);
+b.state.x=2.29;cuff(true);assert(b.restraint);
+time+=30100;kit.tick();assert(!b.restraint);
+time+=12100;cuff(true);w.pvp=false;kit.tick();assert(!b.restraint);
+w.pvp=true;time+=12100;cuff(true);assert(b.restraint);kit.leave(a,w);assert(!b.restraint);
+time+=12500;action(a,{t:"kit_hello"});
+const npc={id:"walker",x:1,y:0,z:0,seenAt:time};w.npcs.set(npc.id,npc);
+action(a,{t:"kit_cuff",npc:true,id:npc.id});assert(npc.restraint);
+cuff(true);assert(!b.restraint);
+a.items.delete(706);kit.tick();assert(!npc.restraint);
+action(a,{t:"kit_wear",item:708});assert(!a.softHat);
+for(const item of [708,709]){a.items.add(item);action(a,{t:"kit_wear",item});}
+assert(a.frames && a.softHat);
+time+=1100;action(b,{t:"kit_hello"});assert(direct.some(m=>m.t==="kit_look"&&m.to==="b"&&m.hat&&m.glasses));
+a.items.delete(708);kit.tick();assert(!a.softHat && a.frames);
+console.log("PASS player consent, distance, forced PvP, grace, timeouts, release, disconnect, NPCs and accessories");
+const voxel=createVoxel(env);
+const drill={t:"vox_drill",x:0,y:0,z:1};
+a.state.prop=707;
+events.length=0;voxel.handle(a,drill);assert.equal(events.length,0);
+a.items.add(707);voxel.handle(a,{...drill,z:50});assert.equal(events.length,0);
+store.set("claim",{id:"claim",cat:"build",kind:"Claim post",x:1,z:0,owner:"b"});
+voxel.handle(a,drill);assert.equal(events.length,0);store.delete("claim");
+voxel.handle(a,drill);voxel.handle(a,drill);
+assert.equal(events.length,1);assert.equal(events[0].t,"vox_op");assert.equal(decodeOp(events[0].o).size,300);
+const build=createBuild(env);
+const wall={id:"wall",kind:"Wall",cat:"build",owner:"a",x:0,y:0,z:1,state:'{"hp":100}'};
+store.set("wall",wall);
+const hit={t:"build_hit",id:"wall",w:"jackhammer",k:0};
+w.pvp=false;b.items.add(707);b.state.prop=707;
+build.handle(b,hit);assert.equal(JSON.parse(wall.state).hp,100);
+a.state.prop=0;build.handle(a,hit);assert.equal(JSON.parse(wall.state).hp,100);
+a.state.prop=707;build.handle(a,hit);assert.equal(JSON.parse(wall.state).hp,66);
+const harvest=createHarvest({...env,voxel,clock:()=>time});
+a.chopAt=0;harvest.handle(a,{t:"harvest_hello",room:w.id});
+const rock=direct.at(-1).grove.find(r=>r.variant===3);
+const {x,y,z,id}=rock;
+a.state={x,y,z,prop:707};
+for(let n=1;n<=3;n++){time+=560;harvest.handle(a,{t:"harvest_hit",room:w.id,x,y,z,id,tool:707,n});}
+assert.deepEqual(a.reward,[5,3]);
+console.log("PASS server drill, distance, claim, ownership, rate, building protection and rock rewards");

@@ -55,11 +55,13 @@ export function loadShops(path = new URL("./shops.json", import.meta.url)) {
     }
     for (let i=FIRST_SHOE; i<APPAREL_END; i++)
       out.prices.set(i, i<FIRST_HAT ? {buy:15,sell:5} : {buy:30,sell:10});
+    for(const [i,buy] of [24,110,18,14].entries())out.prices.set(706+i,{buy,sell:0});
     for (const id of SPARES) out.prices.set(id,{buy:8,sell:0});
     for (const s of Array.isArray(file?.shops) ? file.shops : []) {
       const stock = (Array.isArray(s?.stock) ? s.stock : []).map(Number).filter((id) => out.prices.get(id)?.buy > 0);
-      if (s?.key === "hardware") stock.push(...SPARES);
+      if (s?.key === "hardware") stock.push(706,707,...SPARES);
       if (s?.key === "outfitter") {
+        stock.push(708,709);
         stock.push(FIRST_SHOE,FIRST_SHOE+1,FIRST_SHOE+2);
         for (let i=FIRST_HAT; i<APPAREL_END; i++) stock.push(i);
       }

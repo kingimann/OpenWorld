@@ -675,14 +675,18 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const r = placed.get(world, String(m.id || ""));
     if (!r || r.cat !== "build") return;
     if (m.k === K_SHOT) return;   // arrows and bullets don't break pieces
-    const k = m.k === K_MELEE ? K_MELEE : int(m.k, 0, 2, -1);
+    const drill=m.w==="jackhammer";
+    if(drill && (!c.fieldKit || c.replaced || c.vehicle || c.restraint || c.hp<=0 ||
+        world.players?.get(c.id)!==c || c.state?.prop!==707 || !ac?.holds(c,707) ||
+        !(dist(centre(r),c.state)<=Math.min(4.1,LIMITS.hitReach))))return;
+    const k = drill ? 0 : m.k === K_MELEE ? K_MELEE : int(m.k, 0, 2, -1);
     if (k < 0) return;
     const now = Date.now();
     if (now - (c.buildHitAt || 0) < 450) return ac?.rate?.(c, "hitting buildings faster than a swing");
     c.buildHitAt = now;
     if (c.state && dist(centre(r), c.state) > LIMITS.hitReach) return;
     if (!world.pvp && !mayEdit(c, world, r)) return;   // others' pieces only with PvP on
-    let dmg = k === K_MELEE ? 0 : HIT_DAMAGE[k];
+    let dmg = drill ? 34 : k === K_MELEE ? 0 : HIT_DAMAGE[k];
     if (k === K_MELEE) {
       // Reach was checked against the piece above (pieces are big), so the weapon check gets 0 m.
       const w = weaponById(String(m.w || ""));

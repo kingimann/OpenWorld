@@ -73,7 +73,9 @@ export function createHarvest({servers,placed,send,ac,voxel,clock=Date.now}) {
     c.chopSeq=m.n;
     c.chopAt=now+175;
     const tool=m.tool;
-    if(![16,46,47].includes(tool) || tool===16 && c.gear?.g===1)return true;
+    const drill=tool===707;
+    if(drill && (!c.fieldKit || c.restraint || c.state.prop!==707 || !ac.holds(c,707)))return true;
+    if(![16,46,47,707].includes(tool) || tool===16 && c.gear?.g===1)return true;
     if(typeof m.id!=="string" || m.id.length>16 || ![m.x,m.y,m.z].every(Number.isFinite))return true;
     const body={...c.state,y:c.state.y+1.19};
     if(distance(body,m)>(tool===16?1.52:2.32))return fail("Move closer to the resource.");
@@ -81,13 +83,13 @@ export function createHarvest({servers,placed,send,ac,voxel,clock=Date.now}) {
     let reward,amount;
     const note={t:"harvest_state",room:w.id,by:c.id,tool,x:m.x,y:m.y,z:m.z};
     if(m.id==="voxel"){
-      if(tool!==47 || w.map!=="voxel" || !voxel.mine(w,c,m,s.terrain))return fail("Strike exposed, unmined stone outside protected land.");
+      if((tool!==47 && !drill) || w.map!=="voxel" || !voxel.mine(w,c,m,s.terrain))return fail("Strike exposed, unmined stone outside protected land.");
       reward=5;amount=1;
     }else{
       const r=target(w,s,m.id);
       if(!r)return fail("This scenery is not a shared resource.");
       const k=kind(r.variant),rock=k==="rock";
-      if(rock!==(tool===47))return fail(rock?"Use a pickaxe.":"Use an axe or hatchet.");
+      if(rock!==(tool===47 || drill))return fail(rock?"Use a pickaxe.":"Use an axe or hatchet.");
       const radius=(treeRadii[r.variant]||1.45)*Math.min(3,r.scale);
       if(Math.hypot(m.x-r.x,m.z-r.z)>radius+.33 || Math.abs(r.y-m.y)>3.1 ||
           distance(r,body)>radius+3 || !voxel.mayDig(w,c.user,r))return fail("This resource is out of reach or protected.");
@@ -102,14 +104,14 @@ export function createHarvest({servers,placed,send,ac,voxel,clock=Date.now}) {
         s.active.set(r.id,a);
       }
       const node=a.node;
-      node.damage=Math.min(max,node.damage+(tool===16?2:3));
+      node.damage=Math.min(max,node.damage+(drill?4:tool===16?2:3));
       node.spent=node.damage===max;
       node.fall=Math.atan2(r.x-c.state.x,r.z-c.state.z);
       a.until=now+(node.spent?120000:300000);
       note.node={...node};
       if(node.spent){reward=rock?5:4;amount=rock?3:k==="tree"?4:2;}
     }
-    c.chopAt=now+(tool===16?700:tool===47?950:825);
+    c.chopAt=now+(drill?440:tool===16?700:tool===47?950:825);
     publish(w,note);
     if(reward){
       ac.gained(c,reward,amount);

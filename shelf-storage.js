@@ -27,6 +27,7 @@ for (const id of IMPACT_TOOLS) { width[id] = height[id] = 2; limit[id] = 1; }
 width[65]=4; height[65]=1; limit[65]=1;
 width[92]=1; height[92]=2; limit[92]=1;
 for(const id of SPARES) width[id]=height[id]=limit[id]=1;
+for(const id of [706,707,708,709]){ width[id]=id===706?1:2;height[id]=id===707?3:id===708?2:1;limit[id]=1; }
 width[WALKIE]=height[WALKIE]=limit[WALKIE]=1;
 width[577]=height[577]=1; limit[577]=12;
 const pockets = [[3,2],[4,2],[4,3],[5,4],[7,6]];
