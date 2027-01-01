@@ -5,11 +5,19 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 import WebSocket from "ws";
 
-// ---- Stand-in Supabase: one moderator account ----
+// ---- Stand-in Supabase: a moderator and three players carrying radios ----
 const mock = http.createServer(async (req, res) => {
   const reply = (code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
   for await (const _ of req);
   const auth = (req.headers.authorization || "").replace("Bearer ", "");
+  if (["radio-Ann","radio-Ben","radio-Cal"].includes(auth)) {
+    const name=auth.slice(6);
+    const id="00000000-0000-4000-8000-00000000000"+(name==="Ann"?1:name==="Ben"?2:3);
+    if(req.url==="/auth/v1/user")return reply(200,{id,email:name+"@test.invalid",user_metadata:{username:name}});
+    if(req.url.startsWith("/rest/v1/profiles"))return reply(200,[{username:name,display_name:name,role:"player"}]);
+    if(req.url==="/rest/v1/rpc/load_player_state")return reply(200,{ids:[651],amounts:[1]});
+    return reply(200,[]);
+  }
   if (auth !== "tok-mo") return reply(401, { msg: "bad token" });
   if (req.url === "/auth/v1/user") return reply(200, { id: "00000000-0000-0000-0000-0000000000b2", email: "mo@x.com", user_metadata: { username: "mo" } });
   if (req.url.startsWith("/rest/v1/profiles")) return reply(200, [{ username: "mo", display_name: "Mo", role: "moderator" }]);
@@ -53,7 +61,7 @@ function frame(seq, flags = 0, fill = 7) {
   return b;
 }
 
-const ann = client("guest:Ann"), ben = client("guest:Ben"), cal = client("guest:Cal");
+const ann = client("radio-Ann"), ben = client("radio-Ben"), cal = client("radio-Cal");
 const people = [ann, ben, cal];
 for (const p of people) {
   p.lobby = await p.next((m) => m.t === "lobby");
@@ -109,6 +117,34 @@ await tune(receiver,0);
 sender.ws.send(frame(45,32));
 await pause(180);
 assert(receiver.voice.length===1,"switching off stops radio immediately");
+// Removing a tuned radio immediately blocks both directions, even if
+// an old client never clears its channel. A nearby player cannot overhear.
+async function dropRadio(p){
+  const {x,y,z}=at(p);
+  p.say({t:"drop",id:651,a:1,x,y,z,ry:0});
+  return (await p.next(m=>m.t==="item" && m.item.id===651 && Math.abs(m.item.x-x)<3)).item;
+}
+async function recover(p,drop){
+  p.say({t:"take",n:drop.n});
+  await p.next(m=>m.t==="took");
+}
+await tune(receiver,16);
+const aDrop=await dropRadio(sender);
+sender.ws.send(frame(46,32));
+await pause(150);
+assert(receiver.voice.length===1,"dropped walkie cannot transmit");
+sender.say({t:"radio_tune",channel:16});
+await sender.next(m=>m.t==="radio_tune" && m.channel===0);
+await recover(sender,aDrop);
+await tune(sender,16);
+const bDrop=await dropRadio(receiver);
+sender.ws.send(frame(47,32));
+await pause(150);
+assert(receiver.voice.length===1,"dropped walkie cannot listen");
+await recover(receiver,bDrop);
+await tune(receiver,16);
+sender.ws.send(frame(48,32));await pause(150);
+assert(receiver.voice.length===2,"picking up a radio restores access");
 for(const p of people) await tune(p,0);
 
 // Faster than real time: a burst of 200 frames is cut to the bucket.
