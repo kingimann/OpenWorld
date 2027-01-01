@@ -830,8 +830,6 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       if (houseReceipts.get(first).expires > now) break;
       houseReceipts.delete(first);
     }
-    if (!world || world.players?.get(c.id)!==c || c.replaced || c.draft || c.draftJoining || c.blueprintBusy)
-      return deny("Wait for the live inventory to sync.");
     const key = c.user + ":" + op;
     const durable = blueprint && !world.creative && m.mode === "survival";
     const request = JSON.stringify([durable ? placed.keyOf(world) : c.room, m.plan, m.mode, m.x, m.y, m.z, m.ry]);
