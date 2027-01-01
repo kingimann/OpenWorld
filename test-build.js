@@ -991,6 +991,17 @@ check.match((await sam2.next(m=>m.t==="build_error")).msg,/40 m/);
 const bends=[-2,.24,.4,-1.8,.24,.4];
 check.deepEqual((await action(sam2,lightId,panelId,bends)).bends,bends);
 check.equal((await action(sam2,panelId)).open,true);
+for (const [i,kind] of ["Flush ceiling light","Pendant light","Wall sconce"].entries()){
+  await pause(1050);
+  sam2.say({t:"build_place",kind,x:-2.4+.7*i,y:[3,2.4,1.7][i],z:.5,ry:0,mode:"create"});
+  const [a,b]=await Promise.all([piece(sam2,kind),piece(observer,kind)]);
+  check.deepEqual(a,b);
+  await action(sam2,a.piece.id,panelId);
+  check.equal((await action(observer,a.piece.id)).open,true);
+  check.equal((await action(sam2,a.piece.id)).open,false);
+}
+assert(true,"three mounted lights can be wired and operated by two players");
+await pause(1050);
 const lit=await action(observer,lightId);
 check.equal(lit.open,true);
 check.equal(lit.concealed,undefined);

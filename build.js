@@ -61,6 +61,9 @@ export const KINDS = {
   "Water heater": { slot: "free", hp: 290, cost: [FIREWOOD, 3, STONE, 6, TWINE, 3] },
   "Drain stack": { slot: "free", hp: 215, cost: [FIREWOOD, 2, STONE, 4, TWINE, 1] },
   "Water main": { slot: "free", hp: 285, cost: [FIREWOOD, 1, STONE, 4, TWINE, 2] },
+  "Flush ceiling light": { slot: "free", hp: 105, cost: [FIREWOOD, 2, STONE, 1, TWINE, 1] },
+  "Pendant light": { slot: "free", hp: 105, cost: [FIREWOOD, 2, STONE, 1, TWINE, 1] },
+  "Wall sconce": { slot: "free", hp: 105, cost: [FIREWOOD, 2, STONE, 1, TWINE, 1] },
   "Switched lamp": { slot: "free", hp: 105, cost: [FIREWOOD, 2, STONE, 1, TWINE, 1] },
   "Kitchen tap": { slot: "free", hp: 185, cost: [FIREWOOD, 4, STONE, 2, TWINE, 1] },
   "Plumbed basin": { slot: "free", hp: 160, cost: [FIREWOOD, 1, STONE, 3, TWINE, 1] },
@@ -161,7 +164,7 @@ const GRADES = [
   { tier: 1, cost: [STONE, 4, TWINE, 1] }, // Ivory brick
   { tier: 1, cost: [FIREWOOD, 4, TWINE, 1] }, // Walnut planks
 ];
-export const BUILD_FEATURES = { handCrafting: true, buildingGrades: GRADES.length, constructionKit: 1, homeDesigner: 1, homeLevels: 3, homeCrew: 1, homeStyles: 1, homeUtilities: 3, buildStock: 1, benchTools: 1 };
+export const BUILD_FEATURES = { handCrafting: true, buildingGrades: GRADES.length, constructionKit: 1, homeDesigner: 1, homeLevels: 3, homeCrew: 1, homeStyles: 1, homeUtilities: 3, roomLights: 1, buildStock: 1, benchTools: 1 };
 const linkedRoofs = new Set(["Ridge roof","Shed roof","Butterfly roof","Gambrel roof","Barrel roof","Saltbox roof"]);
 // Garage doors occupy an edge but use door finishes instead of structural grades.
 export const structural = kind => kind !== "Garage door" && ["cell", "edge", "stairs"].includes(KINDS[kind]?.slot);
@@ -224,12 +227,15 @@ import { allows } from "./perms.js";   // who may build, edit and shape here (se
 
 // Require a built floor at installation. Match StudioHomeUtility's
 // deck-local fixture test, including quarter turns.
-const services=new Set(["Breaker panel","Water main","Switched lamp","Kitchen tap","Plumbed basin","Plumbed bath","Water heater","Drain stack"]);
+const mountedLights = new Set(["Flush ceiling light","Pendant light","Wall sconce"]);
+const isLamp = kind => kind==="Switched lamp" || mountedLights.has(kind);
+const services=new Set([...mountedLights,"Breaker panel","Water main","Switched lamp","Kitchen tap","Plumbed basin","Plumbed bath","Water heater","Drain stack"]);
 const serviceFloor=r=>r.kind==="Foundation" || r.kind==="Floor" || r.kind==="Grate floor";
-function under(all,at){
+function under(all,at,mounted=false){
   let selected, best=Infinity;
   for(const p of all){
-    if(!serviceFloor(p) || Math.abs(at.y-p.y)>.13)continue;
+    const height = at.y-p.y;
+    if(!serviceFloor(p) || (mounted ? height<.1 || height>3.1 : Math.abs(height)>.13))continue;
     const a=(p.ry||0)*Math.PI/180, x=at.x-p.x,z=at.z-p.z;
     if(Math.abs(x*Math.cos(a)-z*Math.sin(a))>1.51 || Math.abs(x*Math.sin(a)+z*Math.cos(a))>1.51)continue;
     const distance=x*x+z*z+(at.y-p.y)**2;
@@ -350,7 +356,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const at = { x: round(num(m.x, 5000)), y: round(num(m.y, 5000)), z: round(num(m.z, 5000)) };
     if (c.state && dist(at, c.state) > LIMITS.reach) return error(c, "Too far away.");
     const all = pieces(world);
-    if(services.has(kind) && !under(all,at))return error(c,"Place on a foundation or floor.");
+    if(services.has(kind) && !under(all,at,mountedLights.has(kind)))return error(c,"Place on a foundation or floor.");
     if (all.length >= LIMITS.perServer) return error(c, `This server has the most pieces allowed (${LIMITS.perServer}).`);
     if (rank(c) < 1 && all.filter((r) => r.owner === c.user).length >= LIMITS.perPlayer) return error(c, `You have placed the most pieces allowed (${LIMITS.perPlayer}).`);
     if (!authorized(world, at, c.user)) return error(c, "That's inside someone else's claim.");
@@ -364,8 +370,9 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (def.slot === "door" && !all.some((r) => r.kind === "Doorway" && dist(r, at) < 0.3)) return error(c, "Doors go in a doorway.");
     const freePlacement = noCost(world, m);
     const payment = freePlacement ? 0 : (m.payment ?? 0);
-    if (![0,1,2].includes(payment) || (payment && !frames.includes(kind))) return error(c,"Invalid building supplies.");
-    const frameCost = payment===1 ? [586+frames.indexOf(kind),1] :
+    const kit = mountedLights.has(kind) ? "Switched lamp" : kind;
+    if (![0,1,2].includes(payment) || (payment && !frames.includes(kit))) return error(c,"Invalid building supplies.");
+    const frameCost = payment===1 ? [586+frames.indexOf(kit),1] :
       payment===2 ? def.cost.map((v,i)=>i%2 ? v : prepared[v]) : def.cost;
     if (!freePlacement && !pay(c, world, grade ? gradeCost(0, grade, frameCost) : frameCost)) return error(c, "You don't have the materials for that.");
     const id = "b" + Date.now().toString(36) + (seq++ % 1296).toString(36).padStart(2, "0");
@@ -467,7 +474,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
   const branches=[null,"hot","waste","power"];
   const wet=k=>k==="Kitchen tap" || k==="Plumbed bath" || k==="Plumbed basin";
   const supply=(k,p)=>{
-    if(p===0)return k==="Switched lamp"?"Breaker panel":(wet(k)||k==="Water heater")?"Water main":null;
+    if(p===0)return isLamp(k)?"Breaker panel":(wet(k)||k==="Water heater")?"Water main":null;
     if(p===3 && k==="Water heater")return "Breaker panel";
     if(wet(k))return p===1?"Water heater":p===2?"Drain stack":null;
     return null;
@@ -575,7 +582,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       else {state.open=false;state.mix=0;}
     }else{
       if(m.drink===true)return;
-      if(!state.open && r.kind==="Switched lamp" && !supplied(world,r,0))return error(c,"Connect and turn on the breaker panel.");
+      if(!state.open && isLamp(r.kind) && !supplied(world,r,0))return error(c,"Connect and turn on the breaker panel.");
       if(!state.open && r.kind==="Water heater" && (!supplied(world,r,0)||!supplied(world,r,3)))return error(c,"Connect cold water and breaker power first.");
       state.open=!state.open;
     }
@@ -586,7 +593,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       if(wet(r.kind)){
         if(state.mix && state.hot?.spec===3){fault=1;failedPort=1;}
         else if(r.kind!=="Plumbed basin" && state.waste?.spec===5){fault=2;failedPort=2;}
-      }else if(port || r.kind==="Switched lamp"){
+      }else if(port || isLamp(r.kind)){
         if(line?.spec===8)fault=4;
         else if(port && line?.spec===6)fault=3;
       }
