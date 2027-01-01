@@ -34,9 +34,10 @@ function player(w,id,x=0,z=0) {
   byUser.set(c.user,c);
   return c;
 }
+let purchase=0;
 function buy(c,id) {
   c.shopAt=0;
-  play.handle(c,{t:"shop_trade", ...c.state, n:"0_0/k4", r:1, buy:[id,1]});
+  play.handle(c,{t:"shop_trade", ...c.state, n:"0_0/k4", r:++purchase, buy:[id,1]});
   assert.ok(c.ws.at(-1).ok, c.ws.at(-1).why);
 }
 let request=0;
