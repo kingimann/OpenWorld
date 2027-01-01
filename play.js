@@ -138,7 +138,7 @@ const starterLeft = (w, item) => (w.seedItems?.get(item.id) ?? 0) >= item.a &&
 
 import { randomUUID } from "node:crypto";
 import { validNumber } from "./mobile.js";
-import { createPhoneChat } from "./phone-chat.js";
+import { createPhoneChat, validPhoneArt } from "./phone-chat.js";
 export function createPlay(ctx) {
   const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME, ac, skyOf } = ctx;
   const mutes = new Map();      // user -> until
@@ -538,6 +538,10 @@ export function createPlay(ctx) {
       if (m.mobile === true && (!client.phoneNumber || !target.phoneNumber || target.guest || client.guest))
         return notice(client.user, "That player is not online.");
       const whisper = { ...out, to: target.user, toName: target.name };
+      if (m.art) {
+        if(m.mobile!==true || !validPhoneArt(m.art)) return notice(client.user,"Invalid phone attachment.");
+        whisper.art=m.art;
+      }
       phoneChat.whisper(whisper,client,target);
       send(target.ws, whisper);
       send(client.ws, whisper);
