@@ -138,6 +138,7 @@ const starterLeft = (w, item) => (w.seedItems?.get(item.id) ?? 0) >= item.a &&
 
 import { randomUUID } from "node:crypto";
 import { validNumber } from "./mobile.js";
+import { createPhoneChat } from "./phone-chat.js";
 export function createPlay(ctx) {
   const { servers, byUser, parties, partyOf, send, broadcast, notice, rank, outranks, leaveServer, rest, ROLE_NAME, ac, skyOf } = ctx;
   const mutes = new Map();      // user -> until
@@ -488,6 +489,7 @@ export function createPlay(ctx) {
 
   // ---------------- Chat ----------------
 
+  const phoneChat=createPhoneChat({byUser,send,blocks,mutes,clean:(s,n)=>filtered(text(s,n))});
   let chatSerial=0;
   function chat(client, m) {
     const msg = filtered(text(m.text, 200));
@@ -536,6 +538,7 @@ export function createPlay(ctx) {
       if (m.mobile === true && (!client.phoneNumber || !target.phoneNumber || target.guest || client.guest))
         return notice(client.user, "That player is not online.");
       const whisper = { ...out, to: target.user, toName: target.name };
+      phoneChat.whisper(whisper,client,target);
       send(target.ws, whisper);
       send(client.ws, whisper);
     }
@@ -1715,6 +1718,7 @@ export function createPlay(ctx) {
       case "wear_init": return outfit(client,m);
       case "wear_trade": return apparelTrade(client,m);
       case "waypoint": return waypoint(client, m);
+      case "phone_chat": return phoneChat.handle(client,m);
       case "chat": return chat(client, m);
       case "mute": return mute(client, m);
       case "report": return report(client, m);
