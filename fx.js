@@ -28,7 +28,7 @@ export const FX_LIMITS = {
   player: { Light: env("FX_LIGHTS_PER_PLAYER", 24), Emitter: env("FX_EMITTERS_PER_PLAYER", 16), Empty: env("FX_EMPTIES_PER_PLAYER", 80), Range: 24, Road: 48, Roadside: 160, Shelving: 160, Workshop: 96, Wildlife: 32, Nature: 256, Water: 12, Blaze: 12 },
 };
 export const FX_KINDS = ["Light", "Emitter", "Empty", "Range", "Road", "Roadside", "Shelving", "Workshop", "Wildlife", "Nature", "Water", "Blaze"];
-const LIGHT_TYPES = ["Point", "Spot", "Area"];
+const LIGHT_TYPES = ["Point", "Spot", "Area", "Directional"];
 const LIGHT_WHEN = ["Always", "Night", "Day"];
 const SHAPES = ["Point", "Sphere", "Box", "Cone", "Ring"];
 const LOOKS = ["Dot", "Puff", "Streak", "Ring", "Chip", "Flame", "Drop", "Leaf"];
@@ -65,6 +65,8 @@ export function checkSettings(kind, raw) {
           flickerMode: pick(d.flickerMode, ["Classic", "Torch", "Neon", "Campfire"], "Classic"),
           flickerSpeed: num(d.flickerSpeed, .1, 2, 1), flickerAmount: num(d.flickerAmount, 0, 1, 1),
           when: pick(d.when, LIGHT_WHEN, "Always"), on: bool(d.on, true), bulb: bool(d.bulb, true), parent: parentOf(d.parent) };
+    if (s.type === "Point" && ["Flush ceiling light","Pendant light","Wall sconce"].includes(d.fixture))
+      s.fixture = d.fixture;
   } else if (kind === "Emitter") {
     s = { v: 1, name: name(d.name, "Emitter"), recipe: pick(d.recipe, RECIPES, "Custom"), rate: num(d.rate, 0, 200, 10),
           color: hex(d.color, "#FFFFFF"), bright: num(d.bright, 0, 4, 1), alpha: num(d.alpha, 0, 1, 1), color2: hex(d.color2, "#FFFFFF"),
@@ -120,6 +122,7 @@ export function checkSettings(kind, raw) {
     }
   } else {
     s = { v: 1, name: name(d.name, "Empty"), parent: parentOf(d.parent) };
+    if (d.camera === true) s.camera = true;
   }
   return { data: JSON.stringify(s), parsed: s };
 }

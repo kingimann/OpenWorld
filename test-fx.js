@@ -9,6 +9,13 @@ import { createPlaced } from "./placed.js";
 const assert = (c, msg) => { if (!c) { console.error("FAIL", msg); process.exit(1); } console.log("ok  ", msg); };
 
 // ---- checkSettings ----
+assert(checkSettings("Light",'{"type":"Directional"}').parsed.type==="Directional","directional fixture retains its type");
+assert(checkSettings("Empty",'{"camera":true}').parsed.camera===true,"camera survives save and reload");
+assert(!checkSettings("Empty",'{"camera":"false"}').parsed.camera,"only boolean true creates a camera");
+for (const fixture of ["Flush ceiling light","Pendant light","Wall sconce"])
+  assert(checkSettings("Light",JSON.stringify({fixture,type:"Point",name:"Reading"})).parsed.fixture===fixture,fixture);
+assert(!checkSettings("Light",'{"fixture":"Unknown"}').parsed.fixture,"reject unknown fixture");
+assert(!checkSettings("Light",'{"fixture":"Wall sconce","type":"Spot"}').parsed.fixture,"ignore incompatible fixture");
 assert(Array.from({length:96},(_,variant)=>variant).every(variant=>
   checkSettings("Nature",JSON.stringify({variant})).parsed.variant===variant),"all 96 nature ids survive validation");
 assert(checkSettings("Nature",'{"variant":96}').parsed.variant===95,"nature variant upper bound");
