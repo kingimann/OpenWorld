@@ -23,6 +23,7 @@ const OFF = process.env.VOICE_OFF === "1";
 
 const blocks = (a, b) => !!(a?.blocked?.has(b?.user) || b?.blocked?.has(a?.user));
 
+import { WALKIE } from "./weapon-table.js";
 export function createVoice(ctx) {
   const { servers, notice, isMuted, ac } = ctx;
 
@@ -122,13 +123,13 @@ export function createVoice(ctx) {
         end(client);
         return true;
       }
-    } else if (call?.connected || (channel && (channel>16 || channel!==client.radioChannel || frame.length!==327))) return true;
+    } else if (call?.connected || (channel && (channel>16 || channel!==client.radioChannel || frame.length!==327 || !ac?.holds(client,WALKIE)))) return true;
     client.speakingAt = now;
 
     let out = null;
     for (const c of world.players.values()) {
       if (c === client || c.ws.readyState !== c.ws.OPEN || !c.state || blocks(client, c)) continue;
-      if (peer ? c !== peer : channel ? c.radioChannel!==channel : Math.hypot(c.state.x - from.x, c.state.y - from.y, c.state.z - from.z) > RANGE) continue;
+      if (peer ? c !== peer : channel ? (c.radioChannel!==channel || !ac?.holds(c,WALKIE)) : Math.hypot(c.state.x - from.x, c.state.y - from.y, c.state.z - from.z) > RANGE) continue;
       if (c.ws.bufferedAmount > 256 * 1024) continue;   // a listener who can't keep up skips frames
       if (!out) {
         out = Buffer.allocUnsafe(frame.length + HEADER_OUT - HEADER_IN);

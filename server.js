@@ -66,6 +66,7 @@ import { createCommunity } from "./community.js";
 import { createAntiCheat } from "./anticheat.js";
 import { createSky } from "./sky.js";
 import { createMobile, linePrice } from "./mobile.js";
+import { WALKIE } from "./weapon-table.js";
 import { createVoice } from "./voice.js";
 import { createProgress, TAPPED } from "./progress.js";
 import { pcProof } from "./pc-proof.js";
@@ -193,7 +194,7 @@ const server = http.createServer((req, res) => {
     const ok = eac.mode !== "required" || eac.ready;
     res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok, eac, online: byUser.size, players, servers: servers.size, parties: parties.size, protocol: PROTOCOL,
-                             content: odhash.info(), npcSearch: 1, phoneLines: 1, phoneChats: 1, fireworks: 2, phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 4, starterPiles: !!process.env.STARTER_ITEMS || process.env.DEMO_GUN_PARTS === "1", bedFixtures: 1, fieldGear: 1, animalRoam: 1, atomicTrades, motion:motion.metrics(), fairPlayRevision: 4, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 217, garageService: 3, natureVariants: 96, sharedHarvest: 1, houseBlueprints: HOUSES.length, vehicleSystems: 1, vehicleFleet: 4, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
+                             content: odhash.info(), npcSearch: 1, phoneLines: 1, phoneChats: 1, walkieRequired: 1, phoneMedia: 1, fireworks: 2, phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, grenades: true, roadLayouts: 7, doorStyles: 8, doorMotions: 9, garageDoors: 1, ambientEffects: 1, shelvingStyles: 10, ...BUILD_FEATURES, createScaleMax: 1000, multiplayerRevision: 4, starterPiles: !!process.env.STARTER_ITEMS || process.env.DEMO_GUN_PARTS === "1", bedFixtures: 1, fieldGear: 1, animalRoam: 1, atomicTrades, motion:motion.metrics(), fairPlayRevision: 4, communityActivity: 1, officialSettings: 1, proofReady:proof.enabled, vpnReady:networks.available(), vpnPeerReady:!!sourceIP(req,checks), workshopStations: 2, workshopProps: 217, garageService: 3, natureVariants: 96, sharedHarvest: 1, houseBlueprints: HOUSES.length, vehicleSystems: 1, vehicleFleet: 4, vehicleStorage: 1, vehicleTowing: 1, fireSpread: 1, doorSensors: 1, movementEvents: 1, ...community.health() }));
     return;
   }
   res.writeHead(200, { "content-type": "text/plain" });
@@ -825,7 +826,7 @@ function enter(client, world, m, { password, skipChecks = false, preloaded = fal
   const snapshot = [...world.players.values()].filter((c) => c !== client).map((c) => entity(c))
     .concat([...world.ghosts.values()].map(ghostEntity));
   const spawn = { x: client.state.x, y: client.state.y, z: client.state.z, h: client.state.h };
-  send(client.ws, { t: "welcome", fieldGear: client.fieldGear ? 1 : 0, animalRoam: client.fieldGear ? 1 : 0, garageService: 3, npcSearch: 1, linePrice, phoneNumber:client.phoneNumber, phoneChats:1, fireworks:2, phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, vehicleSystems: 1, vehicleFleet: 4, vehicleStorage: 1, vehicleTowing: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
+  send(client.ws, { t: "welcome", fieldGear: client.fieldGear ? 1 : 0, animalRoam: client.fieldGear ? 1 : 0, garageService: 3, npcSearch: 1, linePrice, phoneNumber:client.phoneNumber, phoneChats:1, phoneMedia:1, fireworks:2, phoneCalls: voice.enabled ? 1 : 0, radioChannels: voice.enabled ? 16 : 0, vehicleSystems: 1, vehicleFleet: 4, vehicleStorage: 1, vehicleTowing: 1, id: client.id, yourNetId: client.netId, user: client.user, name: client.name, username: client.username, role: client.role,
                     guest: !!client.guest, map: world.map || "city", seed: world.seed || DEFAULT_SEED, spawn, snapshot, players: snapshot, partyLimit: PARTY_LIMIT, server: info(world, client) });
   vehicles.entered(client, world);   // veh_all (vehicles.js)
   play.entered(client, world);   // world items, chests, chat history, health (play.js)
@@ -1541,7 +1542,7 @@ wss.on("connection", (ws,req) => {
           if (pose) next.cover = pose;
         }
         // Cosmetic only. No inventory is granted by a pose.
-        if (client.fieldGear && (m.prop===65 || m.prop===92 || m.prop===577 || m.prop===651) && !client.vehicle &&
+        if (client.fieldGear && (m.prop===65 || m.prop===92 || m.prop===577 || m.prop===WALKIE) && !client.vehicle &&
             !(next.f & 64) && client.hp>0 && ac.holds(client,m.prop)) next.prop=m.prop;
         progress.previewMovement(client,next);
         client.state = next;
@@ -1577,7 +1578,7 @@ wss.on("connection", (ws,req) => {
       case "phone": return voice.phone(client,m);
       case "radio_tune":
         if(client.room && voice.enabled && Number.isInteger(m.channel) && m.channel>=0 && m.channel<=16) {
-          client.radioChannel=m.channel;
+          client.radioChannel=m.channel && ac.holds(client,WALKIE) ? m.channel : 0;
           send(client.ws,{t:"radio_tune",channel:client.radioChannel});
         }
         return;

@@ -53,4 +53,28 @@ const bad=client("guest");bad.guest=true;act(bad,"create",{ids:["A"],title:"gues
 d.phoneNumber=null;act(d,"create",{ids:["A"],title:"no line"});assert.ok(!d.ws.some(p=>p.created));
 assert.deepEqual(publicTraffic,[]);assert.deepEqual(notices,[]);
 console.log("PASS phone groups, direct and group receipts, toggled likes, membership, blocks, disconnects, privacy");
+const e=client("E"),f=client("F"),h=client("H");
+const pic="pic:"+Buffer.alloc(9600,247).toString("base64");
+function image(art,mobile=true) {
+  play.handle(e,{t:"chat",ch:"whisper",to:f.user,mobile,text:"At the garage 🚗💙",art});
+}
+image(pic);
+assert.equal(last(f).text,"At the garage 🚗💙");assert.equal(last(f).art,pic);
+assert.equal(last(e).art,pic);assert.ok(Buffer.byteLength(JSON.stringify(last(f)))<16384);
+act(f,"read",{ids:[last(f).mid]});assert.equal(last(e).updates[0].seen,1);
+const photoBefore=f.ws.length;
+image("pic:abc");image(pic,false);image("gif:9");assert.equal(f.ws.length,photoBefore);
+e.chatTokens=5;
+act(e,"create",{ids:["F","H"],title:"Photos"});
+const album=last(e).group;
+act(e,"send",{group:album,text:"GIF",art:"gif:5"});
+assert.equal(last(f).art,"gif:5");assert.equal(last(h).art,"gif:5");
+act(e,"send",{group:album,text:"Photo",art:pic.slice(0,-1)+"!"});
+assert.equal(last(e).op,"error");assert.equal(last(h).art,"gif:5");
+h.blocked.add(e.user);
+act(e,"send",{group:album,text:"Photo",art:pic});
+assert.equal(last(f).art,pic);assert.equal(last(h).art,"gif:5");
+assert.equal(last(e).total,1);
+assert.ok(!a.ws.some(msg=>msg.art));assert.deepEqual(publicTraffic,[]);
+console.log("PASS phone photo/GIF direct + group, emoji, visibility, packet bounds & authorization");
 process.exit(0); // createPlay owns recurring world timers

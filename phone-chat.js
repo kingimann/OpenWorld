@@ -2,6 +2,13 @@
 // The regular whisper path stays compatible with clients without phone chats.
 import { randomUUID } from "node:crypto";
 
+// Handset pictures are fixed-size 120x160 BC1 thumbnails, never URLs or
+// arbitrary file formats. One photo fits the existing 16 KiB frame limit.
+export function validPhoneArt(value) {
+  return typeof value === "string" && (/^gif:[0-7]$/.test(value) ||
+    (value.length === 12804 && /^pic:[A-Za-z0-9+/]+$/.test(value)));
+}
+
 export function createPhoneChat({ byUser, send, blocks, mutes, clean }) {
   const groups = new Map(), records = new Map();
   const online = c => c?.authed && !c.guest && c.phoneNumber && byUser.get(c.user) === c;
@@ -135,6 +142,7 @@ export function createPhoneChat({ byUser, send, blocks, mutes, clean }) {
     if(!g?.members.has(c.user))return error(c,m,"This group is no longer active.");
     const body=typeof m.text==="string"?clean(m.text,200):"";
     if(!body)return error(c,m,"Enter a message.");
+    if(m.art && !validPhoneArt(m.art))return error(c,m,"Invalid phone attachment.");
     c.chatTokens=Math.min(5,(c.chatTokens??5)+(now-(c.chatAt||now))/1500);
     c.chatAt=now;
     if(c.chatTokens<1)return error(c,m,"You are sending messages too fast.");
@@ -146,7 +154,7 @@ export function createPhoneChat({ byUser, send, blocks, mutes, clean }) {
     remember(mid,c.user,recipients.map(p=>p.user),g.id);
     g.at=now;
     for(const p of [c,...recipients])
-      emit(p,{op:"message",group:g.id,title:g.title,mid,from:c.user,name:c.name,text:body,reply,total:recipients.length});
+      emit(p,{op:"message",group:g.id,title:g.title,mid,from:c.user,name:c.name,text:body,...(m.art?{art:m.art}:{}),reply,total:recipients.length});
   }
   return {handle,whisper};
 }
