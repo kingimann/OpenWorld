@@ -102,6 +102,7 @@ export const KINDS = {
 // Never accept quantities, costs, timing or products from the caller.
 const HAND_RECIPES = new Set(["twine", "bandage", "torch"]);
 const RECIPES = new Map([
+  ...SPARES.map(id=>["mag-"+id,["Workbench",id,1,5,2,9,1]]),
   ["twine",   ["Workbench",  9, 2, 3, 3]],
   ["bandage", ["Workbench",  6, 1, 3, 2, 9, 1]],
   ["torch",   ["Workbench", 10, 1, 4, 1, 9, 1]],
@@ -217,11 +218,12 @@ function cleanItem(raw, depth = 0) {
   return item;
 }
 
-import { WEAPONS, K_MELEE, K_SHOT, weaponById, plainMelee, CASH, CASH_STACK, isItem, isPocketItem } from "./weapon-table.js";
+import { SPARES, WEAPONS, K_MELEE, K_SHOT, weaponById, plainMelee, CASH, CASH_STACK, isItem, isPocketItem } from "./weapon-table.js";
 import * as odhash from "./odhash.js";
 import { HOUSES } from "./house-plans.js";
 import { workSites } from "./work-sites.js";
 import { designHome } from "./home-designer.js";
+import { campFixture } from "./camp-trailers.js";
 import { isShelf, validShelfGrid } from "./shelf-storage.js";
 import { allows } from "./perms.js";   // who may build, edit and shape here (server permissions)
 
@@ -708,10 +710,14 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     if (!r || (!shelf && (r.cat !== "build" || !KINDS[r.kind]?.box))) return;
     const s = shelf ? parse(r.state, { shelfStorage: true, rev: 0, items: [] }) : stateOf(r);
     const refuse = () => send(c.ws, { t: "build_state", id: r.id, state: JSON.stringify(s), refused: true });
-    if (c.blueprintBusy) return refuse();
+    if (c.blueprintBusy || c.replaced || (c.hp??100)<=0 || !c.state ||
+        ![c.state.x,c.state.y,c.state.z].every(Number.isFinite) ||
+        (world.players instanceof Map && world.players.get(c.id)!==c) ||
+        (r.kind==="Camp" && (world.campLinks?.has(r.id) || c.draft || c.draftJoining))) return refuse();
     if (int(m.rev, 0, 1e9, -1) !== (s.rev || 0)) return refuse();
     if (!mayUse(c, world, r)) return refuse();
-    if (c.state && dist(centre(r), c.state) > LIMITS.useReach) return refuse();
+    const target=r.kind==="Camp"?campFixture(r,false):centre(r);
+    if(!target || !(dist(target,c.state) <= (r.kind==="Camp"?4.1:LIMITS.useReach))) return refuse();
     if (!Array.isArray(m.items)) return refuse();
     if (shelf && (!c.state || m.items.length > 32 || placed.lockedFor?.(world, r.id, c))) return refuse();
     const items = m.items.slice(0, shelf ? 32 : KINDS[r.kind].box).map((i) => cleanItem(i)).filter(Boolean);
@@ -722,7 +728,14 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const delta = new Map();
     const count = (list, sign) => { for (const i of list) { delta.set(i.id, (delta.get(i.id) || 0) + sign * i.a); for (const j of i.inner || []) delta.set(j.id, (delta.get(j.id) || 0) + sign * j.a); } };
     count(items, 1); count(s.items || [], -1);
-    if (ac?.spend) {
+    if (ac?.exchangeItems) {
+      const debit=[], credit=[];
+      for (const [id,n] of delta) {
+        if (n>0) debit.push([id,n]);
+        else if(n<0) credit.push([id,-n]);
+      }
+      if(!ac.exchangeItems(c,debit,credit)) return refuse();
+    } else if (ac?.spend) {
       const spent = [];
       for (const [id, n] of delta) if (n > 0) {
         if (!ac.spend(c, id, n, "store in a box")) { for (const [sid, sn] of spent) ac.gained(c, sid, sn); return refuse(); }
@@ -752,10 +765,12 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       if (craftReceipts.get(key).expires > now) break;
       craftReceipts.delete(key);
     }
+    if (!world || world.players?.get(c.id)!==c || c.replaced || c.draft || c.draftJoining || c.blueprintBusy)
+      return deny("Wait for the live inventory to sync.");
     const key = c.user + ":" + op;
     const known = craftReceipts.get(key);
     if (known) {
-      if (known.station !== m.id || known.recipe !== m.recipe) return deny("Crafting request changed.");
+      if (known.room !== world.id || known.station !== m.id || known.recipe !== m.recipe) return deny("Crafting request changed.");
       return send(c.ws, known.result);
     }
     if (!world || world.players?.get(c.id) !== c || c.replaced) return deny("Join a server to craft.");
@@ -767,7 +782,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
     const reply = (ok, why) => {
       const result = { t: "build_crafted", op, ok, why };
       if (craftReceipts.size >= 16384) craftReceipts.delete(craftReceipts.keys().next().value);
-      craftReceipts.set(key, { station: m.id, recipe: m.recipe, result, expires: now + 300000 });
+      craftReceipts.set(key, { room:world.id, station: m.id, recipe: m.recipe, result, expires: now + 300000 });
       send(c.ws, result);
     };
     const [kind, product, amount, ...cost] = recipe;
@@ -815,6 +830,8 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       if (houseReceipts.get(first).expires > now) break;
       houseReceipts.delete(first);
     }
+    if (!world || world.players?.get(c.id)!==c || c.replaced || c.draft || c.draftJoining || c.blueprintBusy)
+      return deny("Wait for the live inventory to sync.");
     const key = c.user + ":" + op;
     const durable = blueprint && !world.creative && m.mode === "survival";
     const request = JSON.stringify([durable ? placed.keyOf(world) : c.room, m.plan, m.mode, m.x, m.y, m.z, m.ry]);
@@ -915,7 +932,7 @@ export function createBuild({ servers, placed, send, broadcast, rank, ac, spawnB
       if (r.cat === "vehicle" && !world.vehicles?.has(r.id) && intersects(r,1,1,2))
         return reply(false, "A vehicle is in the way.");
       if (r.cat === "script" || r.cat === "model" || (r.cat === "wedit" && r.kind !== "del") ||
-          (r.cat === "fx" && ["Workshop","Shelving","Range","Roadside","Nature"].includes(r.kind))) {
+          (r.cat === "fx" && ["Workshop","Shelving","Camp","Range","Roadside","Nature"].includes(r.kind))) {
         if (intersects(r,.4,.4,2)) return reply(false, "A placed object is in the way.");
       }
     }

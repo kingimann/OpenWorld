@@ -29,7 +29,7 @@
 // in step.
 
 import { readFileSync } from "node:fs";
-import { isItem, needsGearSupport, FIRST_SHOE, FIRST_HAT, APPAREL_END } from "./weapon-table.js";
+import { SPARES, isItem, needsGearSupport, FIRST_SHOE, FIRST_HAT, APPAREL_END } from "./weapon-table.js";
 import { isTeller } from "./bank.js";   // bank tellers never run a shop
 
 const CELL = 64;                     // StudioCityGen.Cs
@@ -55,8 +55,10 @@ export function loadShops(path = new URL("./shops.json", import.meta.url)) {
     }
     for (let i=FIRST_SHOE; i<APPAREL_END; i++)
       out.prices.set(i, i<FIRST_HAT ? {buy:15,sell:5} : {buy:30,sell:10});
+    for (const id of SPARES) out.prices.set(id,{buy:8,sell:0});
     for (const s of Array.isArray(file?.shops) ? file.shops : []) {
       const stock = (Array.isArray(s?.stock) ? s.stock : []).map(Number).filter((id) => out.prices.get(id)?.buy > 0);
+      if (s?.key === "hardware") stock.push(...SPARES);
       if (s?.key === "outfitter") {
         stock.push(FIRST_SHOE,FIRST_SHOE+1,FIRST_SHOE+2);
         for (let i=FIRST_HAT; i<APPAREL_END; i++) stock.push(i);
@@ -118,6 +120,8 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     const answer = (ok, why) => send(client.ws, { t: "shop_result", r, ok, why: why || undefined, coins: client.coins ?? 0 });
     const [world] = here(client);
     if (!world) return answer(false, "Shops trade inside a server.");
+    if(client.replaced || (world.players instanceof Map && world.players.get(client.id)!==client) || client.blueprintBusy)
+      return answer(false,"Wait for your inventory to sync.");
     if (!Number.isInteger(client.coins)) return answer(false, "Your purse hasn't loaded yet.");
     if ((client.hp ?? 100) <= 0) return answer(false, "You can't trade while knocked out.");
 
@@ -146,6 +150,10 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     if (!me || !ac.reach(client, "trading with a shop", Math.hypot(me.x - at.x, me.y - at.y, me.z - at.z), REACH)) return answer(false, "Walk up to the counter first.");
 
     const buy = pairs(m.buy), sell = pairs(m.sell);
+    // A reply may be lost. A retry of a committed basket never pays twice.
+    const receipts=client.shopReceipts;
+    const request=r && buy && sell ? JSON.stringify([client.room,id,[...buy],[...sell]]) : "";
+    if(r && receipts?.has(r)) return receipts.get(r)===request ? answer(true) : answer(false,"Trade request changed.");
     if (!buy || !sell) { ac.malformed(client, "bad shop trade lists"); return answer(false, "The shop couldn't read that."); }
     if (buy.size + sell.size === 0) return answer(false, "Nothing to trade.");
     let pay = 0, get = 0;
@@ -165,6 +173,9 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
     if (after > MAX_COINS) return answer(false, "Your purse can't hold that much.");
 
     // The ledger: sold items must be ones the server saw the player get.
+    if(ac.exchangeItems) {
+      if (!ac.exchangeItems(client,sell,buy)) return answer(false,"Check your stock and pack limits.");
+    } else {
     const spent = [];
     for (const [item, n] of sell) {
       if (!ac.spend(client, item, n, "selling to a shop")) {
@@ -174,9 +185,15 @@ export function createShop({ send, ac, here, touch, table = loadShops() }) {
       spent.push([item, n]);
     }
     for (const [item, n] of buy) ac.gained(client, item, n);
+    }
 
     client.shopAt = now;
     client.shopTimes.push(now);
+    if(request){
+      const saved=client.shopReceipts??=new Map();
+      if(saved.size>=128)saved.delete(saved.keys().next().value);
+      saved.set(r,request);
+    }
     client.coins = after;
     if (client.save && typeof client.save === "object") { client.save.coins = after; client.saveDirty = true; }
     touch?.(client);

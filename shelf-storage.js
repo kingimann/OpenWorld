@@ -1,8 +1,8 @@
-import { FIRST_SHOE, APPAREL_END, IMPACT_TOOLS, WALKIE } from "./weapon-table.js";
+import { FIRST_SHOE, APPAREL_END, IMPACT_TOOLS, WALKIE, SPARES } from "./weapon-table.js";
 
 // Shelving keeps its transform and finish in fx.data, and its contents in
 // server-owned fx.state. Older keepers could submit arbitrary FX states.
-export const isShelf = (r) => r?.cat === "fx" && r.kind === "Shelving";
+export const isShelf = (r) => r?.cat === "fx" && (r.kind === "Shelving" || r.kind === "Camp");
 
 export function savedShelfState(text) {
   if (!text) return "";
@@ -26,6 +26,7 @@ for (let id = FIRST_SHOE; id < APPAREL_END; id++) { width[id] = height[id] = 2; 
 for (const id of IMPACT_TOOLS) { width[id] = height[id] = 2; limit[id] = 1; }
 width[65]=4; height[65]=1; limit[65]=1;
 width[92]=1; height[92]=2; limit[92]=1;
+for(const id of SPARES) width[id]=height[id]=limit[id]=1;
 width[WALKIE]=height[WALKIE]=limit[WALKIE]=1;
 width[577]=height[577]=1; limit[577]=12;
 const pockets = [[3,2],[4,2],[4,3],[5,4],[7,6]];

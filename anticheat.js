@@ -297,6 +297,26 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
   // tolerance and staff score exemptions must never create ingredients.
   // Server recipes only. House construction consumes ingredients but adds
   // the finished pieces to the world instead of granting a carried product.
+  // Shop and storage exchanges are conversions. Apply the starter budget only to
+  // ordinary provisions. Gear and all tracked inventory require confirmed stock.
+  function exchangeItems(c, debit, credit) {
+    const have = ledger(c);
+    const changes = new Map();
+    for (const [entries,sign] of [[debit,-1],[credit,1]]) {
+      for (const [id,n] of entries) {
+        if (!isItem(id) || !Number.isSafeInteger(n) || n<=0) return false;
+        const balance = id===CASH ? cash?.get(c) : (have.get(id) || 0);
+        const net = (changes.get(id)||0) + sign*n;
+        if (!Number.isSafeInteger(balance) || !Number.isSafeInteger(net) ||
+            balance+net > (id===CASH ? 999999 : 16384)) return false;
+        const basic=(id>=1 && id<=15) || (id>=17 && id<=20) || (id>=28 && id<=44);
+        if (sign<0 && (basic ? room(c,id) : balance)+net<0) return false;
+        changes.set(id,net);
+      }
+    }
+    for (const [id,n] of changes) if (n) gained(c,id,n);
+    return true;
+  }
   function craft(c, cost, product, quantity) {
     const have = ledger(c);
     const required = new Map();
@@ -406,6 +426,6 @@ export function createAntiCheat({ byUser, send, notice, rank, leaveServer, kickO
     else pendingCargo.delete(c);
     return prev;
   }
-  return { swapLedger, moved, teleported, reach, rate, flood, malformed, gained, spend, spendAll, consume, craft, transferCargo, ownsKit, kitCount, supplyCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
+  return { swapLedger, moved, teleported, reach, rate, flood, malformed, gained, spend, spendAll, consume, exchangeItems, craft, transferCargo, ownsKit, kitCount, supplyCount, holds, loadedPack, allowsPack, useCash, flag, banned: bannedNow, handle, enabled: ENABLED,
            exempt, vehicleSpeed: VEHICLE_SPEED };
 }
