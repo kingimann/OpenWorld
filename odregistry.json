@@ -1,8 +1,8 @@
 {
   "format": 1,
-  "contentVersion": 606,
+  "contentVersion": 608,
   "minCompatible": 0,
-  "hash": "fd37ea2d1535a6f8",
+  "hash": "082a44e3c9e52d6e",
   "entries": [
     { "id": "000ef0467f229091", "name": "item/footwear_354", "category": "Item", "flags": 47, "legacy": 538 },
     { "id": "011d7c04a0e056de", "name": "item/footwear_261", "category": "Item", "flags": 47, "legacy": 445 },
@@ -488,6 +488,7 @@
     { "id": "adc12bd61a8b8d7a", "name": "item/footwear_88", "category": "Item", "flags": 47, "legacy": 272 },
     { "id": "adc8c51a2bd9adc6", "name": "item/footwear_145", "category": "Item", "flags": 47, "legacy": 329 },
     { "id": "adfeb749becd7e20", "name": "item/footwear_303", "category": "Item", "flags": 47, "legacy": 487 },
+    { "id": "ae06956df317bc7b", "name": "item/walkie_talkie", "category": "Item", "flags": 47, "legacy": 651 },
     { "id": "aeb19b3b64c0be0d", "name": "item/footwear_174", "category": "Item", "flags": 47, "legacy": 358 },
     { "id": "af0fc2a1dfc3609a", "name": "world/cell/cell_-2_-2_far", "category": "WorldCell", "flags": 26, "legacy": 0 },
     { "id": "af45716087898999", "name": "ammo/arrow", "category": "Ammo", "flags": 47, "legacy": 17 },
@@ -940,6 +941,7 @@
     { "id": "6140bf20b1b448eb", "name": "legacy:item:609", "target": "c64ad1045291e171" },
     { "id": "61eae393361b8a7b", "name": "legacy:item:316", "target": "b11172f76ea74f55" },
     { "id": "622f5ac0802a652a", "name": "legacy:item:324", "target": "317fe98cc11bc484" },
+    { "id": "6298b97df62674b4", "name": "legacy:item:651", "target": "ae06956df317bc7b" },
     { "id": "6379d8364eded42e", "name": "legacy:item:24", "target": "9ebd555cae1ea1dc" },
     { "id": "640a6e531d313379", "name": "legacy:item:44", "target": "b6ba4afe3063e5a7" },
     { "id": "65134d54577ef984", "name": "legacy:item:80", "target": "2b6f3a7ae49b2ca7" },
